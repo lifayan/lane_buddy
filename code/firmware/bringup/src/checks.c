@@ -11,9 +11,9 @@
 
 /* Order matters: VIO is raised before the flash and display are touched (design doc). */
 const struct check_def checks[] = {
-	CHECK(pmic, false),   CHECK(vio, false),     CHECK(lfxo, false),
-	CHECK(battery, false), CHECK(imu, false),    CHECK(flash, false),
-	CHECK(display, true), CHECK(motor, true),    CHECK(button, true),
+	CHECK(pmic, false),    CHECK(vio, false),   CHECK(lfxo, false),  CHECK(battery, false),
+	CHECK(imu, false),     CHECK(flash, false), CHECK(ble, false),   CHECK(display, true),
+	CHECK(motor, true),    CHECK(button, true),
 };
 const size_t checks_count = ARRAY_SIZE(checks);
 
