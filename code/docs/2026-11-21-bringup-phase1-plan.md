@@ -20,7 +20,7 @@
 - IMU at rest passes when |a| is within 9.80665 m/s² ± 15 %, i.e. 8.336 to 11.278 m/s².
 - BLE name: board prefix + `-` + last 4 hex digits of the identity address, uppercase (`XIAO-3F2A`; `SWIM-xxxx` in Phase 2).
 - Build must finish with no warnings (`CONFIG_COMPILER_WARNINGS_AS_ERRORS=y`).
-- `lapbuddy` is not a git repository. Do not `git init` or commit unless Ryan asks; the plan has no commit steps.
+- `lapbuddy` is a git repository (branch `master`, initialised 2026-11-21). Each task ends with one commit of only that task's files (`git add <paths>`, never `git add -A`), message `bringup: <task name>`. Build output (`code/firmware/bringup/build/`) is ignored via `.gitignore` in Task 3.
 - Free disk was 27 GB on 2026-11-21. Stop and tell Ryan if under 15 GB before installing the SDK.
 
 ## Review Focus
