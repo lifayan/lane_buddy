@@ -18,7 +18,8 @@ The first SWIM v0.9.1 boards (2×4 panel, ordered 2026-11-15) need a firmware th
 
 Ryan chose on 2026-11-20 to build for the XIAO Sense first and settle how to flash SWIM later.
 
-- **Phase 1 (now): XIAO Sense.** Toolchain install, project layout, the shared check framework, report format and shell, plus the checks the XIAO can run: `imu`, `ble`, and an LED heartbeat. Everything SWIM-only prints SKIP. Done when it builds cleanly and the boot report and BLE advertising are confirmed on a real XIAO Sense.
+- **Phase 1: XIAO Sense. Done 2026-11-21** on two XIAO nRF54L15 Sense boards (`XIAO-7D74`, `XIAO-EAEA`): boot report `2 passed, 0 failed, 8 skipped`, BLE seen on a phone. Flash with `code/scripts/flash.sh`, not plain `west flash`: the SDK board's OpenOCD load loses the last partial 16-byte line of the image. The XIAO IMU is started by the imu check (`zephyr,deferred-init`), because it needs ~35 ms after power-up.
+- **Phase 1 (original scope): XIAO Sense.** Toolchain install, project layout, the shared check framework, report format and shell, plus the checks the XIAO can run: `imu`, `ble`, and an LED heartbeat. Everything SWIM-only prints SKIP. Done when it builds cleanly and the boot report and BLE advertising are confirmed on a real XIAO Sense.
 - **Phase 2 (later): SWIM.** The SWIM board definition and the `pmic`, `vio`, `lfxo`, `battery`, `flash`, `display`, `motor` and `button` checks. This waits for the probe choice and the battery capacity.
 
 Phase 1 must not box in Phase 2. Checks are keyed off devicetree nodes, not board names, so SWIM drops in as a new board folder plus new check files, with no rework.
