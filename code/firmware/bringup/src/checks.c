@@ -17,6 +17,15 @@ const struct check_def checks[] = {
 };
 const size_t checks_count = ARRAY_SIZE(checks);
 
+/* k_mutex is recursive for its owner, so checks_run_all can call checks_run_one under it. */
+static K_MUTEX_DEFINE(run_lock);
+
+void report_out_printk(void *ctx, const char *line)
+{
+	ARG_UNUSED(ctx);
+	printk("%s\n", line);
+}
+
 const struct check_def *checks_find(const char *name)
 {
 	for (size_t i = 0; i < checks_count; i++) {
@@ -27,12 +36,14 @@ const struct check_def *checks_find(const char *name)
 	return NULL;
 }
 
-enum check_result checks_run_one(const struct check_def *c, bool at_boot, struct report_tally *t)
+enum check_result checks_run_one(const struct check_def *c, bool at_boot, struct report_tally *t,
+				 report_out_t out, void *ctx)
 {
 	char detail[96];
 	char line[128];
 	enum check_result r;
 
+	k_mutex_lock(&run_lock, K_FOREVER);
 	if (!c->present()) {
 		r = CHECK_SKIP;
 		snprintf(detail, sizeof(detail), "not on this board");
@@ -45,22 +56,26 @@ enum check_result checks_run_one(const struct check_def *c, bool at_boot, struct
 	}
 
 	report_format_line(line, sizeof(line), r, c->name, detail);
-	printk("%s\n", line);
+	out(ctx, line);
 	if (t != NULL) {
 		report_tally_add(t, r);
 	}
+	k_mutex_unlock(&run_lock);
 	return r;
 }
 
-void checks_run_all(bool at_boot)
+void checks_run_all(bool at_boot, report_out_t out, void *ctx)
 {
 	struct report_tally t = {0};
-	char summary[80];
+	char line[96];
 
-	printk("=== lapbuddy bring-up 0.1  %s ===\n", CONFIG_BOARD_TARGET);
+	k_mutex_lock(&run_lock, K_FOREVER);
+	snprintf(line, sizeof(line), "=== lapbuddy bring-up 0.1  %s ===", CONFIG_BOARD_TARGET);
+	out(ctx, line);
 	for (size_t i = 0; i < checks_count; i++) {
-		checks_run_one(&checks[i], at_boot, &t);
+		checks_run_one(&checks[i], at_boot, &t, out, ctx);
 	}
-	report_format_summary(summary, sizeof(summary), &t);
-	printk("%s\n", summary);
+	report_format_summary(line, sizeof(line), &t);
+	out(ctx, line);
+	k_mutex_unlock(&run_lock);
 }

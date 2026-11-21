@@ -3,6 +3,6 @@
 
 int main(void)
 {
-	checks_run_all(true);
+	checks_run_all(true, report_out_printk, NULL);
 	return 0;
 }

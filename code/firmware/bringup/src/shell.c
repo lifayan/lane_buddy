@@ -18,6 +18,12 @@ static void print_names(const struct shell *sh)
 	shell_fprintf(sh, SHELL_NORMAL, "\nand: test all\n");
 }
 
+/* report_out_t that writes to the shell that ran the command (UART or BLE). */
+static void out_shell(void *ctx, const char *line)
+{
+	shell_print((const struct shell *)ctx, "%s", line);
+}
+
 static int cmd_test(const struct shell *sh, size_t argc, char **argv)
 {
 	const struct check_def *c;
@@ -27,7 +33,7 @@ static int cmd_test(const struct shell *sh, size_t argc, char **argv)
 		return 0;
 	}
 	if (strcmp(argv[1], "all") == 0) {
-		checks_run_all(false);
+		checks_run_all(false, out_shell, (void *)sh);
 		return 0;
 	}
 	c = checks_find(argv[1]);
@@ -36,7 +42,7 @@ static int cmd_test(const struct shell *sh, size_t argc, char **argv)
 		print_names(sh);
 		return -EINVAL;
 	}
-	checks_run_one(c, false, NULL);
+	checks_run_one(c, false, NULL, out_shell, (void *)sh);
 	return 0;
 }
 

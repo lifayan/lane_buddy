@@ -20,13 +20,23 @@ extern const size_t checks_count;
 /* Exact, case-sensitive match. NULL if there is no check with that name. */
 const struct check_def *checks_find(const char *name);
 
-/* Absent -> SKIP "not on this board"; active at boot -> WAIT; otherwise runs it.
- * Prints the report line and adds the result to *t (t may be NULL).
+/* Where report lines go: printk at boot, or the shell (UART or BLE) that ran `test`.
+ * line has no trailing newline.
  */
-enum check_result checks_run_one(const struct check_def *c, bool at_boot, struct report_tally *t);
+typedef void (*report_out_t)(void *ctx, const char *line);
 
-/* Header line, every check in order, then the summary line. */
-void checks_run_all(bool at_boot);
+/* report_out_t that prints with printk; ctx is unused. */
+void report_out_printk(void *ctx, const char *line);
+
+/* Absent -> SKIP "not on this board"; active at boot -> WAIT; otherwise runs it.
+ * Writes the report line to out and adds the result to *t (t may be NULL).
+ * Runs hold a lock, so two consoles never interleave their reports.
+ */
+enum check_result checks_run_one(const struct check_def *c, bool at_boot, struct report_tally *t,
+				 report_out_t out, void *ctx);
+
+/* Header line, every check in order, then the summary line, all to out. */
+void checks_run_all(bool at_boot, report_out_t out, void *ctx);
 
 /* Each check file defines these two functions. */
 #define CHECK_DECLARE(n)                                                                           \
