@@ -1,0 +1,28 @@
+/* Blinks led0 at 1 Hz so a running board is visible at a glance. Built only if the board has led0. */
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/kernel.h>
+
+#if DT_NODE_EXISTS(DT_ALIAS(led0))
+
+static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+
+static void heartbeat(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	if (!gpio_is_ready_dt(&led) || gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE) != 0) {
+		return;
+	}
+	for (;;) {
+		gpio_pin_toggle_dt(&led);
+		k_msleep(500);
+	}
+}
+
+K_THREAD_DEFINE(heartbeat_tid, 512, heartbeat, NULL, NULL, NULL, K_LOWEST_APPLICATION_THREAD_PRIO,
+		0, 0);
+
+#endif
