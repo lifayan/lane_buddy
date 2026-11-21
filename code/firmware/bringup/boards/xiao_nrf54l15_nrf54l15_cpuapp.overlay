@@ -1,0 +1,10 @@
+/* XIAO nRF54L15 Sense only.
+ *
+ * The IMU's power switch (P0.01) turns on during early boot, and the LSM6DS3TR-C needs up to
+ * 35 ms after power-up before it answers on I2C. Zephyr would start the driver a few ms in,
+ * get no reply and leave the device permanently not ready. Defer it: the imu check starts the
+ * driver itself, after waiting for the sensor to boot (see src/checks/imu.c).
+ */
+&lsm6ds3tr_c {
+	zephyr,deferred-init;
+};

@@ -18,7 +18,12 @@ bool check_imu_present(void)
 
 #if DT_NODE_EXISTS(IMU_NODE)
 
+/* LSM6DS3TR-C turn-on time is up to 35 ms after power-up; wait a little longer. */
+#define IMU_BOOT_WAIT_MS 50
+
 static K_SEM_DEFINE(drdy, 0, 1);
+static bool init_tried;
+static int init_err;
 
 static void on_drdy(const struct device *dev, const struct sensor_trigger *trig)
 {
@@ -45,7 +50,34 @@ enum check_result check_imu_run(char *detail, size_t len)
 	int err;
 
 	if (!device_is_ready(dev)) {
-		snprintf(detail, len, "not ready (power rail?)");
+		/* Boards that mark the IMU zephyr,deferred-init start it here, once the sensor has
+		 * had time to boot. For an IMU Zephyr already started, device_init() just fails.
+		 */
+		if (!init_tried) {
+			init_tried = true;
+			k_msleep(IMU_BOOT_WAIT_MS);
+			init_err = device_init(dev);
+		}
+		if (!device_is_ready(dev)) {
+			snprintf(detail, len, "not ready (init %d, power rail?)", init_err);
+			return CHECK_FAIL;
+		}
+	}
+
+	/* Wait for data-ready first: it proves INT1, and guarantees the read below is a real
+	 * sample (straight after start-up the output registers still hold zeros).
+	 */
+	k_sem_reset(&drdy);
+	err = sensor_trigger_set(dev, &trig, on_drdy);
+	if (err != 0) {
+		snprintf(detail, len, "trigger error %d", err);
+		return CHECK_FAIL;
+	}
+	got = k_sem_take(&drdy, K_MSEC(1000)) == 0;
+	/* Detach the handler so a re-run starts clean. */
+	(void)sensor_trigger_set(dev, &trig, NULL);
+	if (!got) {
+		snprintf(detail, len, "no data-ready on INT1");
 		return CHECK_FAIL;
 	}
 
@@ -60,20 +92,6 @@ enum check_result check_imu_run(char *detail, size_t len)
 
 	if (!imu_at_rest(to_f(&a[0]), to_f(&a[1]), to_f(&a[2]), &mag)) {
 		imu_format_fail(detail, len, mag);
-		return CHECK_FAIL;
-	}
-
-	k_sem_reset(&drdy);
-	err = sensor_trigger_set(dev, &trig, on_drdy);
-	if (err != 0) {
-		snprintf(detail, len, "trigger error %d", err);
-		return CHECK_FAIL;
-	}
-	got = k_sem_take(&drdy, K_MSEC(1000)) == 0;
-	/* Detach the handler so a re-run starts clean. */
-	(void)sensor_trigger_set(dev, &trig, NULL);
-	if (!got) {
-		snprintf(detail, len, "no data-ready on INT1");
 		return CHECK_FAIL;
 	}
 
