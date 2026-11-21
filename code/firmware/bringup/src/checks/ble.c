@@ -9,7 +9,6 @@
 #include "ble_name.h"
 #include "checks.h"
 
-static bool bt_ready;
 static bool advertising;
 static char name[24];
 
@@ -20,7 +19,7 @@ bool check_ble_present(void)
 
 enum check_result check_ble_run(char *detail, size_t len)
 {
-	bt_addr_le_t id;
+	bt_addr_le_t id = {0};
 	size_t count = 1;
 	int err;
 
@@ -29,16 +28,26 @@ enum check_result check_ble_run(char *detail, size_t len)
 		return CHECK_PASS;
 	}
 
-	if (!bt_ready) {
+	if (!bt_is_ready()) {
 		err = bt_enable(NULL);
-		if (err != 0 && err != -EALREADY) {
+		if (err == -EALREADY) {
+			/* Zephyr keeps the "enabling" flag after a failed bt_enable, so a retry
+			 * can't work and must not be reported as a later, unrelated error.
+			 */
+			snprintf(detail, len, "bt_enable failed earlier, reset the board to retry");
+			return CHECK_FAIL;
+		}
+		if (err != 0) {
 			snprintf(detail, len, "bt_enable error %d", err);
 			return CHECK_FAIL;
 		}
-		bt_ready = true;
 	}
 
 	bt_id_get(&id, &count);
+	if (count == 0) {
+		snprintf(detail, len, "no identity address");
+		return CHECK_FAIL;
+	}
 	ble_name_format(name, sizeof(name), CONFIG_BRINGUP_BLE_NAME_PREFIX, id.a.val);
 	(void)bt_set_name(name);
 

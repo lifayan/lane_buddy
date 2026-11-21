@@ -22,8 +22,6 @@ bool check_imu_present(void)
 #define IMU_BOOT_WAIT_MS 50
 
 static K_SEM_DEFINE(drdy, 0, 1);
-static bool init_tried;
-static int init_err;
 
 static void on_drdy(const struct device *dev, const struct sensor_trigger *trig)
 {
@@ -49,19 +47,17 @@ enum check_result check_imu_run(char *detail, size_t len)
 	bool got;
 	int err;
 
+	/* Boards that mark the IMU zephyr,deferred-init start it here, once the sensor has had
+	 * time to boot. Zephyr records a failed start in init_res (positive errno), whether the
+	 * start happened at boot or here.
+	 */
+	if (!dev->state->initialized) {
+		k_msleep(IMU_BOOT_WAIT_MS);
+		(void)device_init(dev);
+	}
 	if (!device_is_ready(dev)) {
-		/* Boards that mark the IMU zephyr,deferred-init start it here, once the sensor has
-		 * had time to boot. For an IMU Zephyr already started, device_init() just fails.
-		 */
-		if (!init_tried) {
-			init_tried = true;
-			k_msleep(IMU_BOOT_WAIT_MS);
-			init_err = device_init(dev);
-		}
-		if (!device_is_ready(dev)) {
-			snprintf(detail, len, "not ready (init %d, power rail?)", init_err);
-			return CHECK_FAIL;
-		}
+		snprintf(detail, len, "not ready (init -%u, power rail?)", dev->state->init_res);
+		return CHECK_FAIL;
 	}
 
 	/* Wait for data-ready first: it proves INT1, and guarantees the read below is a real
