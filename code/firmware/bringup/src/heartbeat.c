@@ -1,7 +1,11 @@
-/* Blinks led0 at 1 Hz so a running board is visible at a glance. Built only if the board has led0. */
+/* Blinks led0 at 1 Hz so a running board is visible at a glance, fast (5 Hz) while the motion
+ * recorder records. Built only if the board has led0.
+ */
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
+
+#include "rec.h"
 
 #if DT_NODE_EXISTS(DT_ALIAS(led0))
 
@@ -18,7 +22,7 @@ static void heartbeat(void *p1, void *p2, void *p3)
 	}
 	for (;;) {
 		gpio_pin_toggle_dt(&led);
-		k_msleep(500);
+		k_msleep(rec_is_recording() ? 100 : 500);
 	}
 }
 

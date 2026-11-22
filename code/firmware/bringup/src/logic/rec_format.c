@@ -1,6 +1,7 @@
 #include "rec_format.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -43,6 +44,9 @@ static int16_t scale_clamp(float v, float scale)
 {
 	float x = v * scale;
 
+	if (isnan(x)) {
+		return 0; /* a NaN would make the int16 cast below undefined */
+	}
 	if (x >= 32767.0f) {
 		return 32767;
 	}
@@ -95,6 +99,14 @@ bool rec_header_decode(const uint8_t in[REC_HEADER_SIZE], struct rec_header *h)
 	h->start_ms = get_u32(in + 12);
 	h->stop_ms = get_u32(in + 16);
 	return true;
+}
+
+uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE])
+{
+	if (get_u32(in) != REC_MAGIC || get_u16(in + 4) != REC_FORMAT_VERSION) {
+		return 0;
+	}
+	return get_u16(in + 6);
 }
 
 size_t rec_line_data_bytes(uint16_t att_mtu)

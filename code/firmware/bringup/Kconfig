@@ -5,4 +5,11 @@ config BRINGUP_BLE_NAME_PREFIX
 	  The device advertises as <prefix>-XXXX, where XXXX is the last
 	  4 hex digits of its identity address.
 
+config BRINGUP_REC_LIMIT_SAMPLES
+	int "Stop a motion recording after this many samples"
+	default 0
+	help
+	  0 records until the recording partition is full. A small value
+	  tests the stop-when-full path without waiting 16 minutes.
+
 source "Kconfig.zephyr"

@@ -1,0 +1,190 @@
+/* Shell command:  rec | rec info          status line
+ *                 rec start [104|52] [force]
+ *                 rec stop
+ *                 rec read <offset> <len>  "rec data <offset> <base64> <crc32>" lines, then
+ *                                          "rec end <offset> <len>"
+ *                 rec erase
+ * Every reply is one line (the data lines aside), the same over serial and BLE.
+ */
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <zephyr/shell/shell.h>
+
+#include "rec.h"
+
+/* Data bytes per line, base64 and CRC fit easily. */
+#define LINE_MAX 320
+
+static void print_status(const struct shell *sh)
+{
+	struct rec_status s;
+	char line[96];
+
+	rec_get_status(&s);
+	rec_format_status(line, sizeof line, &s, NULL);
+	shell_print(sh, "%s", line);
+}
+
+static int reply_error(const struct shell *sh, const char *reason)
+{
+	shell_print(sh, "rec: error, %s", reason);
+	return -EINVAL;
+}
+
+static bool parse_u32(const char *s, uint32_t *v)
+{
+	char *end;
+	unsigned long n;
+
+	if (*s < '0' || *s > '9') {
+		return false;
+	}
+	n = strtoul(s, &end, 10);
+	if (*end != '\0' || n > UINT32_MAX) {
+		return false;
+	}
+	*v = (uint32_t)n;
+	return true;
+}
+
+static int cmd_info(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	if (!rec_present()) {
+		return reply_error(sh, "not on this board");
+	}
+	print_status(sh);
+	return 0;
+}
+
+static int cmd_start(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t rate = 104;
+	bool force = false;
+	int err;
+
+	if (!rec_present()) {
+		return reply_error(sh, "not on this board");
+	}
+	for (size_t i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "force") == 0) {
+			force = true;
+		} else if (!parse_u32(argv[i], &rate) || (rate != 104 && rate != 52)) {
+			return reply_error(sh, "rate must be 104 or 52");
+		}
+	}
+	err = rec_start((uint16_t)rate, force);
+	switch (err) {
+	case 0:
+		shell_print(sh, "rec: recording, %u Hz", (unsigned int)rate);
+		return 0;
+	case -EINVAL:
+		return reply_error(sh, "rate must be 104 or 52");
+	case -EBUSY:
+		return reply_error(sh, "already recording");
+	case -EEXIST:
+		return reply_error(sh, "recording not downloaded (rec start force)");
+	case -ENODEV:
+		return reply_error(sh, "imu not ready");
+	default:
+		return reply_error(sh, "flash or sensor error");
+	}
+}
+
+static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	if (!rec_present()) {
+		return reply_error(sh, "not on this board");
+	}
+	if (rec_stop() != 0) {
+		return reply_error(sh, "not recording");
+	}
+	print_status(sh);
+	return 0;
+}
+
+/* Where rec read's lines go. */
+static void read_out(const struct shell *sh, const char *line)
+{
+	shell_print(sh, "%s", line);
+}
+
+static int cmd_read(const struct shell *sh, size_t argc, char **argv)
+{
+	const size_t per_line = rec_line_data_bytes(0);
+	uint8_t data[192];
+	char line[LINE_MAX];
+	uint32_t offset, len, done = 0;
+	int n;
+
+	ARG_UNUSED(argc);
+	BUILD_ASSERT(sizeof(line) > 30 + 4 * sizeof(data) / 3, "line buffer too small");
+
+	if (!rec_present()) {
+		return reply_error(sh, "not on this board");
+	}
+	if (!parse_u32(argv[1], &offset) || !parse_u32(argv[2], &len)) {
+		return reply_error(sh, "usage: rec read <offset> <len>");
+	}
+	while (done < len) {
+		n = rec_read(offset + done, data, MIN(MIN(per_line, sizeof data), len - done));
+		if (n == -EINVAL && done > 0) {
+			break; /* reached the end of the recording */
+		}
+		if (n == -EBUSY) {
+			return reply_error(sh, "busy: recording");
+		}
+		if (n == -EINVAL) {
+			return reply_error(sh, "offset past end");
+		}
+		if (n <= 0) {
+			return reply_error(sh, "flash read error");
+		}
+		rec_format_data_line(line, sizeof line, offset + done, data, (size_t)n);
+		read_out(sh, line);
+		done += (uint32_t)n;
+	}
+	snprintf(line, sizeof line, "rec end %u %u", (unsigned int)offset, (unsigned int)done);
+	read_out(sh, line);
+	return 0;
+}
+
+static int cmd_erase(const struct shell *sh, size_t argc, char **argv)
+{
+	int err;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	if (!rec_present()) {
+		return reply_error(sh, "not on this board");
+	}
+	err = rec_erase();
+	if (err == -EBUSY) {
+		return reply_error(sh, "busy: recording");
+	}
+	if (err != 0) {
+		return reply_error(sh, "flash error");
+	}
+	print_status(sh);
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(rec_cmds,
+	SHELL_CMD_ARG(info, NULL, "Recording status", cmd_info, 1, 0),
+	SHELL_CMD_ARG(start, NULL, "Start recording: start [104|52] [force]", cmd_start, 1, 2),
+	SHELL_CMD_ARG(stop, NULL, "Stop recording", cmd_stop, 1, 0),
+	SHELL_CMD_ARG(read, NULL, "Read sample data: read <offset> <len>", cmd_read, 3, 0),
+	SHELL_CMD_ARG(erase, NULL, "Delete the recording", cmd_erase, 1, 0),
+	SHELL_SUBCMD_SET_END);
+
+SHELL_CMD_ARG_REGISTER(rec, &rec_cmds, "Motion recorder: rec [info|start|stop|read|erase]",
+		       cmd_info, 1, 0);

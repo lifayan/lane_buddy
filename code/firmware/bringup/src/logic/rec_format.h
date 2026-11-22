@@ -44,6 +44,11 @@ void rec_header_encode(uint8_t out[REC_HEADER_SIZE], const struct rec_header *h)
 /* False on wrong magic, version or CRC. */
 bool rec_header_decode(const uint8_t in[REC_HEADER_SIZE], struct rec_header *h);
 
+/* Rate from a header with the right magic and version, even when the rest was never written
+ * (a recording cut off by a reset); 0 otherwise.
+ */
+uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE]);
+
 /* Data bytes per transfer line for an ATT MTU (0 = serial). */
 size_t rec_line_data_bytes(uint16_t att_mtu);
 

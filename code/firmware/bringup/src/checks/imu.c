@@ -7,7 +7,9 @@
 #include <zephyr/kernel.h>
 
 #include "checks.h"
+#include "imu_dev.h"
 #include "imu_math.h"
+#include "rec.h"
 
 #define IMU_NODE DT_ALIAS(imu0)
 
@@ -17,9 +19,6 @@ bool check_imu_present(void)
 }
 
 #if DT_NODE_EXISTS(IMU_NODE)
-
-/* LSM6DS3TR-C turn-on time is up to 35 ms after power-up; wait a little longer. */
-#define IMU_BOOT_WAIT_MS 50
 
 static K_SEM_DEFINE(drdy, 0, 1);
 
@@ -35,28 +34,20 @@ static float to_f(const struct sensor_value *v)
 	return (float)sensor_value_to_double(v);
 }
 
-enum check_result check_imu_run(char *detail, size_t len)
+static enum check_result run(char *detail, size_t len)
 {
 	static const struct sensor_trigger trig = {
 		.type = SENSOR_TRIG_DATA_READY,
 		.chan = SENSOR_CHAN_ACCEL_XYZ,
 	};
-	const struct device *dev = DEVICE_DT_GET(IMU_NODE);
+	const struct device *dev;
 	struct sensor_value a[3];
 	float mag;
 	bool got;
 	int err;
 
-	/* Boards that mark the IMU zephyr,deferred-init start it here, once the sensor has had
-	 * time to boot. Zephyr records a failed start in init_res (positive errno), whether the
-	 * start happened at boot or here.
-	 */
-	if (!dev->state->initialized) {
-		k_msleep(IMU_BOOT_WAIT_MS);
-		(void)device_init(dev);
-	}
-	if (!device_is_ready(dev)) {
-		snprintf(detail, len, "not ready (init -%u, power rail?)", dev->state->init_res);
+	dev = imu_dev_get(detail, len);
+	if (dev == NULL) {
 		return CHECK_FAIL;
 	}
 
@@ -93,6 +84,22 @@ enum check_result check_imu_run(char *detail, size_t len)
 
 	snprintf(detail, len, "%s |a| %.2f m/s2, INT1 ok", DT_NODE_FULL_NAME(IMU_NODE), (double)mag);
 	return CHECK_PASS;
+}
+
+enum check_result check_imu_run(char *detail, size_t len)
+{
+	enum check_result r;
+
+	/* The recorder holds the sensor while it records; don't touch it then. */
+	imu_dev_lock();
+	if (rec_is_recording()) {
+		snprintf(detail, len, "busy: recording");
+		r = CHECK_SKIP;
+	} else {
+		r = run(detail, len);
+	}
+	imu_dev_unlock();
+	return r;
 }
 
 #else

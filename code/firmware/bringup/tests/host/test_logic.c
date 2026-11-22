@@ -1,4 +1,5 @@
 /* Host unit tests for the plain-C logic in src/logic/. Run with tests/host/run.sh. */
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -141,6 +142,19 @@ static void sample_encodes_units_and_clamps(void)
 	EXPECT_TRUE(rec_sample_is_erased(s));
 }
 
+static void sample_nan_encodes_zero(void)
+{
+	const float a[3] = {NAN, 1.0f, -NAN}, g[3] = {0.0f, NAN, 2.0f};
+	uint8_t s[12];
+
+	rec_encode_sample(s, a, g);
+	EXPECT_TRUE(s[0] == 0 && s[1] == 0);       /* NaN -> 0 */
+	EXPECT_TRUE(s[2] == 100 && s[3] == 0);     /* neighbours unaffected */
+	EXPECT_TRUE(s[4] == 0 && s[5] == 0);
+	EXPECT_TRUE(s[8] == 0 && s[9] == 0);
+	EXPECT_TRUE(s[10] == 0xD0 && s[11] == 0x07); /* 2000 */
+}
+
 static void header_round_trip_and_corruption(void)
 {
 	const struct rec_header h = {.rate_hz = 104, .samples = 6240, .start_ms = 1000, .stop_ms = 61000};
@@ -155,6 +169,21 @@ static void header_round_trip_and_corruption(void)
 	EXPECT_TRUE(!rec_header_decode(b, &got));
 	memset(b, 0xFF, sizeof b);
 	EXPECT_TRUE(!rec_header_decode(b, &got));
+}
+
+static void partial_header_gives_rate(void)
+{
+	const struct rec_header h = {.rate_hz = 52};
+	struct rec_header got;
+	uint8_t b[64];
+
+	/* What a start writes: magic, version and rate; the rest is written at stop. */
+	rec_header_encode(b, &h);
+	memset(b + 8, 0xFF, sizeof b - 8);
+	EXPECT_TRUE(!rec_header_decode(b, &got));
+	EXPECT_TRUE(rec_header_rate(b) == 52);
+	memset(b, 0xFF, sizeof b);
+	EXPECT_TRUE(rec_header_rate(b) == 0);
 }
 
 static void line_bytes_follow_mtu(void)
@@ -215,7 +244,9 @@ int main(void)
 	ble_name_uses_last_two_bytes();
 	crc32_check_value();
 	sample_encodes_units_and_clamps();
+	sample_nan_encodes_zero();
 	header_round_trip_and_corruption();
+	partial_header_gives_rate();
 	line_bytes_follow_mtu();
 	data_line_format();
 	status_lines();

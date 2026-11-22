@@ -1,0 +1,39 @@
+/* Motion recorder: imu0 accelerometer and gyro samples into the zephyr,rec-partition flash area.
+ * Recording starts and stops on command (or stops by itself when full); one recording is kept
+ * until it is erased or a new one starts. Formats are in logic/rec_format.h.
+ */
+#ifndef REC_H
+#define REC_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "rec_format.h"
+
+/* The board has both a recording partition and imu0. Otherwise every call fails with -ENODEV. */
+bool rec_present(void);
+
+/* Erases the partition and starts sampling at rate_hz (104 or 52).
+ * -EINVAL rate, -EBUSY already recording, -EEXIST a recording not yet downloaded (and not
+ * force), -ENODEV sensor not ready, -EIO flash or sensor error.
+ */
+int rec_start(uint16_t rate_hz, bool force);
+
+/* Flushes the samples and writes the header. -EALREADY when not recording. */
+int rec_stop(void);
+
+/* Forgets the stored recording (invalidates its header). -EBUSY while recording. */
+int rec_erase(void);
+
+/* Copies up to len bytes of sample data from offset; returns the number copied.
+ * -EBUSY while recording, -EINVAL when offset is at or past the end. A read that reaches the
+ * last byte marks the recording downloaded.
+ */
+int rec_read(uint32_t offset, uint8_t *buf, size_t len);
+
+void rec_get_status(struct rec_status *s);
+
+bool rec_is_recording(void);
+
+#endif

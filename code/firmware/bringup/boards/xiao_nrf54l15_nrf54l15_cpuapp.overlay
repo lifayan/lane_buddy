@@ -8,3 +8,29 @@
 &lsm6ds3tr_c {
 	zephyr,deferred-init;
 };
+
+/* Motion recording storage. The app has no MCUboot, so the SDK's two 712 KB image slots are
+ * replaced by a 256 KB code partition (the linker fails the build if the image outgrows it)
+ * and the recording partition, which ends where storage_partition (0x174000) starts.
+ */
+/delete-node/ &slot1_partition;
+
+&slot0_partition {
+	reg = <0x10000 DT_SIZE_K(256)>;
+};
+
+&cpuapp_rram {
+	partitions {
+		rec_partition: partition@50000 {
+			compatible = "zephyr,mapped-partition";
+			label = "rec";
+			reg = <0x50000 0x124000>;
+		};
+	};
+};
+
+/ {
+	chosen {
+		zephyr,rec-partition = &rec_partition;
+	};
+};
