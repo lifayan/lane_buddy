@@ -134,99 +134,7 @@ static void sampler(void *p1, void *p2, void *p3)
 	}
 }
 
-/* ---- writer thread ---- */
-
-static void write_data(uint32_t off, const uint8_t *p, size_t n)
-{
-	if (!write_failed && flash_area_write(fa, REC_HEADER_SIZE + off, p, n) != 0) {
-		printk("rec: flash write failed at %u\n", (unsigned int)off);
-		write_failed = true;
-	}
-	if (!write_failed) {
-		atomic_set(&tail, (atomic_val_t)(off + n));
-	}
-}
-
-static void drain(void)
-{
-	uint32_t t;
-
-	while (!write_failed &&
-	       (uint32_t)atomic_get(&head) - (t = (uint32_t)atomic_get(&tail)) >= RING_HALF) {
-		write_data(t, &ring[t % RING_SIZE], RING_HALF);
-	}
-}
-
-static void finish(void)
-{
-	uint8_t hdr[REC_HEADER_SIZE];
-	struct rec_header h;
-	uint32_t stop_ms, t, n, written;
-	size_t padded;
-	k_spinlock_key_t key;
-
-	imu_dev_lock();
-	accepting = false;
-	(void)sensor_trigger_set(imu, &trig, NULL);
-	imu_dev_unlock();
-	stop_ms = k_uptime_get_32();
-
-	drain();
-	/* The last part-filled half: pad to the write block with the erased value. */
-	t = (uint32_t)atomic_get(&tail);
-	n = (uint32_t)atomic_get(&head) - t;
-	if (n > 0 && !write_failed) {
-		padded = ROUND_UP(n, flash_area_align(fa));
-		memset(&ring[t % RING_SIZE + n], 0xFF, padded - n);
-		write_data(t, &ring[t % RING_SIZE], padded);
-	}
-	/* After a failed write only the samples before it are kept. */
-	written = write_failed ? (uint32_t)atomic_get(&tail) : (uint32_t)atomic_get(&head);
-
-	h = (struct rec_header){.rate_hz = rate_hz,
-				.samples = written / REC_SAMPLE_SIZE,
-				.start_ms = start_ms,
-				.stop_ms = stop_ms};
-	rec_header_encode(hdr, &h);
-	if (flash_area_write(fa, 0, hdr, sizeof hdr) != 0) {
-		printk("rec: header write failed\n");
-	}
-
-	key = k_spin_lock(&st_lock);
-	st = (struct rec_status){.state = REC_STORED,
-				 .samples = h.samples,
-				 .rate_hz = rate_hz,
-				 .duration_ms = stop_ms - start_ms,
-				 .dropped = (uint32_t)atomic_get(&dropped)};
-	k_spin_unlock(&st_lock, key);
-
-	atomic_set(&finish_req, 0);
-	atomic_set(&recording, 0);
-	k_sem_give(&finished);
-}
-
-static void writer(void *p1, void *p2, void *p3)
-{
-	ARG_UNUSED(p1);
-	ARG_UNUSED(p2);
-	ARG_UNUSED(p3);
-
-	for (;;) {
-		k_sem_take(&wake_writer, K_FOREVER);
-		drain();
-		if (atomic_get(&recording) && atomic_get(&finish_req)) {
-			finish();
-		}
-	}
-}
-
-/* The sampling thread must answer data-ready within one sample period (9.6 ms at 104 Hz);
- * the writer may wait behind it and behind the shells.
- */
-K_THREAD_DEFINE(rec_sampler, 1024, sampler, NULL, NULL, NULL, K_PRIO_PREEMPT(2), 0, 0);
-K_THREAD_DEFINE(rec_writer, 1024, writer, NULL, NULL, NULL, K_PRIO_PREEMPT(12), 0, 0);
-
-/* ---- stored recording at boot ---- */
+/* ---- what the partition holds ---- */
 
 static uint32_t capacity(void)
 {
@@ -263,30 +171,164 @@ static uint32_t count_written(uint32_t n)
 	return lo;
 }
 
-static int rec_init(void)
+/* The recording as the flash has it: at boot, and after a failed flash write. */
+static struct rec_status flash_status(void)
 {
 	uint8_t hdr[REC_HEADER_SIZE];
 	struct rec_header h;
-	uint32_t n = (fa->fa_size - REC_HEADER_SIZE) / REC_SAMPLE_SIZE;
 
-	st = (struct rec_status){.state = REC_IDLE};
 	if (!flash_area_device_is_ready(fa) || flash_area_read(fa, 0, hdr, sizeof hdr) != 0) {
-		return 0;
+		return (struct rec_status){.state = REC_IDLE};
 	}
 	if (rec_header_decode(hdr, &h)) {
-		st = (struct rec_status){.state = REC_STORED,
-					 .samples = h.samples,
-					 .rate_hz = h.rate_hz,
-					 .duration_ms = h.stop_ms - h.start_ms};
-	} else if (!sample_erased(0)) {
-		st = (struct rec_status){.state = REC_INCOMPLETE,
-					 .samples = count_written(n),
-					 .rate_hz = rec_header_rate(hdr)};
+		return (struct rec_status){.state = REC_STORED,
+					   .samples = h.samples,
+					   .rate_hz = h.rate_hz,
+					   .duration_ms = h.stop_ms - h.start_ms};
 	}
+	if (!sample_erased(0)) {
+		return (struct rec_status){
+			.state = REC_INCOMPLETE,
+			.samples = count_written((fa->fa_size - REC_HEADER_SIZE) / REC_SAMPLE_SIZE),
+			.rate_hz = rec_header_rate(hdr)};
+	}
+	return (struct rec_status){.state = REC_IDLE};
+}
+
+static void set_status(const struct rec_status *s)
+{
+	k_spinlock_key_t key = k_spin_lock(&st_lock);
+
+	st = *s;
+	k_spin_unlock(&st_lock, key);
+}
+
+static int rec_init(void)
+{
+	struct rec_status s = flash_status();
+
+	set_status(&s);
 	return 0;
 }
 
 SYS_INIT(rec_init, APPLICATION, 90);
+
+/* ---- writer thread ---- */
+
+static int finish_err; /* result of the last finish(), for rec_stop */
+
+/* Writes n bytes of sample data at off. A failure ends the recording: the writer stops it,
+ * keeping the samples written before the failure.
+ */
+static void write_data(uint32_t off, const uint8_t *p, size_t n)
+{
+	if (write_failed) {
+		return;
+	}
+	if (flash_area_write(fa, REC_HEADER_SIZE + off, p, n) != 0) {
+		printk("rec: flash write failed at %u\n", (unsigned int)off);
+		write_failed = true;
+		atomic_set(&finish_req, 1);
+	}
+}
+
+static void drain(void)
+{
+	uint32_t t;
+
+	while (!write_failed &&
+	       (uint32_t)atomic_get(&head) - (t = (uint32_t)atomic_get(&tail)) >= RING_HALF) {
+		write_data(t, &ring[t % RING_SIZE], RING_HALF);
+		if (!write_failed) {
+			atomic_set(&tail, (atomic_val_t)(t + RING_HALF));
+		}
+	}
+}
+
+static void finish(void)
+{
+	uint8_t hdr[REC_HEADER_SIZE];
+	struct rec_header h;
+	struct rec_status s;
+	uint32_t stop_ms, t, n;
+	size_t padded;
+
+	imu_dev_lock();
+	accepting = false;
+	(void)sensor_trigger_set(imu, &trig, NULL);
+	imu_dev_unlock();
+	stop_ms = k_uptime_get_32();
+
+	drain();
+	/* The last part-filled half, padded to the write block with the erased value. tail
+	 * moves to the end of the samples, never past head onto the padding.
+	 */
+	t = (uint32_t)atomic_get(&tail);
+	n = (uint32_t)atomic_get(&head) - t;
+	if (n > 0 && !write_failed) {
+		padded = ROUND_UP(n, flash_area_align(fa));
+		memset(&ring[t % RING_SIZE + n], 0xFF, padded - n);
+		write_data(t, &ring[t % RING_SIZE], padded);
+		if (!write_failed) {
+			atomic_set(&tail, (atomic_val_t)(t + n));
+		}
+	}
+
+	/* tail = the samples on flash (all of them, unless a write failed). */
+	h = (struct rec_header){.rate_hz = rate_hz,
+				.samples = (uint32_t)atomic_get(&tail) / REC_SAMPLE_SIZE,
+				.start_ms = start_ms,
+				.stop_ms = stop_ms};
+	rec_header_encode(hdr, &h);
+	if (flash_area_write(fa, 0, hdr, sizeof hdr) != 0) {
+		printk("rec: header write failed\n");
+		write_failed = true;
+	}
+
+	if (write_failed) {
+		s = flash_status(); /* report what is really there */
+		finish_err = -EIO;
+	} else {
+		s = (struct rec_status){.state = REC_STORED,
+					.samples = h.samples,
+					.rate_hz = rate_hz,
+					.duration_ms = stop_ms - start_ms};
+		finish_err = 0;
+	}
+	s.dropped = (uint32_t)atomic_get(&dropped);
+	set_status(&s);
+
+	/* Wake-ups given while stopping are for this recording; the next one starts clean. */
+	k_sem_reset(&wake_writer);
+	atomic_set(&finish_req, 0);
+	atomic_set(&recording, 0);
+	k_sem_give(&finished);
+}
+
+static void writer(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	for (;;) {
+		k_sem_take(&wake_writer, K_FOREVER);
+		/* head and tail belong to rec_start while not recording. */
+		if (!atomic_get(&recording)) {
+			continue;
+		}
+		drain();
+		if (atomic_get(&finish_req)) {
+			finish();
+		}
+	}
+}
+
+/* The sampling thread must answer data-ready within one sample period (9.6 ms at 104 Hz);
+ * the writer may wait behind it and behind the shells.
+ */
+K_THREAD_DEFINE(rec_sampler, 1024, sampler, NULL, NULL, NULL, K_PRIO_PREEMPT(2), 0, 0);
+K_THREAD_DEFINE(rec_writer, 1024, writer, NULL, NULL, NULL, K_PRIO_PREEMPT(12), 0, 0);
 
 /* ---- API ---- */
 
@@ -313,8 +355,9 @@ static bool have_unread(void)
 static int start_locked(uint16_t hz, bool force)
 {
 	uint8_t hdr[REC_HEADER_SIZE];
+	const struct rec_status idle = {.state = REC_IDLE};
+	struct rec_status now;
 	char why[48];
-	k_spinlock_key_t key;
 	int err;
 
 	if (rec_is_recording()) {
@@ -328,19 +371,17 @@ static int start_locked(uint16_t hz, bool force)
 		return -ENODEV;
 	}
 
-	key = k_spin_lock(&st_lock);
-	st = (struct rec_status){.state = REC_IDLE};
-	k_spin_unlock(&st_lock, key);
+	set_status(&idle);
 
 	/* Erase, then write the header's magic, version and rate (the rest stays erased until
 	 * stop), so a recording cut off by a reset still knows its rate.
 	 */
-	if (flash_area_flatten(fa, 0, fa->fa_size) != 0) {
-		return -EIO;
-	}
 	rec_header_encode(hdr, &(struct rec_header){.rate_hz = hz});
 	memset(hdr + 8, 0xFF, sizeof hdr - 8);
-	if (flash_area_write(fa, 0, hdr, flash_area_align(fa)) != 0) {
+	if (flash_area_flatten(fa, 0, fa->fa_size) != 0 ||
+	    flash_area_write(fa, 0, hdr, flash_area_align(fa)) != 0) {
+		now = flash_status(); /* report what is really there */
+		set_status(&now);
 		return -EIO;
 	}
 
@@ -397,12 +438,12 @@ int rec_stop(void)
 		(void)k_sem_take(&finished, K_MSEC(100));
 	}
 	(void)k_mutex_unlock(&rec_lock);
-	return 0;
+	return finish_err;
 }
 
 int rec_erase(void)
 {
-	k_spinlock_key_t key;
+	struct rec_status now = {.state = REC_IDLE};
 	int err = 0;
 
 	(void)k_mutex_lock(&rec_lock, K_FOREVER);
@@ -412,10 +453,11 @@ int rec_erase(void)
 		/* Header and first samples only: enough for the boot check to find "idle". The
 		 * rest is erased by the next start.
 		 */
-		err = flash_area_flatten(fa, 0, ERASE_BLOCK) != 0 ? -EIO : 0;
-		key = k_spin_lock(&st_lock);
-		st = (struct rec_status){.state = REC_IDLE};
-		k_spin_unlock(&st_lock, key);
+		if (flash_area_flatten(fa, 0, ERASE_BLOCK) != 0) {
+			err = -EIO;
+			now = flash_status(); /* report what is really there */
+		}
+		set_status(&now);
 	}
 	(void)k_mutex_unlock(&rec_lock);
 	return err;

@@ -20,10 +20,14 @@ bool rec_present(void);
  */
 int rec_start(uint16_t rate_hz, bool force);
 
-/* Flushes the samples and writes the header. -EALREADY when not recording. */
+/* Flushes the samples and writes the header. -EALREADY when not recording, -EIO when a flash
+ * write failed (the status then says what the flash holds).
+ */
 int rec_stop(void);
 
-/* Forgets the stored recording (invalidates its header). -EBUSY while recording. */
+/* Forgets the stored recording (invalidates its header). -EBUSY while recording, -EIO on a
+ * flash error.
+ */
 int rec_erase(void);
 
 /* Copies up to len bytes of sample data from offset; returns the number copied.

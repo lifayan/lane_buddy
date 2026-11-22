@@ -98,14 +98,20 @@ static int cmd_start(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
 {
+	int err;
+
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
 
 	if (!rec_present()) {
 		return reply_error(sh, "not on this board");
 	}
-	if (rec_stop() != 0) {
+	err = rec_stop();
+	if (err == -EALREADY) {
 		return reply_error(sh, "not recording");
+	}
+	if (err != 0) {
+		return reply_error(sh, "flash error");
 	}
 	print_status(sh);
 	return 0;
