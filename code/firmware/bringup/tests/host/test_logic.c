@@ -5,6 +5,7 @@
 #include "report_fmt.h"
 #include "imu_math.h"
 #include "ble_name.h"
+#include "rec_format.h"
 
 static int failures;
 
@@ -119,6 +120,89 @@ static void ble_name_uses_last_two_bytes(void)
 	EXPECT_STR(b, "SWIM-000B");
 }
 
+static void crc32_check_value(void)
+{
+	EXPECT_TRUE(rec_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926u);
+}
+
+static void sample_encodes_units_and_clamps(void)
+{
+	const float a[3] = {9.81f, -0.004f, 400.0f}, g[3] = {1.5708f, -40.0f, 0.0f};
+	uint8_t s[12];
+
+	rec_encode_sample(s, a, g);
+	EXPECT_TRUE(s[0] == 0xD5 && s[1] == 0x03);   /* 981 */
+	EXPECT_TRUE(s[2] == 0x00 && s[3] == 0x00);   /* -0.4 rounds to 0 */
+	EXPECT_TRUE(s[4] == 0xFF && s[5] == 0x7F);   /* clamp 32767 */
+	EXPECT_TRUE(s[6] == 0x23 && s[7] == 0x06);   /* 1571 */
+	EXPECT_TRUE(s[8] == 0x00 && s[9] == 0x80);   /* clamp -32768 */
+	EXPECT_TRUE(!rec_sample_is_erased(s));
+	memset(s, 0xFF, sizeof s);
+	EXPECT_TRUE(rec_sample_is_erased(s));
+}
+
+static void header_round_trip_and_corruption(void)
+{
+	const struct rec_header h = {.rate_hz = 104, .samples = 6240, .start_ms = 1000, .stop_ms = 61000};
+	struct rec_header got;
+	uint8_t b[64];
+
+	rec_header_encode(b, &h);
+	EXPECT_TRUE(b[0] == 'R' && b[1] == 'E' && b[2] == 'C' && b[3] == '1' && b[63] == 0xFF);
+	EXPECT_TRUE(rec_header_decode(b, &got) && got.samples == 6240 && got.rate_hz == 104 &&
+		    got.stop_ms == 61000);
+	b[9] ^= 1;
+	EXPECT_TRUE(!rec_header_decode(b, &got));
+	memset(b, 0xFF, sizeof b);
+	EXPECT_TRUE(!rec_header_decode(b, &got));
+}
+
+static void line_bytes_follow_mtu(void)
+{
+	EXPECT_TRUE(rec_line_data_bytes(0) == 192);
+	EXPECT_TRUE(rec_line_data_bytes(247) == 162);
+	EXPECT_TRUE(rec_line_data_bytes(185) == 114);
+	EXPECT_TRUE(rec_line_data_bytes(23) == 48);
+}
+
+static void data_line_format(void)
+{
+	char b[64];
+
+	rec_format_data_line(b, sizeof b, 4096, (const uint8_t *)"abc", 3);
+	EXPECT_STR(b, "rec data 4096 YWJj 352441c2");
+	rec_format_data_line(b, sizeof b, 0, (const uint8_t *)"ab", 2);
+	EXPECT_STR(b, "rec data 0 YWI= 9e83486d");
+}
+
+static void status_lines(void)
+{
+	char b[128];
+	struct rec_status s = {.state = REC_IDLE};
+
+	rec_format_status(b, sizeof b, &s, NULL);
+	EXPECT_STR(b, "rec: idle, 0 samples");
+	s = (struct rec_status){.state = REC_RECORDING, .samples = 1234, .duration_ms = 11870};
+	rec_format_status(b, sizeof b, &s, "2M, MTU 247, 15 ms");
+	EXPECT_STR(b, "rec: recording, 1234 samples, 11.9 s, link 2M, MTU 247, 15 ms");
+	s = (struct rec_status){.state = REC_STORED, .samples = 8632, .rate_hz = 104, .duration_ms = 83000};
+	rec_format_status(b, sizeof b, &s, NULL);
+	EXPECT_STR(b, "rec: stored, 8632 samples, 104 Hz, 83.0 s, downloaded no");
+	s = (struct rec_status){.state = REC_INCOMPLETE, .samples = 812, .rate_hz = 104};
+	rec_format_status(b, sizeof b, &s, NULL);
+	EXPECT_STR(b, "rec: stored (incomplete), 812 samples, 104 Hz");
+}
+
+static void status_shows_dropped(void)
+{
+	char b[128];
+	const struct rec_status s = {.state = REC_STORED, .samples = 100, .rate_hz = 52,
+				     .duration_ms = 1900, .dropped = 3, .downloaded = true};
+
+	rec_format_status(b, sizeof b, &s, NULL);
+	EXPECT_STR(b, "rec: stored, 100 samples, 52 Hz, 1.9 s, downloaded yes, dropped 3");
+}
+
 int main(void)
 {
 	line_pads_name_to_8();
@@ -129,6 +213,13 @@ int main(void)
 	imu_bounds();
 	imu_out_of_range_message();
 	ble_name_uses_last_two_bytes();
+	crc32_check_value();
+	sample_encodes_units_and_clamps();
+	header_round_trip_and_corruption();
+	line_bytes_follow_mtu();
+	data_line_format();
+	status_lines();
+	status_shows_dropped();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);
