@@ -17,6 +17,9 @@ class BoardLog(private val maxConsole: Int = 500) {
     var checks: List<String> = emptyList()
         private set
     val console: List<String> get() = _console.toList()
+    /** Lines ever added to the console; unlike console.size it still grows once the cap is hit. */
+    var linesLogged = 0
+        private set
 
     fun clearResults() {
         _results.clear()
@@ -49,6 +52,7 @@ class BoardLog(private val maxConsole: Int = 500) {
 
     private fun log(line: String) {
         _console.addLast(line)
+        linesLogged++
         while (_console.size > maxConsole) _console.removeFirst()
     }
 }

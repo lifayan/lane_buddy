@@ -51,6 +51,7 @@ fun BoardScreen(name: String, vm: BoardViewModel, onLeave: () -> Unit) {
     val summary by vm.summary.collectAsState()
     val checks by vm.checks.collectAsState()
     val console by vm.console.collectAsState()
+    val consoleCount by vm.consoleCount.collectAsState()
     val connected = state == ConnState.CONNECTED
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -93,7 +94,7 @@ fun BoardScreen(name: String, vm: BoardViewModel, onLeave: () -> Unit) {
         if (tab == 0) {
             ResultsTab(results, summary?.toLine(), Modifier.weight(1f))
         } else {
-            ConsoleTab(console, connected, vm::sendRaw, Modifier.weight(1f))
+            ConsoleTab(console, consoleCount, connected, vm::sendRaw, Modifier.weight(1f))
         }
     }
 }
@@ -127,9 +128,12 @@ private fun ResultsTab(results: List<CheckResult>, summary: String?, modifier: M
 }
 
 @Composable
-private fun ConsoleTab(lines: List<String>, connected: Boolean, onSend: (String) -> Unit, modifier: Modifier) {
+private fun ConsoleTab(
+    lines: List<String>, count: Int, connected: Boolean, onSend: (String) -> Unit, modifier: Modifier,
+) {
     val listState = rememberLazyListState()
-    LaunchedEffect(lines.size) {
+    // Keyed on the running count, not lines.size, which stops changing at the 500-line cap.
+    LaunchedEffect(count) {
         if (lines.isNotEmpty()) listState.scrollToItem(lines.size - 1)
     }
     var input by rememberSaveable { mutableStateOf("") }

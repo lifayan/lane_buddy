@@ -64,4 +64,12 @@ class BoardLogTest {
         assertEquals("line 10", log.console.first())
         assertEquals("line 509", log.console.last())
     }
+
+    @Test fun lines_logged_keeps_counting_past_the_cap() {
+        // The console scrolls to the bottom whenever this changes, so it must not stall at 500.
+        val log = BoardLog()
+        repeat(510) { log.received("line $it\n") }
+        log.sent("test")
+        assertEquals(511, log.linesLogged)
+    }
 }

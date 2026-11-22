@@ -28,6 +28,9 @@ class BoardViewModel(private val conn: BoardConnection) : ViewModel() {
     val checks: StateFlow<List<String>> = _checks.asStateFlow()
     private val _console = MutableStateFlow<List<String>>(emptyList())
     val console: StateFlow<List<String>> = _console.asStateFlow()
+    private val _consoleCount = MutableStateFlow(0)
+    /** Grows with every console line, even after the 500-line cap; drives auto-scroll. */
+    val consoleCount: StateFlow<Int> = _consoleCount.asStateFlow()
 
     val state: StateFlow<ConnState> = conn.state
     val rssi: StateFlow<Int?> = conn.rssi
@@ -66,6 +69,7 @@ class BoardViewModel(private val conn: BoardConnection) : ViewModel() {
         _summary.value = log.summary
         _checks.value = log.checks
         _console.value = log.console
+        _consoleCount.value = log.linesLogged
     }
 
     override fun onCleared() = conn.close()
