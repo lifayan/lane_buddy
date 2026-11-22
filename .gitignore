@@ -1,2 +1,7 @@
 .DS_Store
 code/firmware/bringup/build/
+code/apps/android/.gradle/
+code/apps/android/build/
+code/apps/android/app/build/
+code/apps/android/local.properties
+code/apps/android/.idea/
