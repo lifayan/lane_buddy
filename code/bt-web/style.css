@@ -1,0 +1,402 @@
+/* Pool deck: chlorine water, lane-line blue, and the lane rope's yellow floats. */
+:root {
+  --water: #dcedef;
+  --tile: #ffffff;
+  --floor: #0e3b53;   /* text: the pool floor */
+  --lane: #1d6a86;    /* actions: the painted lane line */
+  --muted: #557685;
+  --rope: #f2be2e;    /* lane-rope floats: progress */
+  --buoy: #cf2f3a;    /* recording, delete */
+  --edge: #b9d6db;
+  --radius-big: 14px;
+  --radius-small: 8px;
+  font-family: "Avenir Next", Avenir, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--floor);
+  background: var(--water);
+  font-variant-numeric: tabular-nums;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0 auto;
+  max-width: 60rem;
+  padding: 2rem 1.25rem 4rem;
+}
+
+h1, h2, p { margin: 0; }
+
+h1 {
+  font-size: clamp(2rem, 6vw, 3.25rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+}
+
+h2 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  margin-bottom: 0.75rem;
+}
+
+.quiet { color: var(--muted); }
+
+.sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+/* Header: the board you are talking to is the headline. */
+.top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding-bottom: 1.5rem;
+  margin-bottom: 1.5rem;
+  /* a painted lane line under the header */
+  border-bottom: 6px solid var(--lane);
+}
+
+.top .who { min-width: 0; }
+.top h1 { overflow-wrap: anywhere; }
+.top p { margin-top: 0.4rem; }
+.top .live::before {
+  content: "";
+  display: inline-block;
+  width: 0.6rem; height: 0.6rem;
+  margin-right: 0.45rem;
+  border-radius: 50%;
+  background: #2a9d6f;
+  vertical-align: 0.05em;
+}
+
+/* Battery readout: a small cell outline filled to the charge, then the voltage. */
+.battery {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+  font-weight: 600;
+}
+.battery .cell {
+  position: relative;
+  width: 1.6rem;
+  height: 0.8rem;
+  border: 2px solid var(--floor);
+  border-radius: 3px;
+  padding: 1px;
+}
+.battery .cell::after {
+  content: "";
+  position: absolute;
+  right: -5px;
+  top: 50%;
+  width: 3px;
+  height: 0.35rem;
+  transform: translateY(-50%);
+  background: var(--floor);
+  border-radius: 0 1px 1px 0;
+}
+#battery-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 1px;
+  background: #2a9d6f;
+}
+.battery.low #battery-fill { background: var(--buoy); }
+.battery.low #battery-text { color: var(--buoy); }
+.battery small { font-weight: 400; color: var(--muted); }
+button.link {
+  border: 0;
+  padding: 0 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.notice {
+  background: var(--tile);
+  border-left: 4px solid var(--buoy);
+  padding: 0.75rem 1rem;
+  margin-bottom: 1.5rem;
+}
+
+main { display: grid; gap: 1rem; }
+
+.block {
+  background: var(--tile);
+  border-radius: var(--radius-big);
+  padding: 1.25rem 1.5rem;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+
+/* Buttons */
+button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--lane);
+  background: var(--tile);
+  border: 2px solid var(--lane);
+  border-radius: var(--radius-small);
+  padding: 0.45rem 1rem;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #eef7f8; }
+button:disabled { opacity: 0.4; cursor: not-allowed; }
+button:focus-visible, input:focus-visible {
+  outline: 3px solid var(--rope);
+  outline-offset: 2px;
+}
+button.primary { background: var(--lane); color: #fff; }
+button.primary:hover:not(:disabled) { background: #155a72; }
+button.danger { color: var(--buoy); border-color: var(--buoy); }
+button.danger:hover:not(:disabled) { background: #fcefef; }
+
+button.record { display: inline-flex; align-items: center; gap: 0.5rem; }
+.dot {
+  width: 0.7rem; height: 0.7rem; border-radius: 50%;
+  background: var(--buoy);
+}
+
+/* Recording row */
+.rate {
+  display: flex;
+  gap: 1rem;
+  border: 0;
+  padding: 0;
+  margin: 0 0.5rem 0 0;
+}
+.rate legend { float: left; margin-right: 0.75rem; color: var(--muted); }
+.rate label { cursor: pointer; }
+.rate input { accent-color: var(--lane); }
+
+.elapsed { font-size: 1.25rem; font-weight: 600; margin-left: auto; }
+.elapsed.on::before {
+  content: "";
+  display: inline-block;
+  width: 0.75rem; height: 0.75rem;
+  margin-right: 0.5rem;
+  border-radius: 50%;
+  background: var(--buoy);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.elapsed small { font-size: 0.875rem; font-weight: 400; color: var(--muted); }
+
+@keyframes pulse { 50% { opacity: 0.25; } }
+
+/* Live chart: two panels sharing one time axis */
+.live-charts {
+  display: grid;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+.panel { margin: 0; }
+.panel figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.25rem;
+}
+.panel-title { font-weight: 600; }
+.legend { display: flex; gap: 1.25rem; font-size: 0.875rem; color: var(--muted); }
+.legend .key { display: inline-flex; align-items: center; gap: 0.35rem; }
+.legend i { width: 0.75rem; height: 3px; border-radius: 2px; }
+.legend b {
+  font-weight: 600;
+  color: var(--floor);
+  min-width: 5.5rem;
+  text-align: right;
+}
+.panel canvas {
+  display: block;
+  width: 100%;
+  height: 170px;
+}
+
+/* Board copy */
+.copy { flex: 1 1 20rem; }
+.actions { display: flex; align-items: center; gap: 0.75rem; }
+
+/* Download progress as a lane rope: floats on a line, filled yellow as blocks arrive. */
+.transfer { margin-top: 1rem; }
+.rope {
+  position: relative;
+  height: 18px;
+  border-radius: 9px;
+  background:
+    linear-gradient(var(--edge), var(--edge)) center / 100% 2px no-repeat,
+    radial-gradient(circle at center, var(--edge) 6px, transparent 6.5px) 0 0 / 18px 18px repeat-x;
+  overflow: hidden;
+}
+.rope-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background:
+    linear-gradient(var(--lane), var(--lane)) center / 100% 2px no-repeat,
+    radial-gradient(circle at center, var(--rope) 6px, transparent 6.5px) 0 0 / 18px 18px repeat-x;
+  transition: width 0.25s linear;
+}
+.transfer p { margin-top: 0.4rem; }
+
+.error {
+  margin-top: 1rem;
+  color: var(--buoy);
+  font-weight: 600;
+}
+
+/* Shell */
+.shell-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+}
+.quick { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.quick button { font-size: 0.875rem; padding: 0.3rem 0.75rem; }
+
+.log {
+  margin: 0.75rem 0 0;
+  height: 18rem;
+  overflow: auto;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-small);
+  background: #0e3b53;
+  color: #d7ecef;
+  font: 0.8125rem/1.55 ui-monospace, "SF Mono", Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.log .echo { color: var(--rope); }
+.log .pass { color: #7fd6ae; }
+.log .fail { color: #ff8a8f; }
+.log .note { color: #8fb3bf; font-style: italic; }
+
+.cmd { display: flex; gap: 0.5rem; margin-top: 0.75rem; }
+.cmd input {
+  flex: 1;
+  min-width: 0;
+  font: 0.9375rem ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--floor);
+  padding: 0.5rem 0.75rem;
+  border: 2px solid var(--edge);
+  border-radius: var(--radius-small);
+}
+
+@media (max-width: 40rem) {
+  body { padding-top: 1.25rem; }
+  .top { flex-direction: column; align-items: stretch; }
+  .elapsed { margin-left: 0; width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .elapsed.on::before { animation: none; }
+  .rope-fill { transition: none; }
+}
+
+.battery[hidden] { display: none; }
+
+/* ---------- replay page ---------- */
+.top-actions { display: flex; align-items: center; gap: 1.25rem; }
+.text-link { color: var(--lane); font-weight: 600; text-underline-offset: 3px; }
+label.button {
+  font-weight: 600;
+  border: 2px solid var(--lane);
+  border-radius: var(--radius-small);
+  padding: 0.45rem 1rem;
+  cursor: pointer;
+}
+label.button.primary { background: var(--lane); color: #fff; }
+label.button.primary:hover { background: #155a72; }
+#file:focus-visible + label.button, label.button:focus-within {
+  outline: 3px solid var(--rope);
+  outline-offset: 2px;
+}
+
+.drop {
+  border: 2px dashed var(--edge);
+  background: transparent;
+  text-align: center;
+  padding: 4rem 1.5rem;
+}
+.drop p:first-child { font-size: 1.375rem; font-weight: 600; margin-bottom: 0.5rem; }
+.drop .quiet { max-width: 34rem; margin: 0 auto; }
+body.dragging .drop { border-color: var(--lane); background: #eef7f8; }
+
+.overview {
+  display: block;
+  width: 100%;
+  height: 96px;
+  cursor: ew-resize;
+  touch-action: none;
+  border-radius: var(--radius-small);
+}
+.overview:focus-visible { outline: 3px solid var(--rope); outline-offset: 2px; }
+.overview-key { font-size: 0.875rem; margin: 0.25rem 0 1rem; }
+
+.transport { gap: 0.75rem 1.5rem; }
+button.play { min-width: 7.5rem; }
+.clock { font-size: 1.5rem; font-weight: 600; }
+.clock small { font-size: 1rem; font-weight: 400; color: var(--muted); }
+.pick { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--muted); }
+.pick select {
+  font: inherit;
+  color: var(--floor);
+  padding: 0.3rem 0.5rem;
+  border: 2px solid var(--edge);
+  border-radius: var(--radius-small);
+  background: var(--tile);
+}
+.keys { font-size: 0.875rem; margin-top: 0.5rem; }
+
+/* ---------- tabs ---------- */
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin: -0.75rem 0 1.5rem;
+  border-bottom: 2px solid var(--edge);
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 1rem;
+  padding: 0.6rem 1rem 0.55rem;
+  margin-bottom: -2px;
+  border-bottom: 4px solid transparent;
+}
+.tab:hover:not(:disabled) { background: none; color: var(--floor); }
+.tab[aria-selected="true"] { color: var(--floor); border-bottom-color: var(--lane); }
+.tab:focus-visible { outline-offset: -3px; }
+/* The Board tab's dot: green while connected, pulsing red while recording. */
+.tab-dot {
+  display: none;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: #2a9d6f;
+}
+.tab.connected .tab-dot { display: inline-block; }
+.tab.recording .tab-dot { background: var(--buoy); animation: pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .tab.recording .tab-dot { animation: none; }
+}

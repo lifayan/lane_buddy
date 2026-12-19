@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Board recorder</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/tabs.js"></script>
+  <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/replay.js"></script>
+</head>
+<body>
+  <nav class="tabs" role="tablist" aria-label="Views">
+    <button id="tab-board" class="tab" role="tab" aria-selected="true" aria-controls="panel-board">
+      <span class="tab-dot" aria-hidden="true"></span>Board
+    </button>
+    <button id="tab-replay" class="tab" role="tab" aria-selected="false" aria-controls="panel-replay" tabindex="-1">
+      Replay
+    </button>
+  </nav>
+
+  <!-- ======================= Board ======================= -->
+  <section id="panel-board" role="tabpanel" aria-labelledby="tab-board">
+    <header class="top">
+      <div class="who">
+        <h1 id="board-name">No board connected</h1>
+        <p id="link-line" class="quiet">Turn the XIAO on, then connect. Chrome lists boards named XIAO- or SWIM-.</p>
+        <p id="battery" class="battery" hidden>
+          <span class="cell" aria-hidden="true"><span id="battery-fill"></span></span>
+          <span id="battery-text">Battery</span>
+          <button id="battery-check" class="link">Check</button>
+        </p>
+      </div>
+      <button id="connect" class="primary">Connect</button>
+    </header>
+
+    <p id="unsupported" class="notice" hidden>
+      This browser has no Web Bluetooth. Open the page in Chrome or Edge, from
+      <code>http://localhost</code>.
+    </p>
+
+    <main>
+      <section class="block" aria-labelledby="h-rec">
+        <h2 id="h-rec">Recording</h2>
+        <div class="row">
+          <fieldset class="rate">
+            <legend>Rate</legend>
+            <label><input type="radio" name="rate" value="104" checked> 104 Hz</label>
+            <label><input type="radio" name="rate" value="52"> 52 Hz</label>
+          </fieldset>
+          <button id="start" class="record" disabled><span class="dot" aria-hidden="true"></span>Start</button>
+          <button id="stop" disabled>Stop</button>
+          <p id="elapsed" class="elapsed" aria-live="polite"></p>
+        </div>
+        <div class="live-charts" aria-label="Live sensor data, last 10 seconds">
+          <figure class="panel">
+            <figcaption><span class="panel-title">Acceleration</span><span id="accel-legend" class="legend"></span></figcaption>
+            <canvas id="accel-chart" role="img" aria-label="Acceleration x, y and z over the last 10 seconds"></canvas>
+          </figure>
+          <figure class="panel">
+            <figcaption><span class="panel-title">Rotation rate</span><span id="gyro-legend" class="legend"></span></figcaption>
+            <canvas id="gyro-chart" role="img" aria-label="Rotation rate x, y and z over the last 10 seconds"></canvas>
+          </figure>
+        </div>
+      </section>
+
+      <section class="block" aria-labelledby="h-copy">
+        <h2 id="h-copy">On the board</h2>
+        <div class="row">
+          <p id="copy-line" class="copy">Not connected.</p>
+          <div class="actions">
+            <button id="download" class="primary" disabled>Download CSV</button>
+            <button id="delete" class="danger" disabled>Delete</button>
+          </div>
+        </div>
+        <div id="transfer" class="transfer" hidden>
+          <div class="rope" role="progressbar" aria-label="Download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="rope-fill" class="rope-fill"></div>
+          </div>
+          <p id="transfer-text" class="quiet" aria-live="polite"></p>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+      </section>
+
+      <section class="block shell" aria-labelledby="h-shell">
+        <div class="shell-head">
+          <h2 id="h-shell">Shell</h2>
+          <div class="quick">
+            <button data-cmd="test all" disabled>Run all checks</button>
+            <button data-cmd="rec info" disabled>Recording status</button>
+            <button id="clear-log">Clear</button>
+          </div>
+        </div>
+        <pre id="log" class="log" aria-live="off"><span class="note">Board output shows up here after you connect.
+</span></pre>
+        <form id="cmd-form" class="cmd">
+          <label for="cmd" class="sr">Command</label>
+          <input id="cmd" autocomplete="off" spellcheck="false" placeholder="Type a shell command, e.g. test imu" disabled>
+          <button disabled>Send</button>
+        </form>
+      </section>
+    </main>
+  </section>
+
+  <!-- ======================= Replay ======================= -->
+  <section id="panel-replay" role="tabpanel" aria-labelledby="tab-replay" hidden>
+    <header class="top">
+      <div class="who">
+        <h1 id="r-title">Replay a recording</h1>
+        <p id="r-summary" class="quiet">Open a CSV saved by Download CSV, or drop it on this page.</p>
+      </div>
+      <label class="button primary" for="r-file">Open CSV</label>
+      <input id="r-file" type="file" accept=".csv,text/csv" class="sr">
+    </header>
+
+    <p id="r-error" class="notice" role="alert" hidden></p>
+
+    <main>
+      <section id="r-drop" class="block drop">
+        <p>Drop a recording CSV here</p>
+        <p class="quiet">It plays back the acceleration and rotation charts as they looked live. Nothing is uploaded; the file stays on this Mac. The board stays connected while you replay.</p>
+      </section>
+
+      <section id="r-player" class="block" aria-label="Player" hidden>
+        <canvas id="r-overview" class="overview" tabindex="0" role="slider" aria-label="Position in the recording"
+          aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
+        <p class="overview-key quiet">Total acceleration over the whole recording. Click or drag to jump.</p>
+
+        <div class="row transport">
+          <button id="r-play" class="primary play" aria-keyshortcuts="Space">Play</button>
+          <p id="r-clock" class="clock">0:00.0 <small>/ 0:00.0</small></p>
+          <label class="pick">Speed
+            <select id="r-speed">
+              <option value="0.25">0.25×</option>
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+              <option value="8">8×</option>
+            </select>
+          </label>
+          <label class="pick">Window
+            <select id="r-window">
+              <option value="5">5 s</option>
+              <option value="10" selected>10 s</option>
+              <option value="30">30 s</option>
+            </select>
+          </label>
+        </div>
+        <p class="keys quiet">Space plays or pauses. ← and → move 1 s, with Shift 10 s.</p>
+
+        <div class="live-charts">
+          <figure class="panel">
+            <figcaption><span class="panel-title">Acceleration</span><span id="r-accel-legend" class="legend"></span></figcaption>
+            <canvas id="r-accel-chart" role="img" aria-label="Acceleration x, y and z around the playhead"></canvas>
+          </figure>
+          <figure class="panel">
+            <figcaption><span class="panel-title">Rotation rate</span><span id="r-gyro-legend" class="legend"></span></figcaption>
+            <canvas id="r-gyro-chart" role="img" aria-label="Rotation rate x, y and z around the playhead"></canvas>
+          </figure>
+        </div>
+      </section>
+    </main>
+  </section>
+</body>
+</html>
