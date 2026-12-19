@@ -202,6 +202,8 @@ static void data_line_format(void)
 	EXPECT_STR(b, "rec data 4096 YWJj 352441c2");
 	rec_format_data_line(b, sizeof b, 0, (const uint8_t *)"ab", 2);
 	EXPECT_STR(b, "rec data 0 YWI= 9e83486d");
+	rec_format_live_line(b, sizeof b, 1234, (const uint8_t *)"abc", 3);
+	EXPECT_STR(b, "rec live 1234 YWJj 352441c2");
 }
 
 static void status_lines(void)
@@ -214,6 +216,10 @@ static void status_lines(void)
 	s = (struct rec_status){.state = REC_RECORDING, .samples = 1234, .duration_ms = 11870};
 	rec_format_status(b, sizeof b, &s, "2M, MTU 247, 15 ms");
 	EXPECT_STR(b, "rec: recording, 1234 samples, 11.9 s, link 2M, MTU 247, 15 ms");
+	s.max_samples = 1392634;
+	s.dropped = 2;
+	rec_format_status(b, sizeof b, &s, NULL);
+	EXPECT_STR(b, "rec: recording, 1234 samples, 11.9 s, max 1392634 samples, dropped 2");
 	s = (struct rec_status){.state = REC_STORED, .samples = 8632, .rate_hz = 104, .duration_ms = 83000};
 	rec_format_status(b, sizeof b, &s, NULL);
 	EXPECT_STR(b, "rec: stored, 8632 samples, 104 Hz, 83.0 s, downloaded no");

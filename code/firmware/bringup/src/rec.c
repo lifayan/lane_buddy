@@ -2,10 +2,12 @@
  * gyro and appends a 12-byte sample to a RAM ring of two 4 KB halves; a writer thread copies
  * each full half to the recording partition, so I2C reads never wait on a flash write.
  *
- * Partition layout: a 64-byte header, then the samples. Start erases the partition and writes
- * the header's magic, version and rate; stop writes the rest of it (count, start and stop
- * uptimes, CRC). A recording cut off by a reset has no valid header: it is found as
- * "incomplete" by looking for the first erased sample.
+ * Partition layout: a 64-byte header, then the samples. Start erases the first blocks and
+ * writes the header's magic, version and rate; stop writes the rest of it (count, start and
+ * stop uptimes, CRC). The writer erases as it goes, one whole erase block ahead of the data:
+ * erasing a 16 MB external flash at start would take about a minute. A recording cut off by a
+ * reset has no valid header: it is found as "incomplete" by looking for the first erased
+ * sample, before the older data that may lie beyond the erased block.
  *
  * Locks: rec_lock serialises the API calls (two shells may call them); imu_dev_lock() guards
  * the sensor and the "accepting" flag, so a sample is never appended after the writer has
@@ -33,8 +35,10 @@
 
 #define RING_HALF   4096
 #define RING_SIZE   (2 * RING_HALF)
-/* Erase granularity of the partition's memory (whole partition and header page). */
+/* Erase granularity: a NOR flash sector, and a multiple of the RRAM write block. */
 #define ERASE_BLOCK 4096
+/* Bytes of the start header written at start: magic, version, rate. */
+#define HEADER_START_BYTES 8
 
 static const struct flash_area *const fa = PARTITION_BY_NODE(REC_NODE);
 
@@ -55,6 +59,7 @@ static bool accepting;	    /* under imu_dev_lock() */
 static atomic_t dropped;
 static bool write_failed;   /* writer thread only, until finish */
 static uint32_t max_samples, start_ms;
+static uint32_t erased_to; /* writer: partition offset up to which it has erased */
 static uint16_t rate_hz;
 static const struct device *imu;
 
@@ -154,11 +159,27 @@ static bool sample_erased(uint32_t i)
 	       rec_sample_is_erased(s);
 }
 
-/* Samples are written in order onto an erased partition, so the written ones come first. */
+/* Samples are written in order, and at least one whole erase block after the last one is
+ * erased, so the first block whose first whole sample is erased bounds the count. Data from an
+ * older recording may follow further on, so a plain binary search over the partition would
+ * not do.
+ */
 static uint32_t count_written(uint32_t n)
 {
 	uint32_t lo = 0, hi = n; /* the first erased sample is in [lo, hi] */
 
+	for (uint32_t blk = ERASE_BLOCK; blk < fa->fa_size; blk += ERASE_BLOCK) {
+		uint32_t i = DIV_ROUND_UP(blk - REC_HEADER_SIZE, REC_SAMPLE_SIZE);
+
+		if (i >= n) {
+			break;
+		}
+		if (sample_erased(i)) {
+			hi = i;
+			break;
+		}
+		lo = i + 1;
+	}
 	while (lo < hi) {
 		uint32_t mid = lo + (hi - lo) / 2;
 
@@ -187,9 +208,16 @@ static struct rec_status flash_status(void)
 					   .duration_ms = h.stop_ms - h.start_ms};
 	}
 	if (!sample_erased(0)) {
+		/* Cut off by a reset: only whole ring halves reached the flash, and the last one
+		 * usually ends partway through a sample, which counts as written. Keep the whole
+		 * samples of the whole halves.
+		 */
+		uint32_t bytes = count_written((fa->fa_size - REC_HEADER_SIZE) / REC_SAMPLE_SIZE) *
+				 REC_SAMPLE_SIZE;
+
 		return (struct rec_status){
 			.state = REC_INCOMPLETE,
-			.samples = count_written((fa->fa_size - REC_HEADER_SIZE) / REC_SAMPLE_SIZE),
+			.samples = bytes / RING_HALF * RING_HALF / REC_SAMPLE_SIZE,
 			.rate_hz = rec_header_rate(hdr)};
 	}
 	return (struct rec_status){.state = REC_IDLE};
@@ -217,15 +245,46 @@ SYS_INIT(rec_init, APPLICATION, 90);
 
 static int finish_err; /* result of the last finish(), for rec_stop */
 
-/* Writes n bytes of sample data at off. A failure ends the recording: the writer stops it,
- * keeping the samples written before the failure.
+/* Erases from erased_to up to end rounded up to a whole block (at most the partition). */
+static int erase_through(uint32_t end)
+{
+	int err;
+
+	end = MIN(ROUND_UP(end, ERASE_BLOCK), (uint32_t)fa->fa_size);
+	if (end <= erased_to) {
+		return 0;
+	}
+	err = flash_area_flatten(fa, erased_to, end - erased_to);
+	if (err == 0) {
+		erased_to = end;
+	}
+	return err;
+}
+
+/* Writes n bytes of sample data at off, first erasing through one whole block past them. A
+ * failure ends the recording: the writer stops it, keeping the samples written before it.
  */
 static void write_data(uint32_t off, const uint8_t *p, size_t n)
 {
+	uint32_t end = REC_HEADER_SIZE + off + (uint32_t)n;
+
 	if (write_failed) {
 		return;
 	}
-	if (flash_area_write(fa, REC_HEADER_SIZE + off, p, n) != 0) {
+	int64_t t0 = k_uptime_get();
+	int64_t t1 = t0;
+	int err = erase_through(end + ERASE_BLOCK);
+
+	if (err == 0) {
+		t1 = k_uptime_get();
+		err = flash_area_write(fa, REC_HEADER_SIZE + off, p, n);
+	}
+	if (IS_ENABLED(CONFIG_BRINGUP_REC_TIMING)) {
+		printk("rec: %u bytes at %u, erase %u ms, write %u ms, dropped %u\n",
+		       (unsigned int)n, (unsigned int)off, (unsigned int)(t1 - t0),
+		       (unsigned int)(k_uptime_get() - t1), (unsigned int)atomic_get(&dropped));
+	}
+	if (err != 0) {
 		printk("rec: flash write failed at %u\n", (unsigned int)off);
 		write_failed = true;
 		atomic_set(&finish_req, 1);
@@ -373,13 +432,15 @@ static int start_locked(uint16_t hz, bool force)
 
 	set_status(&idle);
 
-	/* Erase, then write the header's magic, version and rate (the rest stays erased until
+	/* Erase the header and the first samples' blocks (the writer erases the rest as it
+	 * goes), then write the header's magic, version and rate (the rest stays erased until
 	 * stop), so a recording cut off by a reset still knows its rate.
 	 */
 	rec_header_encode(hdr, &(struct rec_header){.rate_hz = hz});
-	memset(hdr + 8, 0xFF, sizeof hdr - 8);
-	if (flash_area_flatten(fa, 0, fa->fa_size) != 0 ||
-	    flash_area_write(fa, 0, hdr, flash_area_align(fa)) != 0) {
+	memset(hdr + HEADER_START_BYTES, 0xFF, sizeof hdr - HEADER_START_BYTES);
+	erased_to = 0;
+	if (erase_through(REC_HEADER_SIZE + ERASE_BLOCK) != 0 ||
+	    flash_area_write(fa, 0, hdr, ROUND_UP(HEADER_START_BYTES, flash_area_align(fa))) != 0) {
 		now = flash_status(); /* report what is really there */
 		set_status(&now);
 		return -EIO;
@@ -497,6 +558,35 @@ out:
 	return ret;
 }
 
+int rec_live(uint32_t from, uint8_t *buf, size_t max_n, uint32_t *first)
+{
+	uint32_t newest, start, n;
+
+	BUILD_ASSERT(256 * REC_SAMPLE_SIZE <= RING_SIZE, "ring keeps fewer than 256 samples");
+	if (max_n > 256) {
+		return -EINVAL;
+	}
+	if (!rec_is_recording()) {
+		return -EALREADY;
+	}
+	/* The sampler appends under this lock, and append only ever writes at head, so the last
+	 * RING_SIZE bytes before head are the newest samples, whatever the writer has flushed.
+	 */
+	imu_dev_lock();
+	newest = (uint32_t)atomic_get(&head) / REC_SAMPLE_SIZE;
+	start = MIN(from, newest);
+	if (newest - start > max_n) {
+		start = newest - (uint32_t)max_n;
+	}
+	n = newest - start;
+	for (uint32_t i = 0; i < n * REC_SAMPLE_SIZE; i++) {
+		buf[i] = ring[(start * REC_SAMPLE_SIZE + i) % RING_SIZE];
+	}
+	imu_dev_unlock();
+	*first = start;
+	return (int)n;
+}
+
 void rec_get_status(struct rec_status *s)
 {
 	k_spinlock_key_t key;
@@ -506,7 +596,8 @@ void rec_get_status(struct rec_status *s)
 					 .samples = (uint32_t)atomic_get(&head) / REC_SAMPLE_SIZE,
 					 .rate_hz = rate_hz,
 					 .duration_ms = k_uptime_get_32() - start_ms,
-					 .dropped = (uint32_t)atomic_get(&dropped)};
+					 .dropped = (uint32_t)atomic_get(&dropped),
+					 .max_samples = max_samples};
 		return;
 	}
 	key = k_spin_lock(&st_lock);
@@ -548,6 +639,15 @@ int rec_read(uint32_t offset, uint8_t *buf, size_t len)
 	ARG_UNUSED(offset);
 	ARG_UNUSED(buf);
 	ARG_UNUSED(len);
+	return -ENODEV;
+}
+
+int rec_live(uint32_t from, uint8_t *buf, size_t max_n, uint32_t *first)
+{
+	ARG_UNUSED(from);
+	ARG_UNUSED(buf);
+	ARG_UNUSED(max_n);
+	ARG_UNUSED(first);
 	return -ENODEV;
 }
 

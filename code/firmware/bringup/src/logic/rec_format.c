@@ -120,12 +120,14 @@ size_t rec_line_data_bytes(uint16_t att_mtu)
 	return n < 48 ? 48 : n;
 }
 
-int rec_format_data_line(char *out, size_t cap, uint32_t offset, const uint8_t *data, size_t n)
+/* "rec <tag> <at> <base64> <crc32>". */
+static int format_line(char *out, size_t cap, const char *tag, uint32_t at, const uint8_t *data,
+		       size_t n)
 {
 	static const char b64[] =
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	size_t pos;
-	int w = snprintf(out, cap, "rec data %" PRIu32 " ", offset);
+	int w = snprintf(out, cap, "rec %s %" PRIu32 " ", tag, at);
 
 	if (w < 0) {
 		return w;
@@ -160,6 +162,16 @@ int rec_format_data_line(char *out, size_t cap, uint32_t offset, const uint8_t *
 	return w < 0 ? w : (int)pos + w;
 }
 
+int rec_format_data_line(char *out, size_t cap, uint32_t offset, const uint8_t *data, size_t n)
+{
+	return format_line(out, cap, "data", offset, data, n);
+}
+
+int rec_format_live_line(char *out, size_t cap, uint32_t first, const uint8_t *data, size_t n)
+{
+	return format_line(out, cap, "live", first, data, n);
+}
+
 /* Appends to out at *pos with snprintf semantics; *pos keeps counting past cap. */
 static void append(char *out, size_t cap, size_t *pos, const char *fmt, ...)
 	__attribute__((format(printf, 4, 5)));
@@ -189,6 +201,9 @@ int rec_format_status(char *out, size_t cap, const struct rec_status *s, const c
 	case REC_RECORDING:
 		append(out, cap, &pos, "rec: recording, %" PRIu32 " samples, %" PRIu32 ".%" PRIu32 " s",
 		       s->samples, tenths / 10, tenths % 10);
+		if (s->max_samples > 0) {
+			append(out, cap, &pos, ", max %" PRIu32 " samples", s->max_samples);
+		}
 		break;
 	case REC_STORED:
 		append(out, cap, &pos,

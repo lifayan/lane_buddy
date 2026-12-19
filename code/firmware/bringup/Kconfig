@@ -12,4 +12,26 @@ config BRINGUP_REC_LIMIT_SAMPLES
 	  0 records until the recording partition is full. A small value
 	  tests the stop-when-full path without waiting 16 minutes.
 
+config BRINGUP_IDLE_OFF_MIN
+	int "Power off after this many idle minutes (0: never)"
+	default 10
+	help
+	  Idle means no recording and no BLE connection. The USR button turns the board on
+	  again. 0 keeps it on until the button is pressed.
+
+config BRINGUP_REC_TIMING
+	bool "Print how long each recording flash write takes"
+	help
+	  The recorder prints one line per 4 KB batch on the console: the erase and write times
+	  in ms and how many samples were dropped so far. For tracking down a slow flash.
+
+config BRINGUP_BLE_LINK_TUNING
+	bool "Ask each BLE connection for a faster link"
+	default y
+	help
+	  After a connection, request 2M PHY, the longest data length and a
+	  7.5-15 ms connection interval, for faster recording downloads. Each
+	  request is best effort. Turn off to measure the link the central
+	  picks by itself.
+
 source "Kconfig.zephyr"

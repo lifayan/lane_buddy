@@ -4,27 +4,49 @@
  *                 rec read <offset> <len>  "rec data <offset> <base64> <crc32>" lines, then
  *                                          "rec end <offset> <len>"
  *                 rec erase
- * Every reply is one line (the data lines aside), the same over serial and BLE.
+ *                 rec live <from>          "rec live <first> <base64> <crc32>": the newest
+ *                                          samples from index <from>, at most 32, while
+ *                                          recording, for a live chart
+ * Every reply is one line (the data lines aside), the same over serial and BLE. From the BLE
+ * shell, `rec info` adds the link and `rec read` sends its lines straight to NUS, sized to the
+ * connection's MTU.
  */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <zephyr/bluetooth/conn.h>
+#include <zephyr/bluetooth/gatt.h>
+#include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
+#include <zephyr/shell/shell_uart.h>
 
+#include <bluetooth/services/nus.h>
+
+#include "ble_link.h"
 #include "rec.h"
 
 /* Data bytes per line, base64 and CRC fit easily. */
 #define LINE_MAX 320
+/* A notification that finds no free buffer is retried every 1 ms, for up to this long. */
+#define NUS_RETRY_MS 2000
 
-static void print_status(const struct shell *sh)
+/* True when the command came from the BLE (NUS) shell rather than the serial one. */
+static bool from_ble(const struct shell *sh)
+{
+	return sh != shell_backend_uart_get_ptr();
+}
+
+static void print_status(const struct shell *sh, bool with_link)
 {
 	struct rec_status s;
-	char line[96];
+	char line[128];
+	char link[40];
+	bool has_link = with_link && from_ble(sh) && ble_link_describe(link, sizeof link) > 0;
 
 	rec_get_status(&s);
-	rec_format_status(line, sizeof line, &s, NULL);
+	rec_format_status(line, sizeof line, &s, has_link ? link : NULL);
 	shell_print(sh, "%s", line);
 }
 
@@ -58,7 +80,7 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 	if (!rec_present()) {
 		return reply_error(sh, "not on this board");
 	}
-	print_status(sh);
+	print_status(sh, true);
 	return 0;
 }
 
@@ -113,33 +135,68 @@ static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
 	if (err != 0) {
 		return reply_error(sh, "flash error");
 	}
-	print_status(sh);
+	print_status(sh, false);
 	return 0;
 }
 
-/* Where rec read's lines go. */
-static void read_out(const struct shell *sh, const char *line)
+/* One notification, retried while the stack has no free buffer. 0 or a negative error
+ * (-ENOTCONN and the like at once when the link is gone).
+ */
+static int nus_send_piece(struct bt_conn *conn, const char *p, uint16_t n)
 {
-	shell_print(sh, "%s", line);
+	int err;
+
+	for (int tries = 0; tries < NUS_RETRY_MS; tries++) {
+		err = bt_nus_send(conn, (const uint8_t *)p, n);
+		if (err != -ENOMEM) {
+			return err;
+		}
+		k_msleep(1);
+	}
+	return -ENOMEM;
 }
 
-static int cmd_read(const struct shell *sh, size_t argc, char **argv)
+/* Where rec read's lines go: through the shell (conn NULL), or the line plus "\n" straight to
+ * NUS on conn, in pieces of MTU - 3 when it is longer than one notification. 0 or a negative
+ * error.
+ */
+static int read_out(const struct shell *sh, struct bt_conn *conn, char *line, size_t cap)
 {
-	const size_t per_line = rec_line_data_bytes(0);
+	uint16_t mtu;
+	size_t len, piece;
+	int err;
+
+	if (conn == NULL) {
+		shell_print(sh, "%s", line);
+		return 0;
+	}
+	len = strlen(line);
+	if (len + 1 >= cap) {
+		return -ENOMEM;
+	}
+	line[len++] = '\n';
+	mtu = bt_gatt_get_mtu(conn);
+	piece = (mtu > 23 ? mtu : 23) - 3; /* 23: the smallest ATT MTU */
+	for (size_t at = 0; at < len; at += piece) {
+		err = nus_send_piece(conn, line + at, (uint16_t)MIN(piece, len - at));
+		if (err != 0) {
+			return err;
+		}
+	}
+	return 0;
+}
+
+/* rec read's lines to conn (NULL: through the shell), each line sized to fit the link. */
+static int read_lines(const struct shell *sh, struct bt_conn *conn, uint32_t offset, uint32_t len)
+{
+	const size_t per_line = rec_line_data_bytes(conn != NULL ? bt_gatt_get_mtu(conn) : 0);
 	uint8_t data[192];
 	char line[LINE_MAX];
-	uint32_t offset, len, done = 0;
+	uint32_t done = 0;
 	int n;
 
-	ARG_UNUSED(argc);
 	BUILD_ASSERT(sizeof(line) > 30 + 4 * sizeof(data) / 3, "line buffer too small");
 
-	if (!rec_present()) {
-		return reply_error(sh, "not on this board");
-	}
-	if (!parse_u32(argv[1], &offset) || !parse_u32(argv[2], &len)) {
-		return reply_error(sh, "usage: rec read <offset> <len>");
-	}
 	while (done < len) {
 		n = rec_read(offset + done, data, MIN(MIN(per_line, sizeof data), len - done));
 		if (n == -EINVAL && done > 0) {
@@ -155,11 +212,68 @@ static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 			return reply_error(sh, "flash read error");
 		}
 		rec_format_data_line(line, sizeof line, offset + done, data, (size_t)n);
-		read_out(sh, line);
+		if (read_out(sh, conn, line, sizeof line) != 0) {
+			return reply_error(sh, "BLE send failed");
+		}
 		done += (uint32_t)n;
 	}
 	snprintf(line, sizeof line, "rec end %u %u", (unsigned int)offset, (unsigned int)done);
-	read_out(sh, line);
+	if (read_out(sh, conn, line, sizeof line) != 0) {
+		return reply_error(sh, "BLE send failed");
+	}
+	return 0;
+}
+
+static int cmd_read(const struct shell *sh, size_t argc, char **argv)
+{
+	struct bt_conn *conn;
+	uint32_t offset, len;
+	int err;
+
+	ARG_UNUSED(argc);
+
+	if (!rec_present()) {
+		return reply_error(sh, "not on this board");
+	}
+	if (!parse_u32(argv[1], &offset) || !parse_u32(argv[2], &len)) {
+		return reply_error(sh, "usage: rec read <offset> <len>");
+	}
+	/* Held for the whole read, so a disconnect midway only makes the sends fail. */
+	conn = from_ble(sh) ? ble_link_conn() : NULL;
+	err = read_lines(sh, conn, offset, len);
+	if (conn != NULL) {
+		bt_conn_unref(conn);
+	}
+	return err;
+}
+
+/* At most this many samples per `rec live` reply: about 0.3 s at 104 Hz, one 600-byte line. */
+#define LIVE_MAX 32
+
+static int cmd_live(const struct shell *sh, size_t argc, char **argv)
+{
+	uint8_t data[LIVE_MAX * REC_SAMPLE_SIZE];
+	char line[40 + 4 * sizeof(data) / 3];
+	uint32_t from, first;
+	int n;
+
+	ARG_UNUSED(argc);
+
+	if (!rec_present()) {
+		return reply_error(sh, "not on this board");
+	}
+	if (!parse_u32(argv[1], &from)) {
+		return reply_error(sh, "usage: rec live <from>");
+	}
+	n = rec_live(from, data, LIVE_MAX, &first);
+	if (n == -EALREADY) {
+		return reply_error(sh, "not recording");
+	}
+	if (n < 0) {
+		return reply_error(sh, "live error");
+	}
+	rec_format_live_line(line, sizeof line, first, data, (size_t)n * REC_SAMPLE_SIZE);
+	shell_print(sh, "%s", line);
 	return 0;
 }
 
@@ -180,7 +294,7 @@ static int cmd_erase(const struct shell *sh, size_t argc, char **argv)
 	if (err != 0) {
 		return reply_error(sh, "flash error");
 	}
-	print_status(sh);
+	print_status(sh, false);
 	return 0;
 }
 
@@ -190,7 +304,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(rec_cmds,
 	SHELL_CMD_ARG(stop, NULL, "Stop recording", cmd_stop, 1, 0),
 	SHELL_CMD_ARG(read, NULL, "Read sample data: read <offset> <len>", cmd_read, 3, 0),
 	SHELL_CMD_ARG(erase, NULL, "Delete the recording", cmd_erase, 1, 0),
+	SHELL_CMD_ARG(live, NULL, "Newest samples while recording: live <from>", cmd_live, 2, 0),
 	SHELL_SUBCMD_SET_END);
 
-SHELL_CMD_ARG_REGISTER(rec, &rec_cmds, "Motion recorder: rec [info|start|stop|read|erase]",
+SHELL_CMD_ARG_REGISTER(rec, &rec_cmds, "Motion recorder: rec [info|start|stop|read|erase|live]",
 		       cmd_info, 1, 0);

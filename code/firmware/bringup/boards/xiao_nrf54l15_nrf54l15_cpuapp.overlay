@@ -9,9 +9,9 @@
 	zephyr,deferred-init;
 };
 
-/* Motion recording storage. The app has no MCUboot, so the SDK's two 712 KB image slots are
- * replaced by a 256 KB code partition (the linker fails the build if the image outgrows it)
- * and the recording partition, which ends where storage_partition (0x174000) starts.
+/* The app has no MCUboot, so the SDK's two 712 KB image slots are replaced by one 256 KB code
+ * partition (the linker fails the build if the image outgrows it). Recordings go to the
+ * external flash below.
  */
 /delete-node/ &slot1_partition;
 
@@ -19,18 +19,57 @@
 	reg = <0x10000 DT_SIZE_K(256)>;
 };
 
-&cpuapp_rram {
-	partitions {
-		rec_partition: partition@50000 {
-			compatible = "zephyr,mapped-partition";
-			label = "rec";
-			reg = <0x50000 0x124000>;
+/ {
+	chosen {
+		zephyr,rec-partition = &ext_rec_partition;
+	};
+};
+
+/* Test flash on the XIAO header, wired like SWIM's: a 16 MB W25Q128JV-class part (the one
+ * fitted is an XTX XT25F128B) on SPIM00 (SCK D8 P2.01, MOSI D10 P2.02, MISO D9 P2.04), /CS on
+ * D3 (P1.07), /WP and /HOLD tied high. No jedec-id or size here: the driver reads the size from
+ * SFDP and the flash check reads the ID, so a missing or different part shows up in the check
+ * rather than failing the build. 8 MHz leaves margin for jumper wires.
+ *
+ * The motion recording takes all of it but the last 64 KB (about 3 h 43 min at 104 Hz); the
+ * flash check's `flash rw` uses the last 4 KB sector.
+ */
+&spi00 {
+	cs-gpios = <&gpio1 7 GPIO_ACTIVE_LOW>;
+
+	ext_flash: flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <DT_FREQ_M(8)>;
+		/* Deep power-down while the board is off (W25Q128JV / XT25F128B: tDP and tRES1 3 us,
+		 * with margin); the driver wakes it at boot.
+		 */
+		has-dpd;
+		t-enter-dpd = <10000>;
+		t-exit-dpd = <30000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			ext_rec_partition: partition@0 {
+				label = "rec";
+				reg = <0x0 0xff0000>;
+			};
 		};
 	};
 };
 
+/* LiPo voltage (battery check): a 2:1 divider to AIN7 (P1.14), switched on by vbat_pwr
+ * (P1.15) only while measuring. The ratio is from Seeed's wiki example (reading x 2); ADC
+ * channel 7 is the board's (gain 1/4, internal reference, 12 bit, 8x oversampling).
+ */
 / {
-	chosen {
-		zephyr,rec-partition = &rec_partition;
+	vbat_sense: vbat-sense {
+		compatible = "voltage-divider";
+		io-channels = <&adc 7>;
+		output-ohms = <1>;
+		full-ohms = <2>;
 	};
 };

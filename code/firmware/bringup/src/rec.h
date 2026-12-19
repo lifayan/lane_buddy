@@ -36,6 +36,13 @@ int rec_erase(void);
  */
 int rec_read(uint32_t offset, uint8_t *buf, size_t len);
 
+/* While recording: copies the samples from index `from` up to the newest, at most max_n of
+ * them (the newest max_n when from is further back), into buf (max_n * REC_SAMPLE_SIZE bytes).
+ * Sets *first to the index of the first one copied and returns the count (0 when none is new
+ * yet). -EALREADY when not recording, -EINVAL when max_n exceeds what RAM keeps (256).
+ */
+int rec_live(uint32_t from, uint8_t *buf, size_t max_n, uint32_t *first);
+
 void rec_get_status(struct rec_status *s);
 
 bool rec_is_recording(void);

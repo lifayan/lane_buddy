@@ -20,8 +20,6 @@
 PHASE2_STUB(pmic)
 PHASE2_STUB(vio)
 PHASE2_STUB(lfxo)
-PHASE2_STUB(battery)
-PHASE2_STUB(flash)
 PHASE2_STUB(display)
 PHASE2_STUB(motor)
 PHASE2_STUB(button)

@@ -1,6 +1,7 @@
 /* BLE check: the radio starts and advertises as <prefix>-XXXX, connectable, with the `test`
  * shell reachable over the Nordic UART Service (NUS). After a phone disconnects the board
- * advertises again, so it can always be found.
+ * advertises again, so it can always be found. On each connection it asks for a faster link
+ * (CONFIG_BRINGUP_BLE_LINK_TUNING) and keeps track of the link it got (ble_link.h).
  */
 #include <errno.h>
 #include <stdio.h>
@@ -8,17 +9,22 @@
 
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
+#include <zephyr/bluetooth/gatt.h>
 #include <zephyr/kernel.h>
 
 #include <bluetooth/services/nus.h>
 #include <shell/shell_bt_nus.h>
 
+#include "ble_link.h"
 #include "ble_name.h"
 #include "checks.h"
 
 static bool advertising;
 static bool nus_ready;
 static struct bt_conn *current_conn;
+/* The link of current_conn: BT_GAP_LE_PHY_* (transmit side) and interval in 1.25 ms units. */
+static uint8_t link_phy;
+static uint16_t link_interval;
 static char name[24];
 static struct bt_data ad[2];
 
@@ -47,15 +53,35 @@ static void adv_work_handler(struct k_work *work)
 
 static K_WORK_DEFINE(adv_work, adv_work_handler);
 
+/* Best effort: when the central refuses, the link stays as it was, only slower. */
+static void request_fast_link(struct bt_conn *conn)
+{
+	(void)bt_conn_le_phy_update(conn, BT_CONN_LE_PHY_PARAM_2M);
+	(void)bt_conn_le_data_len_update(conn, BT_LE_DATA_LEN_PARAM_MAX);
+	/* 7.5-15 ms, sent by the host when its connection-parameter timer runs out (5 s). */
+	(void)bt_conn_le_param_update(conn, BT_LE_CONN_PARAM(6, 12, 0, 400));
+}
+
 static void connected(struct bt_conn *conn, uint8_t err)
 {
+	struct bt_conn_info info;
+
 	if (err != 0) {
 		return;
 	}
 	/* Connectable advertising stops when a central connects. */
 	advertising = false;
+	link_phy = BT_GAP_LE_PHY_1M;
+	link_interval = 0;
+	if (bt_conn_get_info(conn, &info) == 0) {
+		link_phy = info.le.phy->tx_phy;
+		link_interval = (uint16_t)(info.le.interval_us / 1250);
+	}
 	current_conn = bt_conn_ref(conn);
 	shell_bt_nus_enable(conn);
+	if (IS_ENABLED(CONFIG_BRINGUP_BLE_LINK_TUNING)) {
+		request_fast_link(conn);
+	}
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
@@ -67,6 +93,21 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 		bt_conn_unref(current_conn);
 		current_conn = NULL;
 	}
+}
+
+static void le_param_updated(struct bt_conn *conn, uint16_t interval, uint16_t latency,
+			     uint16_t timeout)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(latency);
+	ARG_UNUSED(timeout);
+	link_interval = interval;
+}
+
+static void le_phy_updated(struct bt_conn *conn, struct bt_conn_le_phy_info *param)
+{
+	ARG_UNUSED(conn);
+	link_phy = param->tx_phy;
 }
 
 /* The connection object is free again: advertising can restart. */
@@ -81,7 +122,51 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
 	.connected = connected,
 	.disconnected = disconnected,
 	.recycled = recycled,
+	.le_param_updated = le_param_updated,
+	.le_phy_updated = le_phy_updated,
 };
+
+struct bt_conn *ble_link_conn(void)
+{
+	struct bt_conn *conn = current_conn;
+
+	/* NULL as well when the connection is being torn down (its count already 0). */
+	return conn != NULL ? bt_conn_ref(conn) : NULL;
+}
+
+int ble_link_describe(char *out, size_t cap)
+{
+	struct bt_conn *conn = ble_link_conn();
+	const char *phy;
+	unsigned int us = link_interval * 1250u;
+	int n;
+
+	if (conn == NULL) {
+		return -ENOTCONN;
+	}
+	switch (link_phy) {
+	case BT_GAP_LE_PHY_2M:
+		phy = "2M";
+		break;
+	case BT_GAP_LE_PHY_CODED:
+		phy = "coded";
+		break;
+	default:
+		phy = "1M";
+		break;
+	}
+	if (us % 1000 == 0) {
+		n = snprintf(out, cap, "%s, MTU %u, %u ms", phy, bt_gatt_get_mtu(conn), us / 1000);
+	} else if (us % 100 == 0) {
+		n = snprintf(out, cap, "%s, MTU %u, %u.%u ms", phy, bt_gatt_get_mtu(conn), us / 1000,
+			     us % 1000 / 100);
+	} else {
+		n = snprintf(out, cap, "%s, MTU %u, %u.%02u ms", phy, bt_gatt_get_mtu(conn),
+			     us / 1000, us % 1000 / 10);
+	}
+	bt_conn_unref(conn);
+	return n;
+}
 
 bool check_ble_present(void)
 {

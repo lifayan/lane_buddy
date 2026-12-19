@@ -27,6 +27,7 @@ struct rec_status {
 	uint32_t duration_ms;
 	uint32_t dropped;
 	bool downloaded;
+	uint32_t max_samples; /* while recording: where it stops by itself (0: not shown) */
 };
 
 /* Standard CRC-32 (IEEE, reflected, as in zlib). */
@@ -54,6 +55,11 @@ size_t rec_line_data_bytes(uint16_t att_mtu);
 
 /* "rec data <offset> <base64> <crc32 hex of data>". snprintf semantics. */
 int rec_format_data_line(char *out, size_t cap, uint32_t offset, const uint8_t *data, size_t n);
+
+/* "rec live <first sample index> <base64> <crc32 hex of data>": the newest samples while
+ * recording. snprintf semantics.
+ */
+int rec_format_live_line(char *out, size_t cap, uint32_t first, const uint8_t *data, size_t n);
 
 /* Status line; "link" is appended when non-NULL. snprintf semantics. */
 int rec_format_status(char *out, size_t cap, const struct rec_status *s, const char *link);
