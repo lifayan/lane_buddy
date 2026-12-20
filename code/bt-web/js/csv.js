@@ -1,15 +1,27 @@
 // Recording CSV: a `# key value` comment header, then t_s,ax,ay,az,gx,gy,gz in SI units.
 
 const COLUMNS = 't_s,ax,ay,az,gx,gy,gz';
-const KEYS = { board: 'board', rate_hz: 'rateHz', samples: 'samples', duration_s: 'durationS', firmware: 'firmware' };
+const KEYS = {
+  board: 'board', label: 'label', rate_hz: 'rateHz', samples: 'samples', duration_s: 'durationS', firmware: 'firmware',
+};
 
-/** meta {board, rateHz, samples, durationS, firmware}; samples a Float32Array of 6-value rows.
+/** A download's file name: board, the label if any (e.g. "left wrist", a swimmer's name), and the
+ *  UTC time, e.g. XIAO-F89D_left-wrist_2026-12-20T05-01-47.csv. Characters that some filesystems
+ *  refuse, and spaces, become "-". */
+export function fileName(board, label, at = new Date()) {
+  const stamp = at.toISOString().replace(/\..*$/, '').replace(/:/g, '-');
+  const safe = (label ?? '').trim().replace(/[\s\\/:*?"<>|]+/g, '-').replace(/^-+|-+$/g, '');
+  return `${[board, safe, stamp].filter(Boolean).join('_')}.csv`;
+}
+
+/** meta {board, label?, rateHz, samples, durationS, firmware}; samples a Float32Array of 6-value rows.
  *  t_s of sample i is i × durationS ÷ samples (the measured rate, not the nominal one). */
 export function toCsv(meta, samples) {
   const n = Math.floor(samples.length / 6);
   const dt = n > 0 ? meta.durationS / n : 0;
   const out = [
     `# board ${meta.board}`,
+    ...(meta.label ? [`# label ${meta.label}`] : []),
     `# rate_hz ${meta.rateHz}`,
     `# samples ${n}`,
     `# duration_s ${meta.durationS}`,

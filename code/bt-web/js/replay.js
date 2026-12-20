@@ -67,7 +67,7 @@ async function open(file) {
 
   $('r-title').textContent = file.name.replace(/\.csv$/i, '');
   $('r-summary').textContent =
-    `${meta.board}, ${meta.rateHz} Hz, ${n.toLocaleString('en-US')} samples, ${formatTime(rec.duration)}`;
+    `${meta.board}${meta.label ? ` (${meta.label})` : ''}, ${meta.rateHz} Hz, ${n.toLocaleString('en-US')} samples, ${formatTime(rec.duration)}`;
   $('r-drop').hidden = true;
   $('r-player').hidden = false;
   $('r-overview').setAttribute('aria-valuemax', String(Math.round(rec.duration)));

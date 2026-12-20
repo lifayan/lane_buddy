@@ -23,69 +23,39 @@
   <section id="panel-board" role="tabpanel" aria-labelledby="tab-board">
     <header class="top">
       <div class="who">
-        <h1 id="board-name">No board connected</h1>
-        <p id="link-line" class="quiet">Turn the XIAO on, then connect. Chrome lists boards named XIAO- or SWIM-.</p>
-        <p id="battery" class="battery" hidden>
-          <span class="cell" aria-hidden="true"><span id="battery-fill"></span></span>
-          <span id="battery-text">Battery</span>
-          <button id="battery-check" class="link">Check</button>
-        </p>
+        <h1 id="boards-title">No board connected</h1>
+        <p id="boards-line" class="quiet">Turn the XIAO on, then connect. Chrome lists boards named XIAO- or SWIM-.</p>
       </div>
-      <button id="connect" class="primary">Connect</button>
+      <button id="connect" class="primary">Connect a board</button>
     </header>
 
     <p id="unsupported" class="notice" hidden>
       This browser has no Web Bluetooth. Open the page in Chrome or Edge, from
       <code>http://localhost</code>.
     </p>
+    <p id="page-error" class="notice" role="alert" hidden></p>
 
     <main>
-      <section class="block" aria-labelledby="h-rec">
-        <h2 id="h-rec">Recording</h2>
+      <section id="group" class="block group" aria-label="Recording settings" hidden>
         <div class="row">
           <fieldset class="rate">
             <legend>Rate</legend>
             <label><input type="radio" name="rate" value="104" checked> 104 Hz</label>
             <label><input type="radio" name="rate" value="52"> 52 Hz</label>
           </fieldset>
-          <button id="start" class="record" disabled><span class="dot" aria-hidden="true"></span>Start</button>
-          <button id="stop" disabled>Stop</button>
-          <p id="elapsed" class="elapsed" aria-live="polite"></p>
-        </div>
-        <div class="live-charts" aria-label="Live sensor data, last 10 seconds">
-          <figure class="panel">
-            <figcaption><span class="panel-title">Acceleration</span><span id="accel-legend" class="legend"></span></figcaption>
-            <canvas id="accel-chart" role="img" aria-label="Acceleration x, y and z over the last 10 seconds"></canvas>
-          </figure>
-          <figure class="panel">
-            <figcaption><span class="panel-title">Rotation rate</span><span id="gyro-legend" class="legend"></span></figcaption>
-            <canvas id="gyro-chart" role="img" aria-label="Rotation rate x, y and z over the last 10 seconds"></canvas>
-          </figure>
+          <button id="start-all" class="record" hidden><span class="dot" aria-hidden="true"></span>Start all</button>
+          <button id="stop-all" hidden>Stop all</button>
+          <p id="group-line" class="quiet group-line"></p>
         </div>
       </section>
 
-      <section class="block" aria-labelledby="h-copy">
-        <h2 id="h-copy">On the board</h2>
-        <div class="row">
-          <p id="copy-line" class="copy">Not connected.</p>
-          <div class="actions">
-            <button id="download" class="primary" disabled>Download CSV</button>
-            <button id="delete" class="danger" disabled>Delete</button>
-          </div>
-        </div>
-        <div id="transfer" class="transfer" hidden>
-          <div class="rope" role="progressbar" aria-label="Download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <div id="rope-fill" class="rope-fill"></div>
-          </div>
-          <p id="transfer-text" class="quiet" aria-live="polite"></p>
-        </div>
-        <p id="error" class="error" role="alert" hidden></p>
-      </section>
+      <div id="cards" class="cards"></div>
 
       <section class="block shell" aria-labelledby="h-shell">
         <div class="shell-head">
           <h2 id="h-shell">Shell</h2>
           <div class="quick">
+            <label class="pick target" hidden>Board <select id="shell-board"></select></label>
             <button data-cmd="test all" disabled>Run all checks</button>
             <button data-cmd="rec info" disabled>Recording status</button>
             <button id="clear-log">Clear</button>
@@ -100,6 +70,57 @@
         </form>
       </section>
     </main>
+
+    <template id="board-card">
+      <section class="block card">
+        <header class="card-head">
+          <div class="card-who">
+            <h2 class="card-name">Board</h2>
+            <input class="card-label" maxlength="40" spellcheck="false"
+              placeholder="Add a label, e.g. left wrist or a name" aria-label="Label for this board">
+            <p class="card-link quiet"></p>
+            <p class="battery" hidden>
+              <span class="cell" aria-hidden="true"><span class="battery-fill"></span></span>
+              <span class="battery-text">Battery</span>
+              <button class="link battery-check">Check</button>
+            </p>
+          </div>
+          <div class="card-tools">
+            <button class="card-connect">Disconnect</button>
+            <button class="card-remove link" hidden>Remove</button>
+          </div>
+        </header>
+        <div class="row">
+          <button class="record start" disabled><span class="dot" aria-hidden="true"></span>Start</button>
+          <button class="stop" disabled>Stop</button>
+          <p class="elapsed" aria-live="polite"></p>
+        </div>
+        <div class="live-charts">
+          <figure class="panel">
+            <figcaption><span class="panel-title">Acceleration</span><span class="legend accel-legend"></span></figcaption>
+            <canvas class="accel-chart" role="img"></canvas>
+          </figure>
+          <figure class="panel">
+            <figcaption><span class="panel-title">Rotation rate</span><span class="legend gyro-legend"></span></figcaption>
+            <canvas class="gyro-chart" role="img"></canvas>
+          </figure>
+        </div>
+        <div class="row copy-row">
+          <p class="copy">Not connected.</p>
+          <div class="actions">
+            <button class="primary download" disabled>Download CSV</button>
+            <button class="danger delete" disabled>Delete</button>
+          </div>
+        </div>
+        <div class="transfer" hidden>
+          <div class="rope" role="progressbar" aria-label="Download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="rope-fill"></div>
+          </div>
+          <p class="transfer-text quiet" aria-live="polite"></p>
+        </div>
+        <p class="error" role="alert" hidden></p>
+      </section>
+    </template>
   </section>
 
   <!-- ======================= Replay ======================= -->

@@ -63,7 +63,7 @@ h2 {
 .top .who { min-width: 0; }
 .top h1 { overflow-wrap: anywhere; }
 .top p { margin-top: 0.4rem; }
-.top .live::before {
+.live::before {
   content: "";
   display: inline-block;
   width: 0.6rem; height: 0.6rem;
@@ -100,14 +100,14 @@ h2 {
   background: var(--floor);
   border-radius: 0 1px 1px 0;
 }
-#battery-fill {
+.battery-fill {
   display: block;
   height: 100%;
   width: 0;
   border-radius: 1px;
   background: #2a9d6f;
 }
-.battery.low #battery-fill { background: var(--buoy); }
+.battery.low .battery-fill { background: var(--buoy); }
 .battery.low #battery-text { color: var(--buoy); }
 .battery small { font-weight: 400; color: var(--muted); }
 button.link {
@@ -400,3 +400,63 @@ button.play { min-width: 7.5rem; }
 @media (prefers-reduced-motion: reduce) {
   .tab.recording .tab-dot { animation: none; }
 }
+
+/* ---------- several boards ---------- */
+.group .row { gap: 0.75rem 1rem; }
+.group-line { flex: 1 1 14rem; font-size: 0.875rem; }
+.cards { display: grid; gap: 1rem; }
+.cards:empty { display: none; }
+
+/* One card per board. Its left edge is a lane line: blue when connected, red while recording. */
+.card { border-left: 6px solid var(--lane); }
+.card.is-recording { border-left-color: var(--buoy); }
+.card.offline { border-left-color: var(--edge); }
+.card.offline .live-charts, .card.offline .row { opacity: 0.45; }
+.card > * + * { margin-top: 1rem; }
+.card .live-charts { margin-top: 1rem; }
+
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.card-who { min-width: 0; }
+.card-name {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+/* The label reads as a line of text under the name until you click into it. */
+.card-label {
+  display: block;
+  width: min(22rem, 100%);
+  margin: 0.15rem 0 0 -0.4rem;
+  padding: 0.15rem 0.4rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--floor);
+  background: transparent;
+  border: 2px solid transparent;
+  border-radius: var(--radius-small);
+}
+.card-label::placeholder { color: var(--muted); font-weight: 400; }
+.card-label:hover { border-color: var(--edge); }
+.card-label:focus { outline: none; border-color: var(--lane); background: var(--tile); }
+.card-link { margin-top: 0.15rem; font-size: 0.9375rem; }
+.card-tools { display: flex; flex-direction: column; align-items: flex-end; gap: 0.35rem; flex: none; }
+.card-tools [hidden] { display: none; }
+
+/* With two or more boards the charts get shorter so the cards fit on one screen. */
+.cards.many .panel canvas { height: 130px; }
+@media (min-width: 56rem) {
+  .cards.many .live-charts { grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+  .cards.many .legend { gap: 0.75rem; }
+  .cards.many .legend b { min-width: 0; }
+  .cards.many .panel figcaption { flex-direction: column; align-items: flex-start; gap: 0; }
+}
+
+.log .who { color: #8fb3bf; font-weight: 400; }
+.target select { font-size: 0.875rem; }
+.target[hidden] { display: none; }

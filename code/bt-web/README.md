@@ -8,11 +8,13 @@ Chrome or Edge only (Web Bluetooth). The page must be served from `localhost`, n
 cd code/bt-web && python3 serve.py
 ```
 
-Then open <http://localhost:8000> in Chrome and click **Connect**. macOS asks once to let Chrome use Bluetooth. `serve.py` turns caching off, so a reload always picks up the current page code; with a plain `python3 -m http.server`, Chrome can keep running an older copy.
+Then open <http://localhost:8000> in Chrome and click **Connect a board**. macOS asks once to let Chrome use Bluetooth. `serve.py` turns caching off, so a reload always picks up the current page code; with a plain `python3 -m http.server`, Chrome can keep running an older copy.
+
+**Several boards at once.** Click **Connect another board** for each one (Chrome's picker connects one board per click). Each board gets its own card with its own Start, Stop, download and battery. **Start all** and **Stop all** send the command to every connected board at the same moment, so recordings from several body positions or several swimmers line up to within a few tens of milliseconds. Give each card a label, such as "left wrist" or a swimmer's name. The page remembers it for that board, and it goes into the CSV header and file name. If a board drops out, its card stays, with **Reconnect** and **Remove**. The shell sends to the board picked next to it.
 
 The **Replay** tab plays a saved CSV back through the same charts, with an overview of the whole recording to jump around in. It needs no board, and a connected board stays connected while you replay. Open the file or drop it anywhere on the page; `#csv=<path>&t=<seconds>` in the URL opens a CSV served from this folder at a given time, `#replay` opens the tab.
 
-The CSV starts with `# board`, `# rate_hz`, `# samples`, `# duration_s`, `# firmware`, then `t_s,ax,ay,az,gx,gy,gz` (m/s² and rad/s). `t_s` uses the rate the board measured, not the nominal 104 or 52 Hz.
+The CSV starts with `# board`, `# label` (only when the board has one), `# rate_hz`, `# samples`, `# duration_s`, `# firmware`, then `t_s,ax,ay,az,gx,gy,gz` (m/s² and rad/s). `t_s` uses the rate the board measured, not the nominal 104 or 52 Hz.
 
 Tests for the protocol, download and CSV code (Node 20+):
 

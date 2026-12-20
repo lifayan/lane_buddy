@@ -1,0 +1,487 @@
+// One connected board: its link, recording status, live charts, battery and download, shown as a
+// card built from <template id="board-card">. The page (app.js) holds one BoardSession per board.
+import { BoardLink } from './ble.js';
+import { parseStatus, parseError, parseLiveLine, parseBattery, decodeSamples, SAMPLE_SIZE } from './protocol.js';
+import { LiveStore, LivePanel } from './chart.js';
+import { downloadAll } from './download.js';
+import { toCsv, fileName } from './csv.js';
+
+const FIRMWARE = 'bringup';
+const BATTERY_EVERY_MS = 30000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isLiveDone = (line) => /rec live \d+ /.test(line) || parseError(line) !== null;
+
+/* ---------- formatting ---------- */
+
+export const clock = (s) => {
+  const t = Math.max(0, Math.round(s));
+  const ss = String(t % 60).padStart(2, '0');
+  if (t < 3600) return `${Math.floor(t / 60)}:${ss}`;
+  return `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${ss}`;
+};
+const num = (n) => n.toLocaleString('en-US');
+/** Bytes as "940 bytes", "176 kB" or "1.2 MB" (1 kB = 1000 bytes). */
+function size(bytes) {
+  if (bytes < 1000) return `${bytes} bytes`;
+  if (bytes < 1e6) return `${(bytes / 1e3).toFixed(bytes < 1e4 ? 1 : 0)} kB`;
+  return `${(bytes / 1e6).toFixed(1)} MB`;
+}
+function durationOf(s) {
+  if (s.seconds !== null) return s.seconds;
+  return s.rateHz ? s.samples / s.rateHz : 0;
+}
+/* A single-cell LiPo: roughly empty at 3.3 V and full at 4.2 V (a rough guide, not a fuel gauge;
+ * with USB in, the reading is the charger's voltage, battery or not). */
+const percentOf = (v) => Math.max(0, Math.min(100, Math.round(((v - 3.3) / (4.2 - 3.3)) * 100)));
+
+/** The label a person gave this board (a body position or a swimmer), kept in this browser. */
+const labelKey = (name) => `board-label:${name}`;
+
+export class BoardSession {
+  /** link: a BoardLink that is not connected yet. host: {rate(), log(text, kind), changed()}. */
+  constructor(link, host) {
+    this.link = link;
+    this.host = host;
+    this.status = null;     // last parsed `rec info`
+    this.busy = false;      // a download or action is running
+    this.pollTimer = 0;
+    this.quietData = 0;     // `rec data` lines hidden from the log during a download
+    this.liveRunning = false;
+    this.batteryTimer = 0;
+    this.batteryBusy = false;
+    this.connecting = false;
+    this.linkText = '';
+    this.buildCard();
+    link.onLine((line) => this.onLine(line));
+    link.onDisconnect(() => this.onDisconnect());
+  }
+
+  get name() {
+    return this.link.name;
+  }
+
+  get id() {
+    return this.link.device.id;
+  }
+
+  get connected() {
+    return this.link.connected;
+  }
+
+  get recording() {
+    return this.connected && this.status?.state === 'recording';
+  }
+
+  get label() {
+    return this.ui.label.value.trim();
+  }
+
+  /** The board's name with its label, for the log and messages: "XIAO-F89D (left wrist)". */
+  get title() {
+    return this.label ? `${this.name} (${this.label})` : this.name;
+  }
+
+  /* ---------- card ---------- */
+
+  buildCard() {
+    const card = document.getElementById('board-card').content.firstElementChild.cloneNode(true);
+    const q = (sel) => card.querySelector(sel);
+    this.card = card;
+    this.ui = {
+      name: q('.card-name'), label: q('.card-label'), link: q('.card-link'),
+      connect: q('.card-connect'), remove: q('.card-remove'),
+      battery: q('.battery'), batteryFill: q('.battery-fill'), batteryText: q('.battery-text'),
+      batteryCheck: q('.battery-check'),
+      start: q('.start'), stop: q('.stop'), elapsed: q('.elapsed'),
+      copy: q('.copy'), download: q('.download'), del: q('.delete'),
+      transfer: q('.transfer'), fill: q('.rope-fill'), rope: q('.rope'), transferText: q('.transfer-text'),
+      error: q('.error'),
+    };
+    this.ui.name.textContent = this.name;
+    this.ui.label.value = localStorage.getItem(labelKey(this.name)) ?? '';
+    this.ui.label.addEventListener('input', () => {
+      if (this.label) localStorage.setItem(labelKey(this.name), this.label);
+      else localStorage.removeItem(labelKey(this.name));
+      this.host.changed();
+    });
+    q('.accel-chart').setAttribute('aria-label', `${this.name}: acceleration x, y and z over the last 10 seconds`);
+    q('.gyro-chart').setAttribute('aria-label', `${this.name}: rotation rate x, y and z over the last 10 seconds`);
+
+    this.live = new LiveStore(10);
+    const empty = 'Start a recording to see live data.';
+    this.panels = [
+      new LivePanel(q('.accel-chart'), q('.accel-legend'), this.live,
+        { offset: 0, unit: 'm/s²', decimals: 2, minSpan: 4, emptyText: empty }),
+      new LivePanel(q('.gyro-chart'), q('.gyro-legend'), this.live,
+        { offset: 3, unit: 'rad/s', decimals: 2, minSpan: 1, emptyText: empty }),
+    ];
+    this.drawQueued = false;
+
+    this.ui.connect.addEventListener('click', () => (this.connected ? this.link.disconnect() : this.connect()));
+    this.ui.remove.addEventListener('click', () => this.host.remove(this));
+    this.ui.start.addEventListener('click', () => this.action(() => this.start()));
+    this.ui.stop.addEventListener('click', () => this.action(() => this.stop()));
+    this.ui.del.addEventListener('click', () => this.action(() => this.del()));
+    this.ui.download.addEventListener('click', () => this.action(() => this.download()));
+    this.ui.batteryCheck.addEventListener('click', () => this.readBattery());
+  }
+
+  drawCharts() {
+    if (this.drawQueued) return;
+    this.drawQueued = true;
+    requestAnimationFrame(() => {
+      this.drawQueued = false;
+      this.panels.forEach((p) => p.draw());
+    });
+  }
+
+  showError(msg) {
+    this.ui.error.textContent = msg;
+    this.ui.error.hidden = !msg;
+  }
+
+  log(text, kind) {
+    this.host.log(this, text, kind);
+  }
+
+  render() {
+    const { ui } = this;
+    const on = this.connected;
+    const s = this.status;
+    const recording = s?.state === 'recording';
+    const hasCopy = s && (s.state === 'stored' || s.state === 'incomplete') && s.samples > 0;
+
+    this.card.classList.toggle('offline', !on);
+    this.card.classList.toggle('is-recording', on && recording);
+    ui.connect.textContent = on ? 'Disconnect' : this.connecting ? 'Connecting…' : 'Reconnect';
+    ui.connect.disabled = this.connecting;
+    ui.connect.classList.toggle('primary', !on && !this.connecting);
+    ui.remove.hidden = on || this.connecting;
+    ui.start.disabled = !on || this.busy || recording;
+    ui.stop.disabled = !on || this.busy || !recording;
+    ui.download.disabled = !on || this.busy || !hasCopy;
+    ui.del.disabled = !on || this.busy || recording || !s || s.state === 'idle';
+
+    if (this.connecting) ui.link.textContent = 'Connecting…';
+    else if (!on) ui.link.textContent = 'Disconnected. Turn the board on and press Reconnect.';
+    else ui.link.textContent = this.linkText ? `Connected over ${this.linkText}` : 'Connected';
+    ui.link.classList.toggle('live', on);
+    if (!on) ui.battery.hidden = true;
+
+    if (!on || !s) {
+      ui.copy.textContent = on ? 'Asking the board…' : 'Not connected.';
+      ui.elapsed.textContent = '';
+      ui.elapsed.classList.remove('on');
+      return;
+    }
+    if (recording) {
+      const perS = s.samples > 0 && s.seconds ? s.samples / s.seconds : this.host.rate();
+      const max = s.maxSamples ? s.maxSamples / perS : null;
+      ui.elapsed.classList.add('on');
+      ui.elapsed.textContent = `${clock(s.seconds ?? 0)} recorded `;
+      const small = document.createElement('small');
+      small.textContent = max ? `(${clock(max)} max)` : '';
+      ui.elapsed.append(small);
+    } else {
+      ui.elapsed.classList.remove('on');
+      ui.elapsed.textContent = '';
+    }
+
+    let text;
+    switch (s.state) {
+      case 'idle':
+        text = 'Nothing recorded.';
+        break;
+      case 'recording':
+        text = `Recording, ${num(s.samples)} samples so far (${size(s.samples * SAMPLE_SIZE)}).`;
+        break;
+      case 'stored':
+        text = `${num(s.samples)} samples at ${s.rateHz} Hz, ${s.seconds.toFixed(1)} s, ` +
+          `${size(s.samples * SAMPLE_SIZE)} to download. ` +
+          (s.downloaded ? 'Downloaded.' : 'Not downloaded yet.');
+        break;
+      case 'incomplete':
+        text = `${num(s.samples)} samples at ${s.rateHz} Hz, ${size(s.samples * SAMPLE_SIZE)} to download. ` +
+          'Cut off by a reset, but it can still be downloaded.';
+        break;
+    }
+    if (s.dropped) text += ` ${num(s.dropped)} samples dropped.`;
+    ui.copy.textContent = text;
+  }
+
+  /** render(), then tell the page (tab dot, Start all / Stop all). */
+  update() {
+    this.render();
+    this.host.changed();
+  }
+
+  /* ---------- link ---------- */
+
+  async connect() {
+    this.connecting = true;
+    this.showError('');
+    this.update();
+    try {
+      await this.link.connect();
+    } catch (e) {
+      this.showError(`Could not connect to ${this.name}: ${e.message}`);
+      return false;
+    } finally {
+      this.connecting = false;
+      this.update();
+    }
+    this.log(`connected to ${this.title}`, 'note');
+    try {
+      await this.refresh();
+    } catch (e) {
+      this.showError(e.message);
+    }
+    this.startBattery();
+    return true;
+  }
+
+  onDisconnect() {
+    clearInterval(this.batteryTimer);
+    this.log(`${this.title} disconnected`, 'note');
+    this.status = null;
+    this.linkText = '';
+    this.syncPoll();
+    this.update();
+  }
+
+  /** Disconnects and stops every timer; the page removes the card. */
+  close() {
+    clearInterval(this.batteryTimer);
+    clearInterval(this.pollTimer);
+    this.pollTimer = 0;
+    this.link.disconnect();
+    this.card.remove();
+  }
+
+  onLine(line) {
+    if (this.batteryBusy && (line === '$ test battery' || parseBattery(line))) return; // shown on the card
+    if (line.startsWith('rec live ') || line === '$ rec live' || line.startsWith('$ rec live ')) return;
+    if (this.liveRunning && line === 'rec: error, not recording') return; // the loop's last poll
+    if (line.startsWith('rec data ')) {
+      this.quietData++;
+      return;
+    }
+    if (line.startsWith('$ ')) {
+      if (/^\$ rec (read|info)\b/.test(line) && this.busy) return; // download traffic
+      if (/^\$ rec info$/.test(line) && this.pollTimer) return;   // the 1 s status poll
+      this.log(line, 'echo');
+      return;
+    }
+    if (/^rec: /.test(line) && this.pollTimer && parseStatus(line)?.state === 'recording') {
+      return; // poll replies update the card instead
+    }
+    if (/^rec end /.test(line) && this.busy) return;
+    const kind = /\[PASS\]|passed, 0 failed/.test(line) ? 'pass' : /\[FAIL\]|error/.test(line) ? 'fail' : '';
+    this.log(line, kind);
+  }
+
+  /** Sends `rec info`, updates the card, and resolves to the status (null if unreadable). */
+  async refresh() {
+    const lines = await this.link.command('rec info');
+    const s = lines.map(parseStatus).find(Boolean) ?? null;
+    const err = lines.map(parseError).find((e) => e !== null);
+    if (err) this.showError(`The board says: ${err}.`);
+    if (s) {
+      this.status = s;
+      if (s.link) this.linkText = s.link;
+    }
+    this.syncPoll();
+    this.update();
+    return s;
+  }
+
+  /* While recording, ask for the status every second and run the live loop. */
+  syncPoll() {
+    const want = this.recording;
+    if (want && !this.liveRunning) this.liveLoop();
+    if (want && !this.pollTimer) {
+      this.pollTimer = setInterval(() => {
+        if (!this.busy) this.refresh().catch(() => {});
+      }, 1000);
+    } else if (!want && this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = 0;
+    }
+  }
+
+  /* Ask for the newest samples back to back (each reply carries what arrived since the last
+   * one) and feed the charts. Ends when the recording or the link does. */
+  async liveLoop() {
+    this.liveRunning = true;
+    const s = this.status;
+    this.live.reset(s?.samples > 0 && s.seconds > 0 ? s.samples / s.seconds : this.host.rate());
+    this.drawCharts();
+    let next = 0; // 0 on a reconnect: the board answers with its newest samples
+    try {
+      while (this.recording) {
+        const lines = await this.link.command(`rec live ${next}`, isLiveDone, 3000);
+        if (lines.some((l) => parseError(l) !== null)) break;
+        let got = 0;
+        for (const l of lines) {
+          const r = parseLiveLine(l);
+          if (r) {
+            this.live.push(r.first, r.samples);
+            next = r.first + r.count;
+            got = r.count;
+          }
+        }
+        this.drawCharts();
+        await sleep(got > 0 ? 40 : 100);
+      }
+    } catch {
+      // link lost or a bad line: the status poll or the disconnect handler takes over
+    } finally {
+      this.liveRunning = false;
+    }
+  }
+
+  /* ---------- battery ---------- */
+
+  showBattery(b) {
+    const { ui } = this;
+    ui.battery.hidden = false;
+    ui.batteryText.textContent = '';
+    if (b.volts === null) {
+      ui.batteryText.textContent = b.note === 'not on this board' ? 'No battery reading on this board' : `Battery: ${b.note}`;
+      ui.batteryFill.style.width = '0';
+      ui.battery.classList.toggle('low', b.note !== 'not on this board');
+      return;
+    }
+    const pct = percentOf(b.volts);
+    ui.batteryFill.style.width = `${pct}%`;
+    ui.battery.classList.toggle('low', !b.ok);
+    ui.batteryText.append(`Battery ${b.volts.toFixed(2)} V `);
+    const small = document.createElement('small');
+    small.textContent = b.note ? `(${b.note})` : `(about ${pct}%)`;
+    ui.batteryText.append(small);
+  }
+
+  async readBattery() {
+    if (!this.connected || this.busy || this.batteryBusy) return;
+    this.batteryBusy = true;
+    try {
+      const lines = await this.link.command('test battery', (l) => parseBattery(l) !== null, 3000);
+      const b = lines.map(parseBattery).find(Boolean);
+      if (b) this.showBattery(b);
+    } catch {
+      // a slow reply or a lost link: the next reading tries again
+    } finally {
+      this.batteryBusy = false;
+    }
+  }
+
+  startBattery() {
+    clearInterval(this.batteryTimer);
+    this.readBattery();
+    this.batteryTimer = setInterval(() => this.readBattery(), BATTERY_EVERY_MS);
+  }
+
+  /* ---------- actions ---------- */
+
+  /** Runs one action with this card's buttons locked; shows its error on the card. */
+  async action(fn) {
+    this.busy = true;
+    this.showError('');
+    this.update();
+    try {
+      await fn();
+    } catch (e) {
+      this.showError(e.message);
+    } finally {
+      this.busy = false;
+      this.update();
+    }
+  }
+
+  /** Sends `rec start`; resolves to the board's error text, or null once it is recording. */
+  async sendStart(force) {
+    const lines = await this.link.command(`rec start ${this.host.rate()}${force ? ' force' : ''}`);
+    const err = lines.map(parseError).find((e) => e !== null) ?? null;
+    if (err && /already recording/.test(err)) {
+      await this.refresh(); // the page was behind the board: show the recording that is running
+      return null;
+    }
+    if (!err) await this.refresh();
+    return err;
+  }
+
+  async start() {
+    let err = await this.sendStart(false);
+    if (err && /not downloaded/.test(err)) {
+      if (!confirm(`The recording on ${this.title} has not been downloaded. Record over it?`)) return;
+      err = await this.sendStart(true);
+    }
+    if (err) throw new Error(`Could not start: ${err}.`);
+  }
+
+  async stop() {
+    const lines = await this.link.command('rec stop');
+    const err = lines.map(parseError).find((e) => e !== null);
+    if (err) throw new Error(`Could not stop: ${err}.`);
+    await this.refresh();
+  }
+
+  async del() {
+    const s = this.status;
+    if (s && !s.downloaded && s.state !== 'idle' &&
+        !confirm(`The recording on ${this.title} has not been downloaded. Delete it from the board anyway?`)) {
+      return;
+    }
+    const lines = await this.link.command('rec erase');
+    const err = lines.map(parseError).find((e) => e !== null);
+    if (err) throw new Error(`Could not delete: ${err}.`);
+    await this.refresh();
+  }
+
+  setProgress(f, text) {
+    this.ui.fill.style.width = `${(f * 100).toFixed(1)}%`;
+    this.ui.rope.setAttribute('aria-valuenow', String(Math.round(f * 100)));
+    this.ui.transferText.textContent = text;
+  }
+
+  async download() {
+    const s = await this.refresh();
+    if (!s || !(s.state === 'stored' || s.state === 'incomplete') || s.samples === 0) {
+      throw new Error('There is no recording on the board to download.');
+    }
+    const total = s.samples * SAMPLE_SIZE;
+    const t0 = performance.now();
+    this.quietData = 0;
+    this.ui.transfer.hidden = false;
+    this.setProgress(0, `Downloading ${size(total)}…`);
+    let bytes;
+    try {
+      bytes = await downloadAll(this.link, total, (f) => {
+        const secs = (performance.now() - t0) / 1000;
+        const left = f > 0 ? secs / f - secs : 0;
+        this.setProgress(f, `${Math.round(f * 100)}%, ${size(Math.round(f * total))} of ${size(total)}, ${clock(left)} left`);
+      });
+    } catch (e) {
+      this.setProgress(0, '');
+      this.ui.transfer.hidden = true;
+      throw new Error(`${e.message}. Nothing was saved; the recording is still on the board.`);
+    }
+    const secs = (performance.now() - t0) / 1000;
+    const meta = {
+      board: this.name, label: this.label, rateHz: s.rateHz, samples: s.samples,
+      durationS: durationOf(s), firmware: FIRMWARE,
+    };
+    const csv = toCsv(meta, decodeSamples(bytes));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = fileName(this.name, this.label);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    this.setProgress(1, `Downloaded ${size(total)} in ${secs.toFixed(1)} s (${size(Math.round(total / secs))}/s). ` +
+      `Saved ${a.download}, ${size(csv.length)}, ${num(s.samples)} samples.`);
+    this.log(`downloaded ${num(total)} bytes in ${this.quietData} checked lines`, 'note');
+    await this.refresh();
+  }
+}
+
+export { BoardLink };

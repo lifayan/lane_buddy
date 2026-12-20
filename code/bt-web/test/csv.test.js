@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toCsv, parseCsv } from '../js/csv.js';
+import { toCsv, parseCsv, fileName } from '../js/csv.js';
 
 const meta = { board: 'XIAO-EAEA', rateHz: 104, samples: 3, durationS: 0.03, firmware: 'bringup' };
 const samples = new Float32Array([
@@ -32,4 +32,24 @@ test('round trip', () => {
 test('parseCsv rejects other files', () => {
   assert.throws(() => parseCsv('a,b,c\n1,2,3\n'), /not a lapbuddy recording/);
   assert.throws(() => parseCsv(''), /not a lapbuddy recording/);
+});
+
+test('a label is written and read back', () => {
+  const m = { ...meta, label: 'left wrist' };
+  const text = toCsv(m, samples);
+  assert.ok(text.split('\n').includes('# label left wrist'));
+  assert.deepEqual(parseCsv(text).meta, m);
+});
+
+test('no label line when the label is empty', () => {
+  assert.ok(!toCsv({ ...meta, label: '' }, samples).includes('# label'));
+  assert.ok(!('label' in parseCsv(toCsv(meta, samples)).meta));
+});
+
+test('fileName joins board, label and time, safe for any filesystem', () => {
+  const at = new Date('2026-12-20T05:01:47.123Z');
+  assert.equal(fileName('XIAO-F89D', '', at), 'XIAO-F89D_2026-12-20T05-01-47.csv');
+  assert.equal(fileName('XIAO-F89D', 'Left wrist', at), 'XIAO-F89D_Left-wrist_2026-12-20T05-01-47.csv');
+  assert.equal(fileName('XIAO-F89D', ' a/b:c*?  ', at), 'XIAO-F89D_a-b-c_2026-12-20T05-01-47.csv');
+  assert.equal(fileName('XIAO-F89D', '小明', at), 'XIAO-F89D_小明_2026-12-20T05-01-47.csv');
 });
