@@ -1,9 +1,10 @@
 /* Power on and off with the USR button (sw0), and power off by itself when idle.
  *
- * Off is the nRF54L15's System OFF: everything stops until sw0 is pressed, which starts the
- * board again from reset. Before that the board saves a running recording, disconnects BLE,
- * stops the heartbeat LED, cuts the IMU's power and puts the external flash into deep
- * power-down, so little but the battery's own leakage is left.
+ * Off is the nRF54L15's System OFF: everything stops until sw0 is pressed, or the board is
+ * shaken hard (CONFIG_BRINGUP_SHAKE_WAKE_MG; the IMU then stays on in a low-power watch mode
+ * and wakes the board on INT1), which starts it again from reset. Before that the board saves
+ * a running recording, disconnects BLE, stops the heartbeat LED, cuts the IMU's power (unless
+ * it watches for a shake) and puts the external flash into deep power-down.
  *
  * A short press turns it off. It acts on the release: with the button still down, the wake-up
  * pin would wake the board at once. The press that woke the board is ignored (the button must
@@ -25,8 +26,12 @@
 #include <zephyr/sys/poweroff.h>
 #include <zephyr/sys/printk.h>
 
+#include <hal/nrf_gpio.h>
+#include <soc_nrf_common.h>
+
 #include "ble_link.h"
 #include "heartbeat.h"
+#include "imu_dev.h"
 #include "rec.h"
 
 #if DT_NODE_EXISTS(DT_ALIAS(sw0))
@@ -106,17 +111,32 @@ static void power_off(void)
 	}
 	heartbeat_stop();
 #if DT_NODE_EXISTS(IMU_NODE) && DT_NODE_HAS_PROP(IMU_NODE, irq_gpios)
-	/* Only the button may wake the board: the IMU's interrupt line would, as soon as it is
-	 * high (a sample ready) or floats once the IMU's power is cut.
-	 */
 	{
 		const struct gpio_dt_spec irq = GPIO_DT_SPEC_GET(IMU_NODE, irq_gpios);
+		char why[48];
+		bool shake = false;
 
-		(void)gpio_pin_interrupt_configure_dt(&irq, GPIO_INT_DISABLE);
-		(void)gpio_pin_configure_dt(&irq, GPIO_DISCONNECTED);
-	}
-#endif
+		if (CONFIG_BRINGUP_SHAKE_WAKE_MG > 0 && imu_dev_get(why, sizeof why) != NULL) {
+			err = imu_dev_arm_wake(CONFIG_BRINGUP_SHAKE_WAKE_MG);
+			shake = err == 0;
+			printk("power: shake to wake %s\n", shake ? "armed" : "unavailable");
+		}
+		if (shake) {
+			/* INT1 goes high and stays high on a strong shake. */
+			(void)gpio_pin_configure_dt(&irq, GPIO_INPUT);
+			(void)gpio_pin_interrupt_configure_dt(&irq, GPIO_INT_LEVEL_ACTIVE);
+		} else {
+			/* Only the button may wake the board: INT1 would as soon as it is high (a
+			 * sample ready) or floats once the IMU's power is cut.
+			 */
+			(void)gpio_pin_interrupt_configure_dt(&irq, GPIO_INT_DISABLE);
+			(void)gpio_pin_configure_dt(&irq, GPIO_DISCONNECTED);
 #if DT_NODE_EXISTS(IMU_PWR_NODE)
+			(void)regulator_disable(DEVICE_DT_GET(IMU_PWR_NODE));
+#endif
+		}
+	}
+#elif DT_NODE_EXISTS(IMU_PWR_NODE)
 	(void)regulator_disable(DEVICE_DT_GET(IMU_PWR_NODE));
 #endif
 #if DT_NODE_EXISTS(FLASH_NODE)
@@ -129,6 +149,13 @@ static void power_off(void)
 	/* Wake on the button: input with its pull-up, level-sensitive. */
 	(void)gpio_pin_configure_dt(&btn, GPIO_INPUT);
 	(void)gpio_pin_interrupt_configure_dt(&btn, GPIO_INT_LEVEL_ACTIVE);
+	/* A latch bit left over from earlier edges (the IMU's data-ready ran at 104 Hz) would
+	 * wake the board at once.
+	 */
+	nrf_gpio_pin_latch_clear(NRF_DT_GPIOS_TO_PSEL(DT_ALIAS(sw0), gpios));
+#if DT_NODE_EXISTS(IMU_NODE) && DT_NODE_HAS_PROP(IMU_NODE, irq_gpios)
+	nrf_gpio_pin_latch_clear(NRF_DT_GPIOS_TO_PSEL(IMU_NODE, irq_gpios));
+#endif
 	(void)hwinfo_clear_reset_cause();
 	sys_poweroff();
 }
@@ -136,17 +163,20 @@ static void power_off(void)
 static void power_thread(void *p1, void *p2, void *p3)
 {
 	const int64_t idle_ms = (int64_t)CONFIG_BRINGUP_IDLE_OFF_MIN * 60 * 1000;
-	uint32_t cause = 0;
+	const uint32_t why = NRF_RESET->RESETREAS;
 
 	ARG_UNUSED(p1);
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
 
-	if (hwinfo_get_reset_cause(&cause) == 0) {
-		printk("power: on (%s, reset cause 0x%x)\n",
-		       (cause & RESET_LOW_POWER_WAKE) != 0 ? "woken by USR" : "reset or power-up",
-		       (unsigned int)cause);
-	}
+	/* With USB in, the XIAO's debugger wakes a board that has just turned off (DIF):
+	 * on battery only, it stays off until USR or a shake.
+	 */
+	printk("power: on (%s)\n",
+	       (why & RESET_RESETREAS_OFF_Msk) != 0      ? "woken by USR or a shake"
+	       : (why & RESET_RESETREAS_DIF_Msk) != 0    ? "woken by the USB debugger"
+	       : (why & RESET_RESETREAS_RESETPIN_Msk) != 0 ? "RESET button"
+							   : "power-up or reset");
 	(void)hwinfo_clear_reset_cause();
 
 	if (!gpio_is_ready_dt(&btn) || gpio_pin_configure_dt(&btn, GPIO_INPUT) != 0) {

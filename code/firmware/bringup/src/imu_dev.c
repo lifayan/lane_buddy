@@ -4,6 +4,8 @@
 #include <stdio.h>
 
 #include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>
 
@@ -26,6 +28,85 @@ void imu_dev_unlock(void)
 /* LSM6DS3TR-C turn-on time is up to 35 ms after power-up; wait a little longer. */
 #define IMU_BOOT_WAIT_MS 50
 #define IMU_DEFAULT_HZ 104
+
+#if DT_NODE_HAS_COMPAT(IMU_NODE, st_lsm6dsl)
+/* LSM6DS3TR-C / LSM6DSL registers for the wake-on-shake set-up. */
+#define REG_DRDY_PULSE_CFG_G 0x0B
+#define REG_INT1_CTRL        0x0D
+#define REG_CTRL1_XL         0x10
+#define REG_CTRL2_G          0x11
+#define REG_CTRL3_C          0x12
+#define REG_CTRL6_C          0x15
+#define REG_WAKE_UP_SRC      0x1B
+#define REG_TAP_CFG          0x58
+#define REG_WAKE_UP_THS      0x5B
+#define REG_WAKE_UP_DUR      0x5C
+#define REG_MD1_CFG          0x5E
+
+#define CTRL3_C_SW_RESET     0x01
+#define XL_26HZ_8G           0x2C /* ODR_XL 26 Hz, FS_XL +/-8 g */
+#define XL_LOW_POWER         0x10 /* CTRL6_C XL_HM_MODE: high-performance off */
+#define TAP_CFG_WAKE_LATCHED 0x81 /* INTERRUPTS_ENABLE, LIR */
+#define MD1_INT1_WU          0x20
+#define WAKE_THS_MG_PER_LSB  125  /* full scale / 64 at +/-8 g */
+
+static const struct i2c_dt_spec imu_i2c = I2C_DT_SPEC_GET(IMU_NODE);
+
+/* Registers back to their defaults: a wake-on-shake set-up survives System OFF (the IMU stays
+ * powered), and the driver's own start-up (BOOT) does not clear it.
+ */
+static void soft_reset(void)
+{
+	if (i2c_reg_write_byte_dt(&imu_i2c, REG_CTRL3_C, CTRL3_C_SW_RESET) == 0) {
+		k_msleep(1); /* reset takes about 50 us */
+	}
+}
+
+int imu_dev_arm_wake(uint32_t threshold_mg)
+{
+	static const struct gpio_dt_spec int1 = GPIO_DT_SPEC_GET(IMU_NODE, irq_gpios);
+	static const uint8_t regs[][2] = {
+		{REG_INT1_CTRL, 0x00},           /* no data-ready on INT1 */
+		{REG_DRDY_PULSE_CFG_G, 0x00},
+		{REG_CTRL2_G, 0x00},             /* gyro off */
+		{REG_CTRL1_XL, XL_26HZ_8G},
+		{REG_CTRL6_C, XL_LOW_POWER},
+		{REG_WAKE_UP_DUR, 0x00},
+		{REG_TAP_CFG, TAP_CFG_WAKE_LATCHED},
+		{REG_MD1_CFG, MD1_INT1_WU},
+	};
+	uint8_t ths = (uint8_t)CLAMP(DIV_ROUND_UP(threshold_mg, WAKE_THS_MG_PER_LSB), 1, 63);
+	uint8_t src;
+	int err = 0;
+
+	imu_dev_lock();
+	for (size_t i = 0; i < ARRAY_SIZE(regs) && err == 0; i++) {
+		err = i2c_reg_write_byte_dt(&imu_i2c, regs[i][0], regs[i][1]);
+	}
+	err = err ?: i2c_reg_write_byte_dt(&imu_i2c, REG_WAKE_UP_THS, ths);
+	/* The rate change itself can look like a jump: let it pass, then clear the latch. */
+	for (int tries = 0; err == 0 && tries < 10; tries++) {
+		k_msleep(100);
+		err = i2c_reg_read_byte_dt(&imu_i2c, REG_WAKE_UP_SRC, &src);
+		if (err == 0 && gpio_pin_get_dt(&int1) == 0) {
+			imu_dev_unlock();
+			return 0;
+		}
+	}
+	imu_dev_unlock();
+	return err != 0 ? -EIO : -EBUSY;
+}
+#else
+static void soft_reset(void)
+{
+}
+
+int imu_dev_arm_wake(uint32_t threshold_mg)
+{
+	ARG_UNUSED(threshold_mg);
+	return -ENOTSUP;
+}
+#endif
 
 int imu_dev_set_rate(const struct device *dev, uint16_t hz)
 {
@@ -50,6 +131,7 @@ const struct device *imu_dev_get(char *err, size_t len)
 	 */
 	if (!dev->state->initialized) {
 		k_msleep(IMU_BOOT_WAIT_MS);
+		soft_reset();
 		(void)device_init(dev);
 	}
 	if (!device_is_ready(dev)) {
@@ -66,6 +148,11 @@ const struct device *imu_dev_get(char *err, size_t len)
 			return NULL;
 		}
 		rate_set = true;
+		/* A software reset (after a shake wake) keeps the last output, taken in another
+		 * range: wait for two fresh samples and drop the first read.
+		 */
+		k_msleep(2 * 1000 / IMU_DEFAULT_HZ + 5);
+		(void)sensor_sample_fetch(dev);
 	}
 	imu_dev_unlock();
 	return dev;

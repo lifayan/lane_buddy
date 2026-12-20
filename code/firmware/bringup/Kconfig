@@ -19,6 +19,16 @@ config BRINGUP_IDLE_OFF_MIN
 	  Idle means no recording and no BLE connection. The USR button turns the board on
 	  again. 0 keeps it on until the button is pressed.
 
+config BRINGUP_SHAKE_WAKE_MG
+	int "Wake from off on a shake harder than this (mg, 0: button only)"
+	default 2000
+	range 0 7875
+	help
+	  While off, the IMU watches in low-power mode (about 10-30 uA) and wakes the board
+	  when the acceleration on any axis changes by more than this between two samples
+	  (26 Hz, 125 mg steps). 2000 mg needs a deliberate shake; a bump or a bag should not
+	  wake it. 0 cuts the IMU's power instead and only the USR button wakes the board.
+
 config BRINGUP_REC_TIMING
 	bool "Print how long each recording flash write takes"
 	help
