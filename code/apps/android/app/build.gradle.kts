@@ -22,6 +22,13 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // ProtocolTest reads the board-protocol cases the web page's tests use.
+    testOptions {
+        unitTests.all {
+            it.systemProperty("protocolCases", rootProject.file("../../bt-web/test/protocol-cases.json").absolutePath)
+        }
+    }
 }
 
 dependencies {
@@ -31,4 +38,5 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     testImplementation(libs.junit)
+    testImplementation(libs.json)
 }

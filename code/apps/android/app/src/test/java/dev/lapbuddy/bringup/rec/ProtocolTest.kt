@@ -1,0 +1,148 @@
+package dev.lapbuddy.bringup.rec
+
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.max
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Checks [Protocol] against code/bt-web/test/protocol-cases.json, the cases the web page's tests
+ * use too, so the app and the page read the board the same way.
+ */
+class ProtocolTest {
+    private val cases = JSONObject(File(System.getProperty("protocolCases")!!).readText())
+
+    private fun section(name: String): List<JSONObject> {
+        val a = cases.getJSONArray(name)
+        return List(a.length()) { a.getJSONObject(it) }
+    }
+
+    private fun JSONObject.optNullable(key: String): Any? = if (isNull(key)) null else get(key)
+
+    private fun assertNear(want: JSONArray, got: FloatArray, what: String) {
+        assertEquals("$what: length", want.length(), got.size)
+        for (i in 0 until want.length()) {
+            val w = want.getDouble(i)
+            assertTrue("$what[$i]: ${got[i]} vs $w", abs(got[i] - w) <= 1e-6 * max(1.0, abs(w)))
+        }
+    }
+
+    private fun assertThrowsCrc(line: String, parse: (String) -> Any?) {
+        try {
+            parse(line)
+            fail("$line: expected a CRC error")
+        } catch (e: CrcMismatch) {
+            assertTrue(e.message!!.contains("CRC"))
+        }
+    }
+
+    @Test
+    fun crc32() {
+        for (c in section("crc32")) {
+            assertEquals(c.getString("ascii"), c.getString("crc").toLong(16), Protocol.crc32(c.getString("ascii").toByteArray()))
+        }
+    }
+
+    @Test
+    fun status() {
+        for (c in section("status")) {
+            val line = c.getString("line")
+            val got = Protocol.parseStatus(line)
+            if (c.isNull("want")) {
+                assertNull(line, got)
+                continue
+            }
+            got ?: fail("$line: not read")
+            val want = c.getJSONObject("want")
+            for (key in want.keys()) {
+                val w = want.optNullable(key)
+                val g: Any? = when (key) {
+                    "state" -> got!!.state.name.lowercase()
+                    "samples" -> got!!.samples
+                    "rateHz" -> got!!.rateHz
+                    "seconds" -> got!!.seconds
+                    "maxSamples" -> got!!.maxSamples
+                    "downloaded" -> got!!.downloaded
+                    "dropped" -> got!!.dropped
+                    "link" -> got!!.link
+                    else -> fail("unknown field $key")
+                }
+                if (w is Number && g is Number) assertEquals("$line: $key", w.toDouble(), g.toDouble(), 1e-9)
+                else assertEquals("$line: $key", w, g)
+            }
+        }
+    }
+
+    @Test
+    fun error() {
+        for (c in section("error")) {
+            assertEquals(c.getString("line"), c.optNullable("want"), Protocol.parseError(c.getString("line")))
+        }
+    }
+
+    @Test
+    fun live() {
+        for (c in section("live")) {
+            val line = c.getString("line")
+            if (c.has("throws")) {
+                assertThrowsCrc(line, Protocol::parseLiveLine)
+                continue
+            }
+            val got = Protocol.parseLiveLine(line)
+            if (c.isNull("want")) {
+                assertNull(line, got)
+                continue
+            }
+            val want = c.getJSONObject("want")
+            assertEquals(line, want.getInt("first"), got!!.first)
+            assertEquals(line, want.getInt("count"), got.count)
+            assertNear(want.getJSONArray("samples"), got.samples, line)
+        }
+    }
+
+    @Test
+    fun decode() {
+        for (c in section("decode")) {
+            val b = c.getJSONArray("bytes")
+            val bytes = ByteArray(b.length()) { b.getInt(it).toByte() }
+            assertNear(c.getJSONArray("want"), Protocol.decodeSamples(bytes), "decode")
+        }
+    }
+
+    @Test
+    fun battery() {
+        for (c in section("battery")) {
+            val line = c.getString("line")
+            val got = Protocol.parseBattery(line)
+            if (c.isNull("want")) {
+                assertNull(line, got)
+                continue
+            }
+            val want = c.getJSONObject("want")
+            val volts = if (want.isNull("volts")) null else want.getDouble("volts")
+            assertEquals(line, Battery(volts, want.getBoolean("ok"), want.getString("note")), got)
+        }
+    }
+
+    @Test
+    fun clean() {
+        for (c in section("clean")) {
+            assertEquals(c.getString("raw"), c.getString("want"), Protocol.cleanLine(c.getString("raw")))
+        }
+    }
+
+    @Test
+    fun echo_is_not_a_reply() {
+        assertFalse(Protocol.isRecReply("$ rec info"))
+        assertTrue(Protocol.isRecReply("rec: idle, 0 samples"))
+        assertArrayEquals(FloatArray(0), Protocol.decodeSamples(ByteArray(5)), 0f)
+    }
+}
