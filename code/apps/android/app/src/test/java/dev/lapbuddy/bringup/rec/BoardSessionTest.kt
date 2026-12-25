@@ -1,0 +1,173 @@
+package dev.lapbuddy.bringup.rec
+
+import dev.lapbuddy.bringup.ble.ConnState
+import dev.lapbuddy.bringup.ble.FakeTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BoardSessionTest {
+    private val idle = "rec: idle, 0 samples"
+    private val recording = "rec: recording, 10 samples, 0.1 s, link 2M, MTU 247, 15 ms"
+    private val stored = "rec: stored, 8632 samples, 104 Hz, 83.0 s, downloaded no"
+
+    /** A fake board: [replies] maps a command to its answer lines; unknown commands get none.
+     *  The battery check answers unless a test says otherwise. */
+    private fun board(replies: MutableMap<String, List<String>>) = FakeTransport(connected = false).apply {
+        replies.putIfAbsent("test battery", listOf("[PASS] battery  3.90 V"))
+        answer = { replies[it] ?: emptyList() }
+    }
+
+    private fun withSession(
+        t: FakeTransport,
+        pollMs: Long = 60_000,
+        block: suspend CoroutineScope.(BoardSession) -> Unit,
+    ) = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Job())
+        val s = BoardSession("XIAO-F89D", "AA:BB", { t }, scope, { 104 }, pollMs = pollMs, batteryMs = 60_000)
+        try {
+            s.open()
+            t.state.value = ConnState.CONNECTED
+            delay(700) // the 500 ms settle, then the connect sequence
+            block(s)
+        } finally {
+            s.close()
+            scope.cancel()
+        }
+    }
+
+    private fun FakeTransport.sent() = writes.map { it.removeSuffix("\r\n") }
+
+    @Test
+    fun connect_reads_status_then_battery() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "test battery" to listOf("[PASS] battery  4.10 V"), "test" to listOf("checks: imu ble")))
+        withSession(t) { s ->
+            assertEquals(listOf("rec info", "test battery", "test"), t.sent())
+            assertEquals(RecState.IDLE, s.card.value.status!!.state)
+            assertEquals(4.1, s.card.value.battery!!.volts!!, 1e-9)
+            assertEquals(ConnState.CONNECTED, s.card.value.conn)
+            assertEquals(listOf("imu", "ble"), s.log.value.checks)
+        }
+    }
+
+    @Test
+    fun start_when_already_recording_refreshes() {
+        val replies = mutableMapOf("rec info" to listOf(idle), "rec start 104" to listOf("rec: error, already recording"))
+        val t = board(replies)
+        withSession(t) { s ->
+            replies["rec info"] = listOf(recording)
+            replies["rec live 0"] = listOf("rec: error, not recording")
+            assertEquals(StartResult.Started, s.start())
+            assertEquals(RecState.RECORDING, s.card.value.status!!.state)
+            assertTrue(s.recording)
+            assertNull(s.card.value.error)
+        }
+    }
+
+    @Test
+    fun start_not_downloaded_needs_force() {
+        val replies = mutableMapOf(
+            "rec info" to listOf(stored),
+            "rec start 104" to listOf("rec: error, recording not downloaded (rec start force)"),
+        )
+        val t = board(replies)
+        withSession(t) { s ->
+            assertEquals(StartResult.NeedsForce, s.start())
+            replies["rec start 104 force"] = listOf(recording)
+            replies["rec info"] = listOf(recording)
+            replies["rec live 0"] = listOf("rec: error, not recording")
+            assertEquals(StartResult.Started, s.start(force = true))
+            assertTrue("rec start 104 force" in t.sent())
+        }
+    }
+
+    @Test
+    fun start_failure_is_reported() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "rec start 104" to listOf("rec: error, flash not ready")))
+        withSession(t) { s ->
+            assertEquals(StartResult.Failed("Could not start: flash not ready."), s.start())
+        }
+    }
+
+    @Test
+    fun live_loop_feeds_buffer() {
+        val replies = mutableMapOf(
+            "rec info" to listOf(recording),
+            "rec live 0" to listOf("rec live 7 1QMAAP9/IwYAgAAAOvxkAAAA6AMY/AEA bc93aed5"),
+            "rec live 9" to listOf("rec live 9  00000000"),
+        )
+        val t = board(replies)
+        withSession(t) { s ->
+            delay(300)
+            assertEquals(8, s.live.newest)
+            val lives = t.sent().filter { it.startsWith("rec live") }
+            assertEquals(listOf("rec live 0", "rec live 9"), lives.take(2))
+            assertTrue(s.card.value.liveTick > 0)
+        }
+    }
+
+    @Test
+    fun background_lines_stay_out_of_console() {
+        val replies = mutableMapOf(
+            "rec info" to listOf(recording),
+            "rec live 0" to listOf("rec live 7 1QMAAP9/IwYAgAAAOvxkAAAA6AMY/AEA bc93aed5"),
+            "rec live 9" to listOf("rec live 9  00000000"),
+            "test imu" to listOf("[PASS] imu      lsm6ds3tr-c@6a"),
+        )
+        val t = board(replies)
+        withSession(t, pollMs = 100) { s ->
+            delay(400)
+            s.sendRaw("test imu")
+            delay(200)
+            val console = s.log.value.console
+            // the status read at connect is shown (as on the web page); the 1 s poll replies are not
+            assertFalse(console.toString(), console.any { it.startsWith("rec live") || it == "$ rec info" })
+            assertEquals(console.toString(), 1, console.count { it == recording })
+            assertTrue(console.toString(), console.any { it.contains("[PASS] imu") })
+        }
+    }
+
+    @Test
+    fun disconnect_clears_status_and_stops_polling() {
+        val t = board(mutableMapOf("rec info" to listOf(recording), "rec live 0" to listOf("rec: error, not recording")))
+        withSession(t, pollMs = 200) { s ->
+            t.state.value = ConnState.DISCONNECTED
+            delay(50)
+            val before = t.writes.size
+            assertNull(s.card.value.status)
+            assertEquals(ConnState.DISCONNECTED, s.card.value.conn)
+            assertFalse(s.recording)
+            delay(600)
+            assertEquals(before, t.writes.size)
+        }
+    }
+
+    @Test
+    fun delete_error_is_shown() {
+        val t = board(mutableMapOf("rec info" to listOf(stored), "rec erase" to listOf("rec: error, recording in progress")))
+        withSession(t) { s ->
+            s.action { s.delete() }
+            assertEquals("Could not delete: recording in progress.", s.card.value.error)
+            assertFalse(s.card.value.busy)
+        }
+    }
+
+    @Test
+    fun delete_refreshes_the_status() {
+        val replies = mutableMapOf("rec info" to listOf(stored), "rec erase" to listOf(idle))
+        val t = board(replies)
+        withSession(t) { s ->
+            replies["rec info"] = listOf(idle)
+            s.action { s.delete() }
+            assertEquals(RecState.IDLE, s.card.value.status!!.state)
+            assertNull(s.card.value.error)
+        }
+    }
+}

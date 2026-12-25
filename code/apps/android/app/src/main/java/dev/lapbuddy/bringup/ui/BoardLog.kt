@@ -28,6 +28,9 @@ class BoardLog(private val maxConsole: Int = 500) {
 
     fun sent(command: String) = log("> $command")
 
+    /** One whole, cleaned line from the board (from BoardLink). */
+    fun line(text: String) = received("$text\n")
+
     fun received(chunk: String) {
         for (event in parser.feed(chunk)) {
             when (event) {
