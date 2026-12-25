@@ -11,6 +11,8 @@
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/kernel.h>
+#include <zephyr/shell/shell.h>
+#include <zephyr/sys/ring_buffer.h>
 
 #include <bluetooth/services/nus.h>
 #include <shell/shell_bt_nus.h>
@@ -62,6 +64,35 @@ static void request_fast_link(struct bt_conn *conn)
 	(void)bt_conn_le_param_update(conn, BT_LE_CONN_PARAM(6, 12, 0, 400));
 }
 
+/* The SDK's NUS shell transport (shell_bt_nus.c); its header doesn't declare it. */
+extern struct shell_transport shell_transport_bt_nus;
+
+/* The Bluetooth host drops the "sent" callback of a notification still in flight when the link
+ * goes, and the transport only clears tx_busy and wakes the shell from that callback. Without
+ * this, a disconnect in the middle of a reply leaves the shell thread waiting forever, and no
+ * later connection gets an answer until a reset. Call after shell_bt_nus_disable(): with no
+ * connection the transport discards the rest of the reply.
+ */
+static void nus_shell_release(void)
+{
+	const struct shell_bt_nus *nus = shell_transport_bt_nus.ctx;
+
+	atomic_set(&nus->ctrl_blk->tx_busy, 0);
+	if (nus->ctrl_blk->handler != NULL) {
+		nus->ctrl_blk->handler(SHELL_TRANSPORT_EVT_TX_RDY, nus->ctrl_blk->context);
+	}
+}
+
+/* Drops what the last connection left unsent. Call before shell_bt_nus_enable(): until then the
+ * transport doesn't touch the buffer.
+ */
+static void nus_shell_drop_unsent(void)
+{
+	const struct shell_bt_nus *nus = shell_transport_bt_nus.ctx;
+
+	ring_buf_reset(nus->tx_ringbuf);
+}
+
 static void connected(struct bt_conn *conn, uint8_t err)
 {
 	struct bt_conn_info info;
@@ -78,6 +109,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		link_interval = (uint16_t)(info.le.interval_us / 1250);
 	}
 	current_conn = bt_conn_ref(conn);
+	nus_shell_drop_unsent();
 	shell_bt_nus_enable(conn);
 	if (IS_ENABLED(CONFIG_BRINGUP_BLE_LINK_TUNING)) {
 		request_fast_link(conn);
@@ -89,6 +121,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	ARG_UNUSED(conn);
 	ARG_UNUSED(reason);
 	shell_bt_nus_disable();
+	nus_shell_release();
 	if (current_conn != NULL) {
 		bt_conn_unref(current_conn);
 		current_conn = NULL;
