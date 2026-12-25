@@ -29,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +55,7 @@ private val BLE_PERMISSIONS = arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manife
  * permission granted in Settings or Bluetooth switched on elsewhere is picked up on return.
  */
 @Composable
-fun ScanRoute(ble: LapbuddyBle, resumeCount: Int, onOpen: (FoundBoard) -> Unit) {
+fun ScanRoute(ble: LapbuddyBle, resumeCount: Int, onBack: () -> Unit, onOpen: (FoundBoard) -> Unit) {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(hasPermissions(context)) }
     var permanentlyDenied by remember { mutableStateOf(false) }
@@ -118,16 +119,17 @@ fun ScanRoute(ble: LapbuddyBle, resumeCount: Int, onOpen: (FoundBoard) -> Unit) 
                     .catch { error = it.message ?: "scan failed" }
                     .collect { boards = it }
             }
-            ScanScreen(boards, error, onOpen)
+            ScanScreen(boards, error, onBack, onOpen)
         }
     }
 }
 
 @Composable
-fun ScanScreen(boards: List<FoundBoard>, error: String?, onOpen: (FoundBoard) -> Unit) {
+fun ScanScreen(boards: List<FoundBoard>, error: String?, onBack: () -> Unit, onOpen: (FoundBoard) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("lapbuddy test", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            TextButton(onClick = onBack) { Text("Back") }
+            Text("Add a board", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             Text(
                 if (error == null) "Scanning ●" else "Stopped",
                 color = if (error == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,

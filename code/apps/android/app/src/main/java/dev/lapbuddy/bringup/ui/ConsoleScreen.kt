@@ -17,9 +17,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
@@ -30,6 +30,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,51 +41,53 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.lapbuddy.bringup.ble.ConnState
+import dev.lapbuddy.bringup.rec.BoardHub
+import dev.lapbuddy.bringup.rec.BoardSession
 import dev.lapbuddy.bringup.shell.CheckResult
 import dev.lapbuddy.bringup.shell.Tag
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 
+/** The Console tab: self-test results and a shell for one board, picked when several are connected. */
 @Composable
-fun BoardScreen(name: String, vm: BoardViewModel, onLeave: () -> Unit) {
-    val state by vm.state.collectAsState()
-    val rssi by vm.rssi.collectAsState()
-    val results by vm.results.collectAsState()
-    val summary by vm.summary.collectAsState()
-    val checks by vm.checks.collectAsState()
-    val console by vm.console.collectAsState()
-    val consoleCount by vm.consoleCount.collectAsState()
-    val connected = state == ConnState.CONNECTED
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+fun ConsoleScreen(hub: BoardHub) {
+    val sessions by hub.sessions.collectAsState()
+    val conns by remember(sessions) {
+        if (sessions.isEmpty()) flowOf(emptyList()) else combine(sessions.map { s -> s.card }) { c -> c.map { it.conn } }
+    }.collectAsState(emptyList())
+    val connected = sessions.filterIndexed { i, _ -> conns.getOrNull(i) == ConnState.CONNECTED }
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    val board = connected.find { it.address == picked } ?: connected.firstOrNull()
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(12.dp))
-            Text(rssi?.let { "$it dBm" } ?: "", fontFamily = FontFamily.Monospace)
-            Spacer(Modifier.width(12.dp))
-            Text(
-                when (state) {
-                    ConnState.CONNECTING -> "Connecting…"
-                    ConnState.CONNECTED -> "Connected"
-                    ConnState.DISCONNECTED -> "Disconnected"
-                },
-                color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(onClick = {
-                vm.disconnect()
-                onLeave()
-            }) { Text(if (state == ConnState.DISCONNECTED) "Back" else "Disconnect") }
-        }
-        FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            Button(onClick = vm::runAll, enabled = connected, modifier = Modifier.align(Alignment.CenterVertically)) {
-                Text("Run all")
+        if (connected.size > 1) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (s in connected) {
+                    FilterChip(selected = s == board, onClick = { picked = s.address }, label = { Text(hub.title(s)) })
+                }
             }
-            for (check in checks) {
-                AssistChip(onClick = { vm.run(check) }, enabled = connected, label = { Text(check) })
+        }
+        if (board == null) {
+            Text("No board connected. Add one on the Boards tab.", Modifier.padding(16.dp))
+        } else {
+            BoardConsole(hub.title(board), board)
+        }
+    }
+}
+
+@Composable
+private fun BoardConsole(title: String, s: BoardSession) {
+    val log by s.log.collectAsState()
+    val card by s.card.collectAsState()
+    val connected = card.conn == ConnState.CONNECTED
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+
+    Column(Modifier.fillMaxSize()) {
+        Text(title, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp, 8.dp))
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = s::runAll, enabled = connected, modifier = Modifier.align(Alignment.CenterVertically)) { Text("Run all") }
+            for (check in log.checks) {
+                AssistChip(onClick = { s.runCheck(check) }, enabled = connected, label = { Text(check) })
             }
         }
         PrimaryTabRow(selectedTabIndex = tab, modifier = Modifier.padding(top = 8.dp)) {
@@ -92,9 +95,9 @@ fun BoardScreen(name: String, vm: BoardViewModel, onLeave: () -> Unit) {
             Tab(tab == 1, onClick = { tab = 1 }, text = { Text("Console") })
         }
         if (tab == 0) {
-            ResultsTab(results, summary?.toLine(), Modifier.weight(1f))
+            ResultsTab(log.results, log.summary?.toLine(), Modifier.weight(1f))
         } else {
-            ConsoleTab(console, consoleCount, connected, vm::sendRaw, Modifier.weight(1f))
+            ConsoleTab(log.console, log.count, connected, s::sendRaw, Modifier.weight(1f))
         }
     }
 }
@@ -107,13 +110,7 @@ private fun ResultsTab(results: List<CheckResult>, summary: String?, modifier: M
         }
         items(results, key = { it.name }) { r ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                Text(
-                    r.tag.name,
-                    color = tagColor(r.tag),
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.width(52.dp),
-                )
+                Text(r.tag.name, color = tagColor(r.tag), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, modifier = Modifier.width(52.dp))
                 Text(r.name, fontFamily = FontFamily.Monospace, modifier = Modifier.width(76.dp))
                 Text(r.detail, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
             }
@@ -128,9 +125,7 @@ private fun ResultsTab(results: List<CheckResult>, summary: String?, modifier: M
 }
 
 @Composable
-private fun ConsoleTab(
-    lines: List<String>, count: Int, connected: Boolean, onSend: (String) -> Unit, modifier: Modifier,
-) {
+private fun ConsoleTab(lines: List<String>, count: Int, connected: Boolean, onSend: (String) -> Unit, modifier: Modifier) {
     val listState = rememberLazyListState()
     // Keyed on the running count, not lines.size, which stops changing at the 500-line cap.
     LaunchedEffect(count) {
