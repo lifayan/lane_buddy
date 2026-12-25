@@ -62,4 +62,16 @@ class CardTextTest {
         assertEquals("1.2 MB", size(1_200_000))
         assertEquals("48,210", count(48210))
     }
+
+    @Test
+    fun power_off_question() {
+        assertEquals(
+            "Turn off XIAO-F89D (Alice)?\n\nPress its USR button or shake it hard to turn it on again.",
+            powerOffQuestion("XIAO-F89D (Alice)", recording = false),
+        )
+        assertEquals(
+            "Turn off XIAO-F89D? Its recording will be stopped and saved.\n\nPress its USR button or shake it hard to turn it on again.",
+            powerOffQuestion("XIAO-F89D", recording = true),
+        )
+    }
 }

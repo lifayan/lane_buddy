@@ -62,3 +62,8 @@ fun batteryText(b: Battery): String {
     val detail = b.note.ifEmpty { "about ${batteryPercent(v)}%" }
     return "Battery ${String.format(Locale.US, "%.2f", v)} V ($detail)"
 }
+
+/** The question before turning a board off; the board saves a running recording itself. */
+fun powerOffQuestion(title: String, recording: Boolean): String =
+    "Turn off $title?" + (if (recording) " Its recording will be stopped and saved." else "") +
+        "\n\nPress its USR button or shake it hard to turn it on again."

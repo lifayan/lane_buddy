@@ -89,7 +89,7 @@ export class BoardSession {
     this.card = card;
     this.ui = {
       name: q('.card-name'), label: q('.card-label'), link: q('.card-link'),
-      connect: q('.card-connect'), remove: q('.card-remove'),
+      connect: q('.card-connect'), remove: q('.card-remove'), off: q('.card-off'),
       battery: q('.battery'), batteryFill: q('.battery-fill'), batteryText: q('.battery-text'),
       batteryCheck: q('.battery-check'),
       start: q('.start'), stop: q('.stop'), elapsed: q('.elapsed'),
@@ -119,6 +119,7 @@ export class BoardSession {
 
     this.ui.connect.addEventListener('click', () => (this.connected ? this.link.disconnect() : this.connect()));
     this.ui.remove.addEventListener('click', () => this.host.remove(this));
+    this.ui.off.addEventListener('click', () => this.powerOff());
     this.ui.start.addEventListener('click', () => this.action(() => this.start()));
     this.ui.stop.addEventListener('click', () => this.action(() => this.stop()));
     this.ui.del.addEventListener('click', () => this.action(() => this.del()));
@@ -157,6 +158,8 @@ export class BoardSession {
     ui.connect.disabled = this.connecting;
     ui.connect.classList.toggle('primary', !on && !this.connecting);
     ui.remove.hidden = on || this.connecting;
+    ui.off.hidden = !on;
+    ui.off.disabled = this.busy;
     ui.start.disabled = !on || this.busy || recording;
     ui.stop.disabled = !on || this.busy || !recording;
     ui.download.disabled = !on || this.busy || !hasCopy;
@@ -424,6 +427,19 @@ export class BoardSession {
     const err = lines.map(parseError).find((e) => e !== null);
     if (err) throw new Error(`Could not stop: ${err}.`);
     await this.refresh();
+  }
+
+  /** Turns the board off after asking. The board stops and saves a running recording itself,
+   *  then drops the link; the card then offers Reconnect. */
+  async powerOff() {
+    if (!this.connected || this.busy) return;
+    const note = this.recording ? ' Its recording will be stopped and saved.' : '';
+    if (!confirm(`Turn off ${this.title}?${note}\n\nPress its USR button or shake it hard to turn it on again.`)) return;
+    try {
+      await this.link.send('power off');
+    } catch (e) {
+      this.showError(`Could not turn off: ${e.message}.`);
+    }
   }
 
   async del() {

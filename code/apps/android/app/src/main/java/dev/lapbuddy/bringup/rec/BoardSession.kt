@@ -307,6 +307,14 @@ class BoardSession(
         refresh()
     }
 
+    /** Sends `power off`. The board stops and saves a running recording, then drops the link,
+     *  so there is no reply to wait for; the card then offers Reconnect. */
+    suspend fun powerOff() {
+        val l = link ?: return
+        if (!connected) return
+        l.send("power off")
+    }
+
     suspend fun delete() {
         val l = link ?: throw IllegalStateException("not connected")
         l.command("rec erase").firstNotNullOfOrNull(Protocol::parseError)?.let { throw Exception("Could not delete: $it.") }

@@ -182,4 +182,14 @@ class BoardSessionTest {
             assertEquals(3.9, s.card.value.battery!!.volts!!, 1e-9)
         }
     }
+
+    @Test
+    fun power_off_sends_the_command() {
+        val t = board(mutableMapOf("rec info" to listOf(idle)))
+        withSession(t) { s ->
+            s.powerOff()
+            delay(100)
+            assertEquals("power off", t.sent().last())
+        }
+    }
 }

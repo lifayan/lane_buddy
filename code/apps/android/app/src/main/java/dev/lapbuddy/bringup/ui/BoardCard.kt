@@ -36,6 +36,7 @@ import dev.lapbuddy.bringup.rec.RecState
 import dev.lapbuddy.bringup.rec.StartResult
 import dev.lapbuddy.bringup.rec.batteryText
 import dev.lapbuddy.bringup.rec.elapsedText
+import dev.lapbuddy.bringup.rec.powerOffQuestion
 import dev.lapbuddy.bringup.rec.statusText
 
 val RECORDING_RED = Color(0xFFC62828)
@@ -112,6 +113,9 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
                         enabled = !card.busy && !recording && st != null && st.state != RecState.IDLE,
                     ) { Text("Delete") }
                     OutlinedButton(onClick = { s.close() }) { Text("Disconnect") }
+                    OutlinedButton(onClick = { hub.launch { powerOff(s, title, recording, asker) } }, enabled = !card.busy) {
+                        Text("Power off")
+                    }
                 } else if (card.conn == ConnState.DISCONNECTED) {
                     Button(onClick = { s.open() }) { Text("Reconnect") }
                     OutlinedButton(onClick = { hub.remove(s) }) { Text("Remove") }
@@ -128,6 +132,10 @@ private suspend fun start(s: BoardSession, title: String, asker: Asker) {
         r = s.action { s.start(force = true) }
     }
     if (r is StartResult.Failed) s.showError(r.message)
+}
+
+private suspend fun powerOff(s: BoardSession, title: String, recording: Boolean, asker: Asker) {
+    if (asker.ask(powerOffQuestion(title, recording), "Power off")) s.powerOff()
 }
 
 private suspend fun delete(s: BoardSession, title: String, asker: Asker) {
