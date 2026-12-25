@@ -1,0 +1,58 @@
+{
+  "_about": "Board protocol test cases shared by bt-web (test/protocol.test.js) and the Android app (ProtocolTest.kt). status.want lists only the fields to check. Samples are compared within 1e-6 relative.",
+  "crc32": [
+    { "ascii": "123456789", "crc": "cbf43926" },
+    { "ascii": "", "crc": "00000000" }
+  ],
+  "status": [
+    { "line": "rec: idle, 0 samples", "want": { "state": "idle", "samples": 0, "maxSamples": null } },
+    { "line": "rec: recording, 1234 samples, 11.9 s, link 2M, MTU 247, 15 ms",
+      "want": { "state": "recording", "samples": 1234, "seconds": 11.9, "link": "2M, MTU 247, 15 ms" } },
+    { "line": "rec: stored, 8632 samples, 104 Hz, 83.0 s, downloaded no",
+      "want": { "state": "stored", "samples": 8632, "rateHz": 104, "seconds": 83, "downloaded": false, "dropped": 0, "link": null } },
+    { "line": "rec: stored, 100 samples, 52 Hz, 1.9 s, downloaded yes, dropped 3",
+      "want": { "downloaded": true, "dropped": 3, "rateHz": 52 } },
+    { "line": "\u001b[1;32mrec: stored (incomplete), 812 samples, 104 Hz, link 2M, MTU 247, 30 ms",
+      "want": { "state": "incomplete", "samples": 812, "rateHz": 104, "seconds": null, "link": "2M, MTU 247, 30 ms" } },
+    { "line": "rec: recording, 1234 samples, 11.9 s, max 1392634 samples, dropped 2, link 2M, MTU 247, 30 ms",
+      "want": { "state": "recording", "maxSamples": 1392634, "dropped": 2, "link": "2M, MTU 247, 30 ms" } },
+    { "line": "rec: recording, 10214 samples, 98.2 s, battery 3.9 V, max 1392634 samples, link 2M, MTU 247, 30 ms",
+      "want": { "state": "recording", "samples": 10214, "seconds": 98.2, "maxSamples": 1392634, "link": "2M, MTU 247, 30 ms" } },
+    { "line": "rec: recording, 104 Hz", "want": null },
+    { "line": "rec: error, not recording", "want": null },
+    { "line": "rec info", "want": null }
+  ],
+  "error": [
+    { "line": "rec: error, not recording", "want": "not recording" },
+    { "line": "rec: idle, 0 samples", "want": null }
+  ],
+  "data": [
+    { "line": "rec data 4096 YWJj 352441c2", "want": { "offset": 4096, "bytes": [97, 98, 99] } },
+    { "line": "rec data 4096 YWJj 352441c3", "throws": "CRC" },
+    { "line": "rec end 0 3", "want": null },
+    { "line": "rec read 0 4096", "want": null }
+  ],
+  "live": [
+    { "line": "rec live 1234 1QMAAP9/IwYAgAAA f50edd0e",
+      "want": { "first": 1234, "count": 1, "samples": [9.81, 0, 327.67, 1.571, -32.768, 0] } },
+    { "line": "rec live 7 1QMAAP9/IwYAgAAAOvxkAAAA6AMY/AEA bc93aed5",
+      "want": { "first": 7, "count": 2, "samples": [9.81, 0, 327.67, 1.571, -32.768, 0, -9.66, 1.0, 0.0, 1.0, -1.0, 0.001] } },
+    { "line": "rec live 1 1QMAAP9/IwYAgAAA 00000000", "throws": "CRC" },
+    { "line": "rec live 50  00000000", "want": { "first": 50, "count": 0, "samples": [] } },
+    { "line": "rec data 1234 1QMAAP9/IwYAgAAA f50edd0e", "want": null }
+  ],
+  "decode": [
+    { "bytes": [213, 3, 0, 0, 255, 127, 35, 6, 0, 128, 0, 0], "want": [9.81, 0, 327.67, 1.571, -32.768, 0] }
+  ],
+  "battery": [
+    { "line": "[PASS] battery  4.10 V", "want": { "volts": 4.1, "ok": true, "note": "" } },
+    { "line": "[FAIL] battery  2.95 V, low or no battery", "want": { "volts": 2.95, "ok": false, "note": "low or no battery" } },
+    { "line": "[FAIL] battery  ADC error -5", "want": { "volts": null, "ok": false, "note": "ADC error -5" } },
+    { "line": "[SKIP] battery  not on this board", "want": { "volts": null, "ok": false, "note": "not on this board" } },
+    { "line": "[PASS] imu      lsm6ds3tr-c@6a", "want": null }
+  ],
+  "clean": [
+    { "raw": "\u001b[1;32mbt_nus:~$ \u001b[mrec info\r", "want": "$ rec info" },
+    { "raw": "rec: stored, 10 samples, 104 Hz, 0.1 s, downloaded no\r", "want": "rec: stored, 10 samples, 104 Hz, 0.1 s, downloaded no" }
+  ]
+}
