@@ -1,0 +1,161 @@
+package dev.lapbuddy.bringup.rec
+
+import dev.lapbuddy.bringup.ble.ConnState
+import dev.lapbuddy.bringup.ble.FakeTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MemoryLabels : Labels {
+    val map = mutableMapOf<String, String>()
+    override fun get(name: String) = map[name] ?: ""
+    override fun set(name: String, label: String) {
+        if (label.isBlank()) map.remove(name) else map[name] = label.trim()
+    }
+}
+
+class BoardHubTest {
+    private val idle = "rec: idle, 0 samples"
+    private val stored = "rec: stored, 8632 samples, 104 Hz, 83.0 s, downloaded no"
+    private val recording = "rec: recording, 10 samples, 0.1 s"
+    private val held = "rec: error, recording not downloaded (rec start force)"
+
+    /** One fake board per address; replies per address. */
+    private class Boards {
+        val replies = mutableMapOf<String, MutableMap<String, List<String>>>()
+        val transports = mutableMapOf<String, FakeTransport>()
+        fun transport(address: String) = FakeTransport(connected = false).also { t ->
+            val r = replies.getOrPut(address) { mutableMapOf() }
+            r.putIfAbsent("test battery", listOf("[PASS] battery  3.90 V"))
+            t.answer = { r[it] ?: emptyList() }
+            transports[address] = t
+        }
+    }
+
+    private fun withHub(boards: Boards, block: suspend CoroutineScope.(BoardHub) -> Unit) = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Job())
+        lateinit var hub: BoardHub
+        hub = BoardHub(
+            newSession = { name, address ->
+                BoardSession(name, address, { boards.transport(address) }, scope, { hub.rate.value }, pollMs = 60_000, batteryMs = 60_000)
+            },
+            labels = MemoryLabels(),
+        )
+        try {
+            block(hub)
+        } finally {
+            hub.sessions.value.forEach { it.close() }
+            scope.cancel()
+        }
+    }
+
+    private suspend fun connectAll(boards: Boards) {
+        boards.transports.values.forEach { it.state.value = ConnState.CONNECTED }
+        delay(700)
+    }
+
+    private fun FakeTransport.sent() = writes.map { it.removeSuffix("\r\n") }
+
+    @Test
+    fun add_same_address_twice_reuses_the_session() {
+        val boards = Boards()
+        withHub(boards) { hub ->
+            val a = hub.add("XIAO-F89D", "A")
+            assertSame(a, hub.add("XIAO-F89D", "A"))
+            assertEquals(1, hub.sessions.value.size)
+        }
+    }
+
+    @Test
+    fun start_all_asks_once_and_forces_held_boards() {
+        val boards = Boards()
+        boards.replies["B"] = mutableMapOf("rec info" to listOf(stored), "rec start 104" to listOf(held))
+        boards.replies["C"] = mutableMapOf("rec info" to listOf(idle), "rec start 104" to listOf(recording))
+        withHub(boards) { hub ->
+            hub.add("XIAO-7D74", "B")
+            hub.add("XIAO-1111", "C")
+            connectAll(boards)
+            boards.replies["B"]!!["rec start 104 force"] = listOf(recording)
+            val asked = mutableListOf<String>()
+            hub.startAll { asked += it; true }
+            assertEquals(listOf(StartAll.question(listOf(Board("B", "XIAO-7D74", false, false)))), asked)
+            assertTrue("rec start 104 force" in boards.transports["B"]!!.sent())
+            assertTrue("rec start 104" in boards.transports["C"]!!.sent())
+            assertFalse("rec start 104 force" in boards.transports["C"]!!.sent())
+            assertFalse(hub.groupBusy.value)
+        }
+    }
+
+    @Test
+    fun start_all_declined_starts_only_the_others() {
+        val boards = Boards()
+        boards.replies["B"] = mutableMapOf("rec info" to listOf(stored), "rec start 104" to listOf(held))
+        boards.replies["C"] = mutableMapOf("rec info" to listOf(idle), "rec start 104" to listOf(recording))
+        withHub(boards) { hub ->
+            val b = hub.add("XIAO-7D74", "B")
+            val c = hub.add("XIAO-1111", "C")
+            connectAll(boards)
+            hub.startAll { false }
+            assertEquals("Not started: its last recording was not downloaded.", b.card.value.error)
+            assertFalse("rec start 104 force" in boards.transports["B"]!!.sent())
+            assertNull(c.card.value.error)
+        }
+    }
+
+    @Test
+    fun start_all_shows_other_errors_on_their_card() {
+        val boards = Boards()
+        boards.replies["B"] = mutableMapOf("rec info" to listOf(idle), "rec start 104" to listOf("rec: error, flash not ready"))
+        withHub(boards) { hub ->
+            val b = hub.add("XIAO-7D74", "B")
+            connectAll(boards)
+            var asked = false
+            hub.startAll { asked = true; true }
+            assertFalse(asked)
+            assertEquals("Could not start: flash not ready.", b.card.value.error)
+        }
+    }
+
+    @Test
+    fun rate_is_locked_while_recording() {
+        val boards = Boards()
+        boards.replies["A"] = mutableMapOf("rec info" to listOf(recording), "rec live 0" to listOf("rec: error, not recording"))
+        withHub(boards) { hub ->
+            hub.setRate(52)
+            assertEquals(52, hub.rate.value)
+            hub.add("XIAO-F89D", "A")
+            connectAll(boards)
+            hub.setRate(104)
+            assertEquals(52, hub.rate.value)
+        }
+    }
+
+    @Test
+    fun title_uses_label() {
+        withHub(Boards()) { hub ->
+            val a = hub.add("XIAO-F89D", "A")
+            assertEquals("XIAO-F89D", hub.title(a))
+            hub.labels.set("XIAO-F89D", "Alice")
+            assertEquals("XIAO-F89D (Alice)", hub.title(a))
+        }
+    }
+
+    @Test
+    fun remove_closes_and_drops_the_session() {
+        val boards = Boards()
+        withHub(boards) { hub ->
+            val a = hub.add("XIAO-F89D", "A")
+            hub.remove(a)
+            assertEquals(emptyList<BoardSession>(), hub.sessions.value)
+            assertEquals(ConnState.DISCONNECTED, boards.transports["A"]!!.state.value)
+        }
+    }
+}
