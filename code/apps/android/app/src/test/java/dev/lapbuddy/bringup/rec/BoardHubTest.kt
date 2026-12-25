@@ -6,7 +6,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -48,6 +50,7 @@ class BoardHubTest {
                 BoardSession(name, address, { boards.transport(address) }, scope, { hub.rate.value }, pollMs = 60_000, batteryMs = 60_000)
             },
             labels = MemoryLabels(),
+            scope = scope,
         )
         try {
             block(hub)
@@ -156,6 +159,29 @@ class BoardHubTest {
             hub.remove(a)
             assertEquals(emptyList<BoardSession>(), hub.sessions.value)
             assertEquals(ConnState.DISCONNECTED, boards.transports["A"]!!.state.value)
+        }
+    }
+
+    @Test
+    fun actions_outlive_the_screen_that_started_them() {
+        val boards = Boards()
+        boards.replies["A"] = mutableMapOf("rec info" to listOf(stored), "rec erase" to listOf(idle))
+        withHub(boards) { hub ->
+            val a = hub.add("XIAO-F89D", "A")
+            connectAll(boards)
+            boards.replies["A"]!!["rec info"] = listOf(idle)
+            val screen = CoroutineScope(coroutineContext + Job())
+            screen.launch {
+                hub.launch {
+                    delay(100) // still running when the screen goes away
+                    a.action { a.delete() }
+                }
+            }
+            yield()
+            screen.cancel() // tab switch or rotation
+            delay(500)
+            assertTrue("rec erase" in boards.transports["A"]!!.sent())
+            assertEquals(RecState.IDLE, a.card.value.status!!.state)
         }
     }
 }

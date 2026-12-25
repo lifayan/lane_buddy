@@ -21,7 +21,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +37,6 @@ import dev.lapbuddy.bringup.rec.StartResult
 import dev.lapbuddy.bringup.rec.batteryText
 import dev.lapbuddy.bringup.rec.elapsedText
 import dev.lapbuddy.bringup.rec.statusText
-import kotlinx.coroutines.launch
 
 val RECORDING_RED = Color(0xFFC62828)
 
@@ -48,7 +46,6 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
     val card by s.card.collectAsState()
     val rssi by s.rssi.collectAsState()
     val rate by hub.rate.collectAsState()
-    val scope = rememberCoroutineScope()
     var label by remember(s.name) { mutableStateOf(hub.labels.get(s.name)) }
     val on = card.conn == ConnState.CONNECTED
     val st = card.status
@@ -103,15 +100,15 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
                 if (on) {
                     if (recording) {
                         Button(
-                            onClick = { scope.launch { s.action { s.stop() } } },
+                            onClick = { hub.launch { s.action { s.stop() } } },
                             enabled = !card.busy,
                             colors = ButtonDefaults.buttonColors(containerColor = RECORDING_RED),
                         ) { Text("Stop") }
                     } else {
-                        Button(onClick = { scope.launch { start(s, title, asker) } }, enabled = !card.busy) { Text("Start") }
+                        Button(onClick = { hub.launch { start(s, title, asker) } }, enabled = !card.busy) { Text("Start") }
                     }
                     OutlinedButton(
-                        onClick = { scope.launch { delete(s, title, asker) } },
+                        onClick = { hub.launch { delete(s, title, asker) } },
                         enabled = !card.busy && !recording && st != null && st.state != RecState.IDLE,
                     ) { Text("Delete") }
                     OutlinedButton(onClick = { s.close() }) { Text("Disconnect") }

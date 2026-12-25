@@ -22,7 +22,8 @@ private val TABS = listOf("Boards" to "▦", "Console" to "›_", "Swims" to "�
 
 /** Bottom tabs Boards / Console / Swims; Add board covers them with the scan list until a board is picked. */
 @Composable
-fun AppScreen(hub: BoardHub, ble: LapbuddyBle, resumeCount: Int) {
+fun AppScreen(hub: BoardHub, ble: LapbuddyBle, asker: Asker, resumeCount: Int) {
+    asker.Dialog()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var adding by rememberSaveable { mutableStateOf(false) }
 
@@ -46,7 +47,7 @@ fun AppScreen(hub: BoardHub, ble: LapbuddyBle, resumeCount: Int) {
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
-                0 -> BoardsScreen(hub, onAddBoard = { adding = true })
+                0 -> BoardsScreen(hub, asker, onAddBoard = { adding = true })
                 1 -> ConsoleScreen(hub)
                 else -> SwimsScreen()
             }

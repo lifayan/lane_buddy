@@ -62,6 +62,8 @@ class BoardSession(
     private val rate: () -> Int,
     private val pollMs: Long = 1_000,
     private val batteryMs: Long = 30_000,
+    /** How long a command may go without a reply line. */
+    private val replyMs: Long = 5_000,
 ) {
     private val _card = MutableStateFlow(CardState())
     val card: StateFlow<CardState> = _card.asStateFlow()
@@ -130,7 +132,14 @@ class BoardSession(
     private suspend fun onConnected(l: BoardLink) {
         try {
             l.ready()
-            refresh()
+            // A slow first status is shown as an error, but the battery and check list still come.
+            try {
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showError(e.message)
+            }
             readBattery()
             l.send("test") // the reply's check list fills the Console tab's chips
             conn?.launch {
@@ -154,7 +163,7 @@ class BoardSession(
     /** Asks for `rec info`, shows it, and returns it (null if the reply had no status). */
     suspend fun refresh(): RecStatus? {
         val l = link ?: return null
-        val lines = l.command("rec info")
+        val lines = l.command("rec info", quietMs = replyMs)
         val s = lines.firstNotNullOfOrNull(Protocol::parseStatus)
         lines.firstNotNullOfOrNull(Protocol::parseError)?.let { showError("The board says: $it.") }
         if (s != null) _card.update { it.copy(status = s, linkText = s.link ?: it.linkText) }

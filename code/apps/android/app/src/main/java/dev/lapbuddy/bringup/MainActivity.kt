@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Surface(Modifier.safeDrawingPadding()) {
-                        AppScreen(app.hub, app.ble, resumeCount.intValue)
+                        AppScreen(app.hub, app.ble, app.asker, resumeCount.intValue)
                     }
                 }
             }

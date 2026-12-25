@@ -1,20 +1,25 @@
 package dev.lapbuddy.bringup.rec
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Every board the app has connected, in connect order, with Start all / Stop all and the shared
  * rate. Lives as long as the app (see LapbuddyApp), so switching tabs keeps the connections.
- * As app.js in code/bt-web. Call it from the main thread, like the sessions it holds.
+ * As app.js in code/bt-web. Call it from the main thread, like the sessions it holds; [scope] is
+ * the app's main-thread scope.
  */
 class BoardHub(
     private val newSession: (name: String, address: String) -> BoardSession,
     val labels: Labels,
+    private val scope: CoroutineScope,
 ) {
     private val _sessions = MutableStateFlow<List<BoardSession>>(emptyList())
     val sessions: StateFlow<List<BoardSession>> = _sessions.asStateFlow()
@@ -47,6 +52,10 @@ class BoardHub(
 
     /** "XIAO-F89D (Alice)", or the name alone without a label. */
     fun title(s: BoardSession): String = labels.get(s.name).let { if (it.isBlank()) s.name else "${s.name} ($it)" }
+
+    /** Runs a board action for as long as the app lives, so leaving a screen or turning the phone
+     *  does not cut it off halfway (a start sent but never refreshed). */
+    fun launch(block: suspend () -> Unit): Job = scope.launch { block() }
 
     fun setVisible(visible: Boolean) = _sessions.value.forEach { it.setVisible(visible) }
 

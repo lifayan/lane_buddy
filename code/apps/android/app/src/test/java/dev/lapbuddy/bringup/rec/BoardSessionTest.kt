@@ -28,10 +28,11 @@ class BoardSessionTest {
     private fun withSession(
         t: FakeTransport,
         pollMs: Long = 60_000,
+        replyMs: Long = 5_000,
         block: suspend CoroutineScope.(BoardSession) -> Unit,
     ) = runBlocking {
         val scope = CoroutineScope(coroutineContext + Job())
-        val s = BoardSession("XIAO-F89D", "AA:BB", { t }, scope, { 104 }, pollMs = pollMs, batteryMs = 60_000)
+        val s = BoardSession("XIAO-F89D", "AA:BB", { t }, scope, { 104 }, pollMs = pollMs, batteryMs = 60_000, replyMs = replyMs)
         try {
             s.open()
             t.state.value = ConnState.CONNECTED
@@ -168,6 +169,17 @@ class BoardSessionTest {
             s.action { s.delete() }
             assertEquals(RecState.IDLE, s.card.value.status!!.state)
             assertNull(s.card.value.error)
+        }
+    }
+
+    @Test
+    fun slow_first_status_still_reads_battery_and_checks() {
+        val t = board(mutableMapOf("test" to listOf("checks: imu ble")))
+        withSession(t, replyMs = 200) { s ->
+            delay(400)
+            assertEquals(listOf("rec info", "test battery", "test"), t.sent())
+            assertEquals("no reply to 'rec info'", s.card.value.error)
+            assertEquals(3.9, s.card.value.battery!!.volts!!, 1e-9)
         }
     }
 }

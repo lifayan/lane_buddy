@@ -20,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -30,16 +29,13 @@ import dev.lapbuddy.bringup.rec.RecState
 import dev.lapbuddy.bringup.rec.StartAll
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.launch
 
 /** The Boards tab: a card per board, the shared rate, and Start all / Stop all. */
 @Composable
-fun BoardsScreen(hub: BoardHub, onAddBoard: () -> Unit) {
+fun BoardsScreen(hub: BoardHub, asker: Asker, onAddBoard: () -> Unit) {
     val sessions by hub.sessions.collectAsState()
     val rate by hub.rate.collectAsState()
     val groupBusy by hub.groupBusy.collectAsState()
-    val asker = remember { Asker() }
-    val scope = rememberCoroutineScope()
     // Recompose the group row whenever any card changes.
     val cards by remember(sessions) {
         if (sessions.isEmpty()) flowOf(emptyList()) else combine(sessions.map { it.card }) { it.toList() }
@@ -80,11 +76,11 @@ fun BoardsScreen(hub: BoardHub, onAddBoard: () -> Unit) {
                 }
                 if (on.size > 1) {
                     Button(
-                        onClick = { scope.launch { hub.startAll { asker.ask(it, "Record over") } } },
+                        onClick = { hub.launch { hub.startAll { asker.ask(it, "Record over") } } },
                         enabled = !groupBusy && idle > 0,
                     ) { Text(StartAll.buttonText(idle, on.size)) }
                     Button(
-                        onClick = { scope.launch { hub.stopAll() } },
+                        onClick = { hub.launch { hub.stopAll() } },
                         enabled = !groupBusy && recordingCount > 0,
                         colors = ButtonDefaults.buttonColors(containerColor = RECORDING_RED),
                     ) { Text("Stop all") }
@@ -113,5 +109,4 @@ fun BoardsScreen(hub: BoardHub, onAddBoard: () -> Unit) {
             items(sessions, key = { it.address }) { BoardCard(hub, it, asker) }
         }
     }
-    asker.Dialog()
 }
