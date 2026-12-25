@@ -37,16 +37,16 @@ enum class ConnState { CONNECTING, CONNECTED, DISCONNECTED }
  * runs one GATT operation at a time, so writes and RSSI reads share [gattOp].
  */
 @SuppressLint("MissingPermission")
-class BoardConnection internal constructor(context: Context, device: BluetoothDevice) {
+class BoardConnection internal constructor(context: Context, device: BluetoothDevice) : Transport {
     private val _state = MutableStateFlow(ConnState.CONNECTING)
-    val state: StateFlow<ConnState> = _state.asStateFlow()
+    override val state: StateFlow<ConnState> = _state.asStateFlow()
 
-    private val _incoming = MutableSharedFlow<String>(extraBufferCapacity = 512)
-    /** Text the board sends (TX notifications), decoded as UTF-8. */
-    val incoming: Flow<String> = _incoming.asSharedFlow()
+    private val _incoming = MutableSharedFlow<ByteArray>(extraBufferCapacity = 512)
+    /** What the board sends (TX notifications), as raw bytes; [BoardLink] makes lines of it. */
+    override val incoming: Flow<ByteArray> = _incoming.asSharedFlow()
 
     private val _rssi = MutableStateFlow<Int?>(null)
-    val rssi: StateFlow<Int?> = _rssi.asStateFlow()
+    override val rssi: StateFlow<Int?> = _rssi.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val gattOp = Mutex()
@@ -103,13 +103,13 @@ class BoardConnection internal constructor(context: Context, device: BluetoothDe
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray,
         ) {
-            _incoming.tryEmit(value.toString(Charsets.UTF_8))
+            _incoming.tryEmit(value.copyOf())
         }
 
         @Deprecated("Called instead of the ByteArray overload below Android 13")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             @Suppress("DEPRECATION")
-            _incoming.tryEmit(characteristic.value.toString(Charsets.UTF_8))
+            _incoming.tryEmit(characteristic.value.copyOf())
         }
 
         override fun onCharacteristicWrite(
@@ -134,13 +134,14 @@ class BoardConnection internal constructor(context: Context, device: BluetoothDe
         if (gatt == null) _state.value = ConnState.DISCONNECTED
     }
 
-    /** Sends [command] plus CR LF, in writes of at most MTU − 3 bytes. Does nothing unless connected. */
-    suspend fun send(command: String) {
-        val payload = "$command\r\n".toByteArray(Charsets.UTF_8)
+    /** Writes [text] in pieces of at most MTU − 3 bytes; false unless every piece went out. */
+    override suspend fun write(text: String): Boolean {
+        val payload = text.toByteArray(Charsets.UTF_8)
         val chunk = (mtu - 3).coerceAtLeast(20)
         for (start in payload.indices step chunk) {
-            if (!writeChunk(payload.copyOfRange(start, minOf(start + chunk, payload.size)))) return
+            if (!writeChunk(payload.copyOfRange(start, minOf(start + chunk, payload.size)))) return false
         }
+        return true
     }
 
     private suspend fun writeChunk(bytes: ByteArray): Boolean = gattOp.withLock {
@@ -181,7 +182,7 @@ class BoardConnection internal constructor(context: Context, device: BluetoothDe
     }
 
     /** Disconnects and releases the link. Safe to call more than once. */
-    fun close() {
+    override fun close() {
         runCatching { gatt?.disconnect() }
         finish()
     }

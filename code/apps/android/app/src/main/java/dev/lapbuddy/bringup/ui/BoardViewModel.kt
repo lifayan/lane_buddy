@@ -37,7 +37,7 @@ class BoardViewModel(private val conn: BoardConnection) : ViewModel() {
 
     init {
         // Subscribe before anything is sent: incoming has no replay.
-        viewModelScope.launch { conn.incoming.collect { update { received(it) } } }
+        viewModelScope.launch { conn.incoming.collect { update { received(it.toString(Charsets.UTF_8)) } } }
         viewModelScope.launch {
             conn.state.first { it == ConnState.CONNECTED }
             send("test") // the reply's check list fills the chips
@@ -60,7 +60,7 @@ class BoardViewModel(private val conn: BoardConnection) : ViewModel() {
     private fun send(command: String) {
         if (state.value != ConnState.CONNECTED) return
         update { sent(command) }
-        viewModelScope.launch { conn.send(command) }
+        viewModelScope.launch { conn.write("$command\r\n") }
     }
 
     private inline fun update(change: BoardLog.() -> Unit) {
