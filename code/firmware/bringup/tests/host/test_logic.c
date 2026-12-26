@@ -186,6 +186,44 @@ static void partial_header_gives_rate(void)
 	EXPECT_TRUE(rec_header_rate(b) == 0);
 }
 
+static void downloaded_mark_survives_in_header(void)
+{
+	const struct rec_header h = {.rate_hz = 104, .samples = 10, .start_ms = 0, .stop_ms = 100};
+	struct rec_header got;
+	uint8_t b[64];
+
+	rec_header_encode(b, &h);
+	EXPECT_TRUE(!rec_header_downloaded(b)); /* a fresh header: not downloaded */
+	b[REC_DOWNLOADED_OFFSET] = REC_DOWNLOADED_MARK;
+	EXPECT_TRUE(rec_header_downloaded(b));
+	EXPECT_TRUE(rec_header_decode(b, &got) && got.samples == 10); /* outside the CRC */
+	/* An incomplete recording (start bytes only) can be marked too. */
+	memset(b + 8, 0xFF, sizeof b - 8);
+	EXPECT_TRUE(!rec_header_downloaded(b));
+	b[REC_DOWNLOADED_OFFSET] = REC_DOWNLOADED_MARK;
+	EXPECT_TRUE(rec_header_downloaded(b) && rec_header_rate(b) == 104);
+	/* Erased flash is not a downloaded recording. */
+	memset(b, 0xFF, sizeof b);
+	EXPECT_TRUE(!rec_header_downloaded(b));
+}
+
+static void autostart_only_when_nothing_is_lost(void)
+{
+	struct rec_status s = {.state = REC_IDLE};
+
+	EXPECT_TRUE(rec_autostart_ok(&s));
+	s = (struct rec_status){.state = REC_STORED, .samples = 5};
+	EXPECT_TRUE(!rec_autostart_ok(&s));
+	s.downloaded = true;
+	EXPECT_TRUE(rec_autostart_ok(&s));
+	s = (struct rec_status){.state = REC_INCOMPLETE, .samples = 5};
+	EXPECT_TRUE(!rec_autostart_ok(&s));
+	s.downloaded = true;
+	EXPECT_TRUE(rec_autostart_ok(&s));
+	s = (struct rec_status){.state = REC_RECORDING, .downloaded = true};
+	EXPECT_TRUE(!rec_autostart_ok(&s));
+}
+
 static void line_bytes_follow_mtu(void)
 {
 	EXPECT_TRUE(rec_line_data_bytes(0) == 192);
@@ -253,6 +291,8 @@ int main(void)
 	sample_nan_encodes_zero();
 	header_round_trip_and_corruption();
 	partial_header_gives_rate();
+	downloaded_mark_survives_in_header();
+	autostart_only_when_nothing_is_lost();
 	line_bytes_follow_mtu();
 	data_line_format();
 	status_lines();

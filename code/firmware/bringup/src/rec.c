@@ -205,7 +205,8 @@ static struct rec_status flash_status(void)
 		return (struct rec_status){.state = REC_STORED,
 					   .samples = h.samples,
 					   .rate_hz = h.rate_hz,
-					   .duration_ms = h.stop_ms - h.start_ms};
+					   .duration_ms = h.stop_ms - h.start_ms,
+					   .downloaded = rec_header_downloaded(hdr)};
 	}
 	if (!sample_erased(0)) {
 		/* Cut off by a reset: only whole ring halves reached the flash, and the last one
@@ -218,7 +219,8 @@ static struct rec_status flash_status(void)
 		return (struct rec_status){
 			.state = REC_INCOMPLETE,
 			.samples = bytes / RING_HALF * RING_HALF / REC_SAMPLE_SIZE,
-			.rate_hz = rec_header_rate(hdr)};
+			.rate_hz = rec_header_rate(hdr),
+			.downloaded = rec_header_downloaded(hdr)};
 	}
 	return (struct rec_status){.state = REC_IDLE};
 }
@@ -524,6 +526,25 @@ int rec_erase(void)
 	return err;
 }
 
+/* Keeps "downloaded" across power-off: programs the mark byte in the header's erased padding
+ * (one write block of 0xFF around it, which leaves the other bytes as they are). Best effort:
+ * if it fails, only an auto-start after the next wake is lost.
+ */
+static void mark_downloaded(void)
+{
+	uint8_t blk[16];
+	size_t align = flash_area_align(fa);
+
+	if (align > sizeof blk || REC_DOWNLOADED_OFFSET % align != 0) {
+		return;
+	}
+	memset(blk, 0xFF, sizeof blk);
+	blk[0] = REC_DOWNLOADED_MARK;
+	if (flash_area_write(fa, REC_DOWNLOADED_OFFSET, blk, align) != 0) {
+		printk("rec: saving the downloaded mark failed\n");
+	}
+}
+
 int rec_read(uint32_t offset, uint8_t *buf, size_t len)
 {
 	k_spinlock_key_t key;
@@ -548,6 +569,7 @@ int rec_read(uint32_t offset, uint8_t *buf, size_t len)
 		goto out;
 	}
 	if (offset + len == total) {
+		mark_downloaded();
 		key = k_spin_lock(&st_lock);
 		st.downloaded = true;
 		k_spin_unlock(&st_lock, key);
@@ -605,6 +627,21 @@ void rec_get_status(struct rec_status *s)
 	k_spin_unlock(&st_lock, key);
 }
 
+int rec_autostart(uint16_t hz)
+{
+	struct rec_status s;
+	int err;
+
+	if (hz != 104 && hz != 52) {
+		return -EINVAL;
+	}
+	(void)k_mutex_lock(&rec_lock, K_FOREVER);
+	rec_get_status(&s);
+	err = rec_autostart_ok(&s) ? start_locked(hz, false) : (rec_is_recording() ? -EBUSY : -EEXIST);
+	(void)k_mutex_unlock(&rec_lock);
+	return err;
+}
+
 #else /* no recording partition or no imu0 */
 
 bool rec_present(void)
@@ -621,6 +658,12 @@ int rec_start(uint16_t rate_hz, bool force)
 {
 	ARG_UNUSED(rate_hz);
 	ARG_UNUSED(force);
+	return -ENODEV;
+}
+
+int rec_autostart(uint16_t rate_hz)
+{
+	ARG_UNUSED(rate_hz);
 	return -ENODEV;
 }
 

@@ -109,6 +109,24 @@ uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE])
 	return get_u16(in + 6);
 }
 
+bool rec_header_downloaded(const uint8_t in[REC_HEADER_SIZE])
+{
+	return rec_header_rate(in) != 0 && in[REC_DOWNLOADED_OFFSET] == REC_DOWNLOADED_MARK;
+}
+
+bool rec_autostart_ok(const struct rec_status *s)
+{
+	switch (s->state) {
+	case REC_IDLE:
+		return true;
+	case REC_STORED:
+	case REC_INCOMPLETE:
+		return s->downloaded;
+	default:
+		return false;
+	}
+}
+
 size_t rec_line_data_bytes(uint16_t att_mtu)
 {
 	size_t n;

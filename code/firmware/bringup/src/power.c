@@ -10,6 +10,9 @@
  * pin would wake the board at once. The press that woke the board is ignored (the button must
  * be seen released first). Idle means no recording and no BLE connection for
  * CONFIG_BRINGUP_IDLE_OFF_MIN minutes (0: never).
+ *
+ * A wake from off (USR or a shake) starts a recording at CONFIG_BRINGUP_REC_AUTOSTART_HZ,
+ * unless the stored one has not been downloaded yet (rec_autostart).
  */
 #include <stdio.h>
 
@@ -160,6 +163,20 @@ static void power_off(void)
 	sys_poweroff();
 }
 
+/* Woken from off: start recording, unless that would replace a recording not yet downloaded. */
+static void autostart(void)
+{
+	int err = rec_autostart(CONFIG_BRINGUP_REC_AUTOSTART_HZ);
+
+	if (err == 0) {
+		printk("rec: started on wake at %d Hz\n", CONFIG_BRINGUP_REC_AUTOSTART_HZ);
+	} else if (err == -EEXIST) {
+		printk("rec: not started on wake, the last recording is not downloaded\n");
+	} else {
+		printk("rec: not started on wake (%d)\n", err);
+	}
+}
+
 static void power_thread(void *p1, void *p2, void *p3)
 {
 	const int64_t idle_ms = (int64_t)CONFIG_BRINGUP_IDLE_OFF_MIN * 60 * 1000;
@@ -178,6 +195,10 @@ static void power_thread(void *p1, void *p2, void *p3)
 	       : (why & RESET_RESETREAS_RESETPIN_Msk) != 0 ? "RESET button"
 							   : "power-up or reset");
 	(void)hwinfo_clear_reset_cause();
+
+	if (CONFIG_BRINGUP_REC_AUTOSTART_HZ > 0 && (why & RESET_RESETREAS_OFF_Msk) != 0) {
+		autostart();
+	}
 
 	if (!gpio_is_ready_dt(&btn) || gpio_pin_configure_dt(&btn, GPIO_INPUT) != 0) {
 		printk("power: USR button not ready\n");

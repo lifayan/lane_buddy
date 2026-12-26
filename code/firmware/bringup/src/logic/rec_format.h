@@ -50,6 +50,21 @@ bool rec_header_decode(const uint8_t in[REC_HEADER_SIZE], struct rec_header *h);
  */
 uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE]);
 
+/* "Downloaded" is kept in the header's padding, outside the CRC: the byte at
+ * REC_DOWNLOADED_OFFSET goes from erased 0xFF to REC_DOWNLOADED_MARK when a download reaches
+ * the end. Programming bits to 0 needs no erase, so the rest of the header is untouched.
+ */
+#define REC_DOWNLOADED_OFFSET 32
+#define REC_DOWNLOADED_MARK 0x00
+
+/* True when the header has the right magic and version and carries the downloaded mark. */
+bool rec_header_downloaded(const uint8_t in[REC_HEADER_SIZE]);
+
+/* A recording may start by itself (on wake) only when nothing would be lost: no recording,
+ * or one that has been downloaded. Never while recording.
+ */
+bool rec_autostart_ok(const struct rec_status *s);
+
 /* Data bytes per transfer line for an ATT MTU (0 = serial). */
 size_t rec_line_data_bytes(uint16_t att_mtu);
 

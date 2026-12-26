@@ -32,7 +32,8 @@ int rec_erase(void);
 
 /* Copies up to len bytes of sample data from offset; returns the number copied.
  * -EBUSY while recording, -EINVAL when offset is at or past the end. A read that reaches the
- * last byte marks the recording downloaded.
+ * last byte marks the recording downloaded, in RAM and in the flash header, so the mark
+ * survives a power-off.
  */
 int rec_read(uint32_t offset, uint8_t *buf, size_t len);
 
@@ -46,5 +47,11 @@ int rec_live(uint32_t from, uint8_t *buf, size_t max_n, uint32_t *first);
 void rec_get_status(struct rec_status *s);
 
 bool rec_is_recording(void);
+
+/* Starts a recording at rate_hz when nothing would be lost (rec_autostart_ok): no recording,
+ * or a downloaded one. -EEXIST when the stored recording has not been downloaded; otherwise
+ * as rec_start.
+ */
+int rec_autostart(uint16_t rate_hz);
 
 #endif
