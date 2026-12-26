@@ -9,15 +9,11 @@
 	zephyr,deferred-init;
 };
 
-/* The app has no MCUboot, so the SDK's two 712 KB image slots are replaced by one 256 KB code
- * partition (the linker fails the build if the image outgrows it). Recordings go to the
- * external flash below.
+/* Internal RRAM keeps the SDK's default MCUboot layout (nrf54l15_cpuapp_partition.dtsi):
+ * MCUboot 62 KB at 0x0, two 712 KB image slots at 0x10000 and 0xc2000, storage at 0x174000.
+ * MCUboot runs first (sysbuild.conf) and swaps in an image uploaded over BLE to slot 1.
+ * Recordings go to the external flash below, so they don't compete with the image slots.
  */
-/delete-node/ &slot1_partition;
-
-&slot0_partition {
-	reg = <0x10000 DT_SIZE_K(256)>;
-};
 
 / {
 	chosen {
