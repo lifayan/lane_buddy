@@ -12,6 +12,7 @@
 
     <application
         android:name=".LapbuddyApp"
+        android:icon="@mipmap/ic_launcher"
         android:label="lapbuddy test"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity

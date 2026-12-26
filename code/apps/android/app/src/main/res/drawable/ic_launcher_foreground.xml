@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The lanebuddy logo (code/bt-web/logo.svg) without its tile: the floor line's T between two
+     lane ropes. Its 32-unit drawing is scaled into the 66 dp safe zone of the 108 dp icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="2.0625"
+        android:scaleY="2.0625"
+        android:translateX="21"
+        android:translateY="21">
+        <path android:fillColor="#0E3B53" android:pathData="M9,6.5h14v3.5h-5.25V27h-3.5V10H9z" />
+        <path android:fillColor="#F2BE2E"
+            android:pathData="M4.5,6m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0 M4.5,16m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0 M4.5,26m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0 M27.5,6m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0 M27.5,16m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0 M27.5,26m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0" />
+        <path android:fillColor="#CF2F3A"
+            android:pathData="M4.5,11m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0 M4.5,21m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0 M27.5,11m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0 M27.5,21m-1.7,0a1.7,1.7 0,1 1,3.4 0a1.7,1.7 0,1 1,-3.4 0" />
+    </group>
+</vector>
