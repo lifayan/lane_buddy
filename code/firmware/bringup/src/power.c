@@ -11,8 +11,8 @@
  * be seen released first). Idle means no recording and no BLE connection for
  * CONFIG_BRINGUP_IDLE_OFF_MIN minutes (0: never).
  *
- * A wake from off (USR or a shake) starts a recording at CONFIG_BRINGUP_REC_AUTOSTART_HZ,
- * unless the stored one has not been downloaded yet (rec_autostart).
+ * With CONFIG_BRINGUP_REC_AUTOSTART_HZ set (off by default), a wake from off (USR or a shake)
+ * starts a recording, unless the stored one has not been downloaded yet (rec_autostart).
  */
 #include <stdio.h>
 

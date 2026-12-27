@@ -31,12 +31,12 @@ config BRINGUP_SHAKE_WAKE_MG
 
 config BRINGUP_REC_AUTOSTART_HZ
 	int "Start recording at this rate when woken by USR or a shake (0: never)"
-	default 104
+	default 0
 	help
-	  104 or 52. Only after a wake from off (not after USB, flashing or the
-	  RESET button), and only when no recording would be lost: none stored, or
-	  the stored one fully downloaded. Otherwise the board just turns on, and
-	  `rec start` (or the app) starts one as before.
+	  0 (the default): recordings start only on command (`rec start`, the app
+	  or the web page). 104 or 52: also start one after a wake from off (not
+	  after USB, flashing or the RESET button), and only when no recording
+	  would be lost: none stored, or the stored one fully downloaded.
 
 config BRINGUP_REC_TIMING
 	bool "Print how long each recording flash write takes"
