@@ -2,6 +2,7 @@
 """First-pass swim analysis for a recording folder (board CSVs + sync.json [+ labels.csv]).
 
     swim.py detect <folder>   stroke bouts and stroke type, then wall turns and mid-length stops
+                              (from the head board, and from the wrist board alone)
     swim.py plot   <folder>   labels.csv drawn over both boards' gyro -> <folder>/labels_overlay.png
 
 <folder>/sync.json names the boards and where they were worn:
@@ -18,6 +19,7 @@ Needs numpy, scipy, matplotlib.
 """
 import csv
 import json
+import math
 import os
 import sys
 
@@ -156,6 +158,100 @@ def find_events(wrist, head, turn_deg=100, stop_s=5.0, rest_s=60.0):
     return [(float(e), float(n), k, int(round(dy))) for e, n, k, dy in merged]
 
 
+def madgwick(acc, gyr, beta=0.03, dt=1 / FS):
+    """6-axis Madgwick filter: one quaternion (w, x, y, z), sensor to world, per sample.
+    acc in any unit (only its direction is used), gyr in rad/s with the bias removed."""
+    q0, q1, q2, q3 = 1.0, 0.0, 0.0, 0.0
+    out = np.empty((len(acc), 4))
+    for i, ((ax, ay, az), (gx, gy, gz)) in enumerate(zip(acc, gyr)):
+        qd0 = 0.5 * (-q1 * gx - q2 * gy - q3 * gz)
+        qd1 = 0.5 * (q0 * gx + q2 * gz - q3 * gy)
+        qd2 = 0.5 * (q0 * gy - q1 * gz + q3 * gx)
+        qd3 = 0.5 * (q0 * gz + q1 * gy - q2 * gx)
+        n = math.sqrt(ax * ax + ay * ay + az * az)
+        if n > 0:  # gradient step pulling the estimated gravity towards the measured one
+            ax, ay, az = ax / n, ay / n, az / n
+            s0 = 4 * q0 * q2 * q2 + 2 * q2 * ax + 4 * q0 * q1 * q1 - 2 * q1 * ay
+            s1 = (4 * q1 * q3 * q3 - 2 * q3 * ax + 4 * q0 * q0 * q1 - 2 * q0 * ay - 4 * q1
+                  + 8 * q1 * q1 * q1 + 8 * q1 * q2 * q2 + 4 * q1 * az)
+            s2 = (4 * q0 * q0 * q2 + 2 * q0 * ax + 4 * q2 * q3 * q3 - 2 * q3 * ay - 4 * q2
+                  + 8 * q2 * q1 * q1 + 8 * q2 * q2 * q2 + 4 * q2 * az)
+            s3 = 4 * q1 * q1 * q3 - 2 * q1 * ax + 4 * q2 * q2 * q3 - 2 * q2 * ay
+            sn = math.sqrt(s0 * s0 + s1 * s1 + s2 * s2 + s3 * s3)
+            if sn > 0:
+                qd0 -= beta * s0 / sn
+                qd1 -= beta * s1 / sn
+                qd2 -= beta * s2 / sn
+                qd3 -= beta * s3 / sn
+        q0, q1, q2, q3 = q0 + qd0 * dt, q1 + qd1 * dt, q2 + qd2 * dt, q3 + qd3 * dt
+        n = math.sqrt(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
+        q0, q1, q2, q3 = q0 / n, q1 / n, q2 / n, q3 / n
+        out[i] = (q0, q1, q2, q3)
+    return out
+
+
+def twist_deg(qa, qb):
+    """Rotation about the world vertical that takes orientation qa to qb, in degrees."""
+    w1, x1, y1, z1 = qb
+    w2, x2, y2, z2 = qa[0], -qa[1], -qa[2], -qa[3]
+    w = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
+    z = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+    if w < 0:
+        w, z = -w, -z
+    return math.degrees(2 * math.atan2(z, w))
+
+
+def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3):
+    """Wall turns, stops and rests from the wrist board alone: list of (end, next, kind, yaw).
+
+    The arm swings through a large arc every stroke, so a heading averaged over time means
+    nothing. Instead the wrist's full orientation (6-axis Madgwick) is sampled at the same
+    point of the stroke, the peak of each firm arm cycle: the last k cycles before a pause
+    against the first k after it, as a rotation about the vertical (circular mean). More than
+    turn_deg is a turn. Otherwise a pause of rest_s or more is a rest, and one holding a gap of
+    stop_s or more between firm cycles is a stop.
+    Tested on 26 and 28 Dec 2026: 21 of 22 filmed wall turns and 2 of 3 mid-length stops
+    (the head board: 21 and 3). Misses: a change from backstroke to front crawl at the wall,
+    and a stand-up 7 s before a turn, merged into it.
+    """
+    t = wrist[:, 0]
+    q = madgwick(wrist[:, 1:4].tolist(), (wrist[:, 4:7] - gyro_bias(wrist)).tolist())
+    g = lowpass(np.linalg.norm(wrist[:, 4:7], axis=1), 1.0)
+    il, _ = find_peaks(g, distance=int(0.9 * FS), prominence=0.8, height=2.0)
+    jf, _ = find_peaks(g, distance=int(0.9 * FS), prominence=2.0, height=4.0)
+    pl, pf = t[il], t[jf]
+
+    def swimming(a, b):
+        p = pl[(pl >= a) & (pl <= b)]
+        return len(p) >= 4 and np.diff(p).max() < 4.0
+
+    cand = [(e, n) for e, n in zip(pl, pl[1:]) if n - e >= 2.0 and swimming(e - 10, e) and swimming(n, n + 10)]
+    cand += [(e, n) for e, n in zip(pf, pf[1:]) if n - e >= stop_s and swimming(e - 10, e) and swimming(n, n + 10)]
+    pauses = []
+    for e, n in sorted(cand):  # a turn holds several short gaps; never merge into a long pause
+        if pauses and e - pauses[-1][1] < 10 and max(n, pauses[-1][1]) - pauses[-1][0] < 30 and n - e < 30:
+            pauses[-1] = (pauses[-1][0], max(n, pauses[-1][1]))
+        else:
+            pauses.append((e, n))
+    out = []
+    for e, n in pauses:
+        # the pause proper is the longest gap between cycles inside the merged span
+        gaps = [(b - a, a, b) for a, b in zip(pl, pl[1:]) if a >= e - 0.01 and b <= n + 0.01]
+        gaps += [(b - a, a, b) for a, b in zip(pf, pf[1:]) if a >= e - 0.01 and b <= n + 0.01]
+        if gaps:
+            _, e, n = max(gaps)
+        before, after = jf[pf <= e + 0.01][-k:], jf[pf >= n - 0.01][:k]
+        if len(before) < 2 or len(after) < 2:
+            continue
+        z = np.mean([np.exp(1j * math.radians(twist_deg(q[i], q[j]))) for i in before for j in after])
+        dy = math.degrees(np.angle(z))
+        firm_gap = max([b - a for a, b in zip(pf, pf[1:]) if a >= e - 0.01 and b <= n + 0.01] or [0])
+        kind = "rest" if n - e >= rest_s else "turn" if abs(dy) > turn_deg else "stop" if firm_gap >= stop_s else None
+        if kind:
+            out.append((float(e), float(n), kind, int(round(dy))))
+    return out
+
+
 class Head:
     """Head board in wrist time: yaw about gravity (bias removed) and breathing-spike level."""
 
@@ -213,15 +309,19 @@ def detect(folder):
         print(f"\nturns, stops and rests (wrist time; {sum(k == 'turn' for *_, k, _ in events)} turns):")
         for e, n, k, dy in events:
             print(f"  {e:7.1f} -> {n:7.1f}  {n - e:5.1f} s  yaw {dy:+4d}  {k}")
-    if labels and events:
-        print("\nlabels vs detected events (wrist time, within 8 s):")
+    wevents = find_events_wrist(boards["wrist"]["data"])
+    print(f"\nturns, stops and rests from the wrist alone ({sum(k == 'turn' for *_, k, _ in wevents)} turns):")
+    for e, n, k, dy in wevents:
+        print(f"  {e:7.1f} -> {n:7.1f}  {n - e:5.1f} s  yaw {dy:+4d}  {k}")
+    if labels:
+        print("\nlabels vs detected events (wrist time, within 8 s): head | wrist alone")
+        near = lambda evs, x: ", ".join(f"{k} {dy:+d}" for e, n, k, dy in evs if e - 8 <= x <= n + 8) or "-"
         for l in labels:
             if l["event"] in ("touch", "stop"):
                 x = float(l["wrist_s"])
-                near = [ev for ev in events if ev[0] - 8 <= x <= ev[1] + 8]
-                got = ", ".join(f"{k} yaw {dy:+d}" for *_, k, dy in near) or "nothing found"
-                print(f"  {x:8.1f} {l['swimmer']:6} {l['event']:5} {l['stroke']:4} -> {got}")
-    out = dict(bouts=rows, events=[dict(end=e, next=n, kind=k, yaw=dy) for e, n, k, dy in events])
+                print(f"  {x:8.1f} {l['swimmer']:6} {l['event']:5} {l['stroke']:4} -> {near(events, x):24} | {near(wevents, x)}")
+    asdict = lambda evs: [dict(end=e, next=n, kind=k, yaw=dy) for e, n, k, dy in evs]
+    out = dict(bouts=rows, events=asdict(events), events_wrist=asdict(wevents))
     json.dump(out, open(os.path.join(folder, "bouts.json"), "w"), indent=1)
     print(f"\nwrote {os.path.join(folder, 'bouts.json')}")
 

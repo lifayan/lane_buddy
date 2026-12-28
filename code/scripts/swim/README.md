@@ -56,11 +56,19 @@ What `detect` does:
   between firm cycles, since arm movements while standing are weaker). A quick turn with no
   pause is found by scanning the heading while swimming (more than 120° across 2–7 s). Turns
   less than 10 s apart are merged.
-- With `labels.csv`, each labelled touch or stop is printed next to what was detected.
-- Writes `bouts.json` with `bouts` and `events`.
+- **Wrist alone** (`find_events_wrist`): the wrist's full orientation from a 6-axis Madgwick
+  filter, sampled at the same point of the stroke (the last 3 arm-cycle peaks before a pause
+  against the first 3 after it), as a rotation about the vertical. A heading averaged over time
+  is useless on the wrist: the arm swings through a large arc every stroke. Same thresholds as
+  the head; a pause of 60 s or more is a rest whatever the angle.
+- With `labels.csv`, each labelled touch or stop is printed next to what the head and the wrist
+  each detected.
+- Writes `bouts.json` with `bouts`, `events` (head) and `events_wrist`.
 
 **Status (28 Dec):** stroke counts and stroke type are reliable. On the filmed swims of 26 and
-28 Dec, 21 of 22 wall turns and 3 of 3 mid-length stops were found, each turn once. Wall turns
+28 Dec, 21 of 22 wall turns and 3 of 3 mid-length stops were found from the head, each turn
+once; from the wrist alone, 21 of 22 turns and 2 of 3 stops (turns 143–178°, mid-length stops
+within 3°). Wall turns
 measured 102–179°, stops under 66°. Known gaps:
 - a change from front crawl to backstroke during a rest at the wall was called a stop (the
   heading doesn't follow a flip from front to back);
