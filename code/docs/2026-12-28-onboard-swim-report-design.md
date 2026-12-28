@@ -34,7 +34,6 @@ within 3 s and strokes within a few.
 ## Non-goals
 
 - Screen, buzz, any feedback during the swim (later, on this event).
-- The report in the Android app (later; the app stays as is).
 - Stroke types beyond freestyle and backstroke.
 - Multiple recordings (separate design, 27 Dec); this works on the one recording a board holds.
 
@@ -165,6 +164,12 @@ cycles at the session's metres per cycle, as in the offline report.
 When the RAM list is empty but a recording is stored (after a power-off), `swim report` first
 replays the stored recording from flash through the same code (`swim: recomputing ...`), then
 prints. A one-hour recording should take seconds on the nRF54L15; the builder measures it.
+
+### Android app
+
+Added by Ryan on 2026-12-28: the app's Swims tab (today a placeholder) shows the same report as
+the web page for each connected board: position, pool length (editable), Refresh, and the length
+table with the stroke on every length. It parses the lines with the same shared cases as the page.
 
 ### Web page
 

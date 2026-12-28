@@ -526,3 +526,35 @@ board) then checks it too.
 - [ ] **Step 4: Run** all three test commands and `code/scripts/build.sh`; expected: all pass, no
   warning. Build the APK (`./gradlew assembleDebug`); expected: success.
 - [ ] **Step 5: Commit**: "board label kept on the board, shown by the page and the app".
+
+### Task 12: Report in the Android app
+
+Added by Ryan, 2026-12-28 (design: "Android app"). Runs after Task 11; Task 9 then checks it too.
+
+**Files:**
+- Modify: `code/apps/android/app/src/main/java/dev/lapbuddy/bringup/rec/Protocol.kt`,
+  `rec/BoardHub.kt` (send `swim report` / `swim pool`, collect lines until `swim end`),
+  `ui/SwimsScreen.kt` (replace the placeholder),
+  `app/src/test/java/dev/lapbuddy/bringup/rec/ProtocolTest.kt`
+
+**Interfaces:**
+- Consumes: Task 6's exact report lines; Task 10's `"swim"` section of
+  `code/bt-web/test/protocol-cases.json`.
+- Produces: `Protocol.parseSwimLine(line: String): SwimLine?` — a sealed class with `Position`,
+  `Pool(metres: Double?)`, `Length(n, set, start, secs, strokes, full, stops, stroke,
+  breaths: Int?, metres: Int?)`, `End(lengths, full, metres: Int?, dropped, truncated)`; the same
+  results as the page's `parseSwimLine` for every case.
+
+- [ ] **Step 1: Write the failing test:** a loop over the `"swim"` cases in `ProtocolTest.kt`,
+  comparing `parseSwimLine` with each case's `want` (null cases included).
+- [ ] **Step 2: Run** `cd code/apps/android && ./gradlew testDebugUnitTest`. Expected: compile
+  failure for the missing `parseSwimLine`.
+- [ ] **Step 3: Implement** `parseSwimLine`; then the screen: one section per connected board
+  (name and label), detected position, pool length field (sends `swim pool <m>` on Done,
+  `swim pool off` when emptied), Refresh (sends `swim report`; a `swim: recomputing ...` line
+  shows as a progress note), the table: Length, Set, Stroke, Time, Strokes, Full/part, Stops,
+  Breaths (head only), Distance. No board connected: "Connect a board on the Boards tab to see
+  its swim report."
+- [ ] **Step 4: Run** `./gradlew testDebugUnitTest` and `./gradlew assembleDebug`. Expected: all
+  pass; the APK builds.
+- [ ] **Step 5: Commit**: "app: show the board's swim report".
