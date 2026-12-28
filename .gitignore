@@ -6,3 +6,4 @@ code/apps/android/app/build/
 code/apps/android/local.properties
 code/apps/android/.idea/
 records/
+.worktrees/
