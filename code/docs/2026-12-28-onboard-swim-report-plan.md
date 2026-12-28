@@ -129,7 +129,7 @@ assert L3[0]["metres"] == round(L3[0]["cycles"] * 50 / L3[1]["cycles"])
 - [ ] **Step 3: Implement `build_lengths`** with the spec's rules ("Lengths and sets"):
   boundaries are turn and rest events plus every firm gap of 25 s or more (a rest); boundaries
   less than 10 s apart merge only with their own kind; rests that overlap merge. As built: a
-  wall turn lasting 15 s or more is a rest (`TURN_REST_S`), and a turn or stop overlapping a
+  wall turn lasting 15 s or more is a rest (`TURN_REST_S`, wrist method only), and a turn or stop overlapping a
   rest's span is absorbed into the rest. A length runs
   from one boundary's `next` to the following boundary's `end`; `cycles` = firm peaks inside
   (±0.01 s); `full` when both boundaries are turns; `stops` = stop events strictly inside; the
@@ -289,14 +289,14 @@ assert L3[0]["metres"] == round(L3[0]["cycles"] * 50 / L3[1]["cycles"])
     frozen lists. `const struct swim_event *swim_final_events(int method, int *n);`
 - Finalisation rule (the tests pin it): an event is final when
   `upto >= next + 10` and no loose gap ≥ 2 s and no firm gap ≥ 5 s starts in `[next, next + 10)`;
-  a scan turn at t is final when `upto >= t + 22`. `final_at` = the settle line at that moment.
+  a scan turn at t is final when `upto >= t + 22`. As built (Task 5 ruling): `final_at` = the time of the newest sample fed when the event froze.
 
 - [ ] **Step 1: Write failing tests** (synthetic peak trains driven through `swim_stream_push`
   with a wrist model: 0.7 Hz pulses, orientation rotated 180° about the vertical across a 4 s
   gap; 0° across a 7 s gap; a 70 s gap):
   - `wrist_turn_stop_rest`: three events, kinds turn/stop/rest, |yaw| > 170 for the turn,
     < 10 for the stop.
-  - `wrist_turn_is_final_about_16_s_after_push`: `final_at - next` between 10 and 17 s.
+  - `wrist_turn_is_final_about_16_s_after_push`: `final_at - next` between 10 and 18 s (as built).
   - `mirror_gives_same_events`: the same run with accel x and gyro y, z negated: same kinds and
     times, yaw sign flipped.
   - `head_turn_from_heading`: the head model (roll 0.7 Hz ± 0.6 rad/s about x, heading +180°
