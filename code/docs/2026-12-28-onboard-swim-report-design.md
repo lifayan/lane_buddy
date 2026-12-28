@@ -92,8 +92,9 @@ script; the builder moves them into `swim.py` too, so offline and board share on
 - Known limit, kept: a swimmer who turns away from the wall before the first push-off makes the
   first length look full (28 Dec: 50 m reported for about 40 m).
 
-Analysis runs only while recording. 104 Hz is the tested rate; at 52 Hz the method runs with its
-times scaled but is untested, and `swim report` says so.
+Analysis runs only while recording, at either recording rate. Both 104 Hz and 52 Hz are tested
+rates (Ryan, 2026-12-28): the replay contract below must pass at both, so the product can move to
+52 Hz for twice the storage. Offline on 28 Dec, 52 Hz gave the same wrist events as 104 Hz.
 
 ### Position: wrist or head
 

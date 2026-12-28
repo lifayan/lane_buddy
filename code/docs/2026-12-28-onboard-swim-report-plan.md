@@ -48,8 +48,7 @@ numpy/scipy (offline reference, replay check), plain JS modules with `node --tes
    copies under a mutex. Checked on the board in Task 9 (report every second during a recording,
    no fault, monotonically growing lists).
 5. A 52 Hz recording: filters and windows scale with the rate and nothing indexes past a buffer.
-   Test in Task 7 (28 Dec wrist decimated to 52 Hz runs to the end; the report has the
-   `swim rate 52 Hz untested` line).
+   Test in Task 7 (every recording decimated to 52 Hz must pass the same contract as at 104 Hz).
 
 ---
 
@@ -337,7 +336,6 @@ assert L3[0]["metres"] == round(L3[0]["cycles"] * 50 / L3[1]["cycles"])
 ```
 swim position wrist|head|?
 swim pool 50 m                       (or: swim pool unset)
-swim rate 52 Hz untested             (only when rate != 104)
 swim len 1: set 1, 180.7 s, 65.7 s, 74 strokes, full, stops 0, stroke freestyle, 50 m
 swim len 2: set 1, 255.6 s, 86.9 s, 80 strokes, full, stops 1, stroke freestyle, breaths 21, 50 m
 swim end 9 lengths, 8 full, 527 m, dropped 0[, truncated]
@@ -393,8 +391,9 @@ swim end 9 lengths, 8 full, 527 m, dropped 0[, truncated]
     and cycles within 2 of `swim.py`'s firm peaks between push and touch.
   - Head stroke type right on every labelled push→touch length of 26 and 28 Dec (`free` →
     freestyle, `back` → backstroke); wrist too if Task 2 recorded a threshold.
-  - `--rate 52` on 28 Dec wrist runs to the end and its report holds `swim rate 52 Hz untested`
-    (Review Focus 5).
+  - 52 Hz (Ryan's decision, 2026-12-28): every check above runs a second time with `--rate 52`
+    on every recording and must pass with the same thresholds (Review Focus 5); the table shows
+    both rates side by side.
   - Printed, not judged: for each found turn, `final_at − next labelled push` (median and max);
     lengths per recording.
 - [ ] **Step 2: Run** `python replay_check.py`. Expected first: `CONTRACT FAIL` with the
@@ -470,7 +469,7 @@ Manual, with Ryan's XIAO-7D74 over Bluetooth (`smpmgr` upgrade, as in
 
 **Interfaces:**
 - `parseSwimLine(line) -> {kind: 'position', position} | {kind: 'pool', metres: number|null}
-  | {kind: 'rate', hz} | {kind: 'len', n, set, start, secs, strokes, full, stops, stroke,
+  | {kind: 'len', n, set, start, secs, strokes, full, stops, stroke,
   breaths: number|null, metres: number|null} | {kind: 'end', lengths, full, metres: number|null,
   dropped, truncated} | null` (null for anything else, including `swim: recomputing ...`).
 - Card: a Report section under the copy row: pool length input (sends `swim pool <m>` on
