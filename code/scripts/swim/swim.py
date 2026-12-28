@@ -2,7 +2,8 @@
 """First-pass swim analysis for a recording folder (board CSVs + sync.json [+ labels.csv]).
 
     swim.py detect <folder>   stroke bouts and stroke type, then wall turns and mid-length stops
-                              (from the head board, and from the wrist board alone)
+                              (from the head board, and from the wrist board alone), then
+                              lengths and sets from the wrist board
     swim.py plot   <folder>   labels.csv drawn over both boards' gyro -> <folder>/labels_overlay.png
 
 <folder>/sync.json names the boards and where they were worn:
@@ -201,6 +202,11 @@ def twist_deg(qa, qb):
     return math.degrees(2 * math.atan2(z, w))
 
 
+def firm_peaks(g):
+    """Sample indices of the firm arm cycles in the 1 Hz low-passed wrist |gyro|."""
+    return find_peaks(g, distance=int(0.9 * FS), prominence=2.0, height=4.0)[0]
+
+
 def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3):
     """Wall turns, stops and rests from the wrist board alone: list of (end, next, kind, yaw).
 
@@ -218,7 +224,7 @@ def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3):
     q = madgwick(wrist[:, 1:4].tolist(), (wrist[:, 4:7] - gyro_bias(wrist)).tolist())
     g = lowpass(np.linalg.norm(wrist[:, 4:7], axis=1), 1.0)
     il, _ = find_peaks(g, distance=int(0.9 * FS), prominence=0.8, height=2.0)
-    jf, _ = find_peaks(g, distance=int(0.9 * FS), prominence=2.0, height=4.0)
+    jf = firm_peaks(g)
     pl, pf = t[il], t[jf]
 
     def swimming(a, b):
@@ -249,6 +255,52 @@ def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3):
         kind = "rest" if n - e >= rest_s else "turn" if abs(dy) > turn_deg else "stop" if firm_gap >= stop_s else None
         if kind:
             out.append((float(e), float(n), kind, int(round(dy))))
+    return out
+
+
+def build_lengths(events, firm, pool_m=None):
+    """Lengths and sets from the events of find_events_wrist and the firm-peak times.
+
+    Boundaries are turns, rests and every gap of 25 s or more between firm cycles (a rest).
+    Boundaries less than 10 s apart merge only with their own kind, so overlapping rests are one.
+    A length runs from one boundary's next to the following boundary's end, is full when both
+    are turns, and is dropped if it holds no firm cycle (a turn and a rest found in the same
+    pause). Partial metres come from the full lengths' cycles per metre.
+    Returns dicts: set, start, end, cycles, full, stops, metres (None if unknown).
+    """
+    firm = np.asarray(firm, dtype=float)
+    if not len(firm):
+        return []
+    cuts = [(e, n, k) for e, n, k, _ in events if k in ("turn", "rest")]
+    cuts += [(a, b, "rest") for a, b in zip(firm, firm[1:]) if b - a >= 25]
+    bounds = []
+    for e, n, k in sorted(cuts):
+        if bounds and k == bounds[-1][2] and e - bounds[-1][1] < 10:
+            bounds[-1] = (bounds[-1][0], max(bounds[-1][1], n), k)
+        else:
+            bounds.append((e, n, k))
+    bounds = [(firm[0], firm[0], "start")] + bounds + [(firm[-1], firm[-1], "end")]
+
+    out, sets, rested = [], 1, False
+    for (_, a, k0), (b, _, k1) in zip(bounds, bounds[1:]):
+        rested |= k0 == "rest"
+        cycles = int(((firm >= a - 0.01) & (firm <= b + 0.01)).sum())
+        if not cycles:
+            continue
+        if rested and out:
+            sets += 1
+        rested = False
+        stops = sum(k == "stop" and a < e and n < b for e, n, k, _ in events)
+        out.append(dict(set=sets, start=float(a), end=float(b), cycles=cycles,
+                        full=k0 == "turn" and k1 == "turn", stops=stops, metres=None))
+
+    if pool_m is not None:
+        full = [l["cycles"] for l in out if l["full"]]
+        for l in out:
+            if l["full"]:
+                l["metres"] = pool_m
+            elif full:
+                l["metres"] = round(l["cycles"] * pool_m * len(full) / sum(full))
     return out
 
 
@@ -313,6 +365,14 @@ def detect(folder):
     print(f"\nturns, stops and rests from the wrist alone ({sum(k == 'turn' for *_, k, _ in wevents)} turns):")
     for e, n, k, dy in wevents:
         print(f"  {e:7.1f} -> {n:7.1f}  {n - e:5.1f} s  yaw {dy:+4d}  {k}")
+    w = boards["wrist"]["data"]
+    firm = w[firm_peaks(lowpass(np.linalg.norm(w[:, 4:7], axis=1), 1.0)), 0]
+    print("\nlengths from the wrist alone:")
+    print(f"{'set':>3} {'start':>7} {'end':>7} {'time':>5} {'cyc':>4} {'kind':4} {'stops':>5} {'m':>4}")
+    for l in build_lengths(wevents, firm, sync.get("pool_m")):
+        m = "-" if l["metres"] is None else l["metres"]
+        print(f"{l['set']:3d} {l['start']:7.1f} {l['end']:7.1f} {l['end'] - l['start']:5.1f} {l['cycles']:4d} "
+              f"{'full' if l['full'] else 'part':4} {l['stops']:5d} {m:>4}")
     if labels:
         print("\nlabels vs detected events (wrist time, within 8 s): head | wrist alone")
         near = lambda evs, x: ", ".join(f"{k} {dy:+d}" for e, n, k, dy in evs if e - 8 <= x <= n + 8) or "-"

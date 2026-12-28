@@ -40,6 +40,7 @@ wall touch and mid-pool stop, with the clip time and both board times.
 ```sh
 python3 swim.py detect <folder>    # bouts, stroke type, wall turns and stops; checks labels
 python3 swim.py plot   <folder>    # labels over both boards -> labels_overlay.png
+python3 test_swim.py               # checks the length builder
 ```
 
 What `detect` does:
@@ -61,6 +62,12 @@ What `detect` does:
   against the first 3 after it), as a rotation about the vertical. A heading averaged over time
   is useless on the wrist: the arm swings through a large arc every stroke. Same thresholds as
   the head; a pause of 60 s or more is a rest whatever the angle.
+- **Lengths and sets** (`build_lengths`, from the wrist events): boundaries are turns, rests
+  and any gap of 25 s or more between firm arm cycles (a rest). Boundaries less than 10 s apart
+  merge only with their own kind. A length runs from the first stroke after one boundary to the
+  last stroke before the next, and is full when both are turns; a length with no firm cycle is
+  dropped. A rest starts a new set. A partial length's metres are estimated from the cycles per
+  metre of the full lengths (needs `pool_m` in `sync.json`).
 - With `labels.csv`, each labelled touch or stop is printed next to what the head and the wrist
   each detected.
 - Writes `bouts.json` with `bouts`, `events` (head) and `events_wrist`.
