@@ -258,27 +258,45 @@ def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3):
     return out
 
 
+def merge_close(spans, gap=10):
+    """Union of (start, end) spans that overlap or are less than gap seconds apart."""
+    out = []
+    for e, n in sorted(spans):
+        if out and e - out[-1][1] < gap:
+            out[-1] = (out[-1][0], max(out[-1][1], n))
+        else:
+            out.append((e, n))
+    return out
+
+
 def build_lengths(events, firm, pool_m=None):
     """Lengths and sets from the events of find_events_wrist and the firm-peak times.
 
-    Boundaries are turns, rests and every gap of 25 s or more between firm cycles (a rest).
-    Boundaries less than 10 s apart merge only with their own kind, so overlapping rests are one.
-    A length runs from one boundary's next to the following boundary's end, is full when both
-    are turns, and is dropped if it holds no firm cycle (a turn and a rest found in the same
-    pause). Partial metres come from the full lengths' cycles per metre.
+    Rests are the rest events and every gap of 25 s or more between firm cycles; rests that
+    overlap or are less than 10 s apart are one. A turn or stop whose [end, next] overlaps a
+    rest is part of it: the rest widens to cover it (and may then reach further events). The
+    turns left over, less than 10 s apart, are one turn; a turn never merges into a rest.
+    Boundaries are these turns and rests, at the event times; cycles count the firm peaks from
+    one boundary's next to the following boundary's end (+-0.01 s). A length is full when both
+    boundaries are turns (so never next to a rest), and is dropped if it holds no firm cycle.
+    A rest starts a new set. Partial metres come from the full lengths' cycles per metre.
     Returns dicts: set, start, end, cycles, full, stops, metres (None if unknown).
     """
     firm = np.asarray(firm, dtype=float)
     if not len(firm):
         return []
-    cuts = [(e, n, k) for e, n, k, _ in events if k in ("turn", "rest")]
-    cuts += [(a, b, "rest") for a, b in zip(firm, firm[1:]) if b - a >= 25]
-    bounds = []
-    for e, n, k in sorted(cuts):
-        if bounds and k == bounds[-1][2] and e - bounds[-1][1] < 10:
-            bounds[-1] = (bounds[-1][0], max(bounds[-1][1], n), k)
-        else:
-            bounds.append((e, n, k))
+    rests = [(e, n) for e, n, k, _ in events if k == "rest"]
+    rests += [(a, b) for a, b in zip(firm, firm[1:]) if b - a >= 25]
+    rests = merge_close(rests)
+    loose = [(e, n, k) for e, n, k, _ in events if k in ("turn", "stop")]
+    while True:  # until no rest reaches another turn or stop
+        inside = [x for x in loose if any(x[0] <= n and x[1] >= e for e, n in rests)]
+        if not inside:
+            break
+        loose = [x for x in loose if x not in inside]
+        rests = merge_close(rests + [(e, n) for e, n, _ in inside])
+    turns = merge_close([(e, n) for e, n, k in loose if k == "turn"])
+    bounds = sorted([(e, n, "turn") for e, n in turns] + [(e, n, "rest") for e, n in rests])
     bounds = [(firm[0], firm[0], "start")] + bounds + [(firm[-1], firm[-1], "end")]
 
     out, sets, rested = [], 1, False
@@ -300,6 +318,7 @@ def build_lengths(events, firm, pool_m=None):
             if l["full"]:
                 l["metres"] = pool_m
             elif full:
+                # round() takes halves to even: a C port must use rint/lrint, not round/lround
                 l["metres"] = round(l["cycles"] * pool_m * len(full) / sum(full))
     return out
 

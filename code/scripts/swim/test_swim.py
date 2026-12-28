@@ -22,9 +22,19 @@ def test_partial_lengths_sets_and_stops():
 
 
 def test_close_turns_are_one_turn():
-    # two turns 6 s apart are one turn; a turn never merges into a rest
-    ev2 = [(99.9, 101.0, "turn", 170), (104.0, 107.0, "turn", 10)]
-    assert len([l for l in build_lengths(ev2, strokes()) if l["start"] > 100]) == 2
+    # two turns 6 s apart are one turn, although there are strokes between them
+    ev = [(99.9, 101.0, "turn", 170), (107.0, 110.0, "turn", 10)]
+    after = [l for l in build_lengths(ev, strokes()) if l["start"] > 100]
+    assert len(after) == 2
+    assert after[0]["start"] == 110.0
+
+
+def test_turn_close_to_a_rest_is_not_merged_into_it():
+    firm = strokes()
+    last = firm[firm < 150][-1]                              # the rest starts here
+    L = build_lengths([(140.0, 143.0, "turn", 180)], firm)
+    assert [(l["start"], l["end"]) for l in L][1] == (143.0, last)   # 5 s long, kept
+    assert [l["set"] for l in L] == [1, 1, 2]
 
 
 def test_full_lengths_and_metres():
@@ -43,6 +53,35 @@ def test_turn_during_a_long_wall_rest_adds_no_empty_length():
     L = build_lengths([(a, b, "turn", 180)], firm, pool_m=50)
     assert [l["set"] for l in L] == [1, 2]
     assert all(l["cycles"] > 0 and l["end"] >= l["start"] for l in L)
+
+
+def test_turn_inside_a_rest_is_part_of_the_rest():
+    firm = np.arange(0, 300, 1.4)
+    firm = firm[(firm < 150) | (firm > 180)]                 # a 30 s gap
+    a, b = firm[firm < 150][-1], firm[firm > 180][0]
+    sides = [(50.0, 53.0, "turn", 180), (250.0, 254.0, "turn", 180)]
+    # inside the gap, and starting just before / just after it does
+    for start in (a + 10, a - 0.02, a + 0.02):
+        L = build_lengths(sides + [(start, start + 5, "turn", 180)], firm, pool_m=50)
+        assert [l["full"] for l in L] == [False] * 4         # partial on both sides of the rest
+        assert [l["set"] for l in L] == [1, 1, 2, 2]         # one rest
+        assert abs(L[1]["end"] - a) < 0.03 and L[2]["start"] == b
+
+
+def test_turn_or_stop_overlapping_a_rest_widens_it():
+    firm = strokes()                                         # rest gap about 149.8 -> 190.4
+    for kind in ("turn", "stop"):
+        L = build_lengths([(185.0, 196.0, kind, 180)], firm)
+        assert [l["start"] for l in L][-1] == 196.0
+        assert all(l["stops"] == 0 for l in L)
+
+
+def test_overlapping_rests_are_one_whatever_sorts_between_them():
+    firm = strokes()
+    ev = [(120.0, 200.0, "rest", 0), (130.0, 133.0, "turn", 180)]   # turn sorts between the two
+    L = build_lengths(ev, firm)
+    assert [l["set"] for l in L] == [1, 2]
+    assert L[0]["end"] <= 120.01 and L[1]["start"] == 200.0
 
 
 def test_no_strokes():

@@ -62,12 +62,18 @@ What `detect` does:
   against the first 3 after it), as a rotation about the vertical. A heading averaged over time
   is useless on the wrist: the arm swings through a large arc every stroke. Same thresholds as
   the head; a pause of 60 s or more is a rest whatever the angle.
-- **Lengths and sets** (`build_lengths`, from the wrist events): boundaries are turns, rests
-  and any gap of 25 s or more between firm arm cycles (a rest). Boundaries less than 10 s apart
-  merge only with their own kind. A length runs from the first stroke after one boundary to the
-  last stroke before the next, and is full when both are turns; a length with no firm cycle is
-  dropped. A rest starts a new set. A partial length's metres are estimated from the cycles per
-  metre of the full lengths (needs `pool_m` in `sync.json`).
+- **Lengths and sets** (`build_lengths`, from the wrist events):
+  - Rests are the rest events and any gap of 25 s or more between firm arm cycles. Rests that
+    overlap or are less than 10 s apart are one.
+  - A turn or stop whose `[end, next]` overlaps a rest is part of it: the rest widens to cover it.
+  - The other turns, less than 10 s apart, are one turn. A turn never merges into a rest.
+  - Boundaries are these turns and rests, at the event times; cycles count the firm peaks from
+    one boundary's `next` to the following boundary's `end` (±0.01 s). A length with no firm
+    cycle is dropped.
+  - A length is full when both boundaries are turns, so a length next to a rest is partial.
+    A rest starts a new set.
+  - A partial length's metres are estimated from the cycles per metre of the full lengths (needs
+    `pool_m` in `sync.json`).
 - With `labels.csv`, each labelled touch or stop is printed next to what the head and the wrist
   each detected.
 - Writes `bouts.json` with `bouts`, `events` (head) and `events_wrist`.
