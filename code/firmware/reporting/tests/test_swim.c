@@ -268,11 +268,12 @@ static void push_wrist(float rate, int n)
 static void check_firm(float rate, int want_n)
 {
 	const struct swim_peaks *p = swim_wrist_firm();
+	const float (*fq)[4] = swim_wrist_firm_q();
 
 	CHECK(p->n == want_n);
 	for (int j = 0; j < p->n; j++) {
 		int i = (p->first + j) % SWIM_MAX_PEAKS;
-		const float *q = p->q[i];
+		const float *q = fq[i];
 
 		CHECK(p->t[i] <= swim_stream_settled_s());
 		NEAR(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3], 1.0f, 1e-3f);

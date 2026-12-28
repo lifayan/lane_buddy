@@ -13,11 +13,10 @@
 
 #include "swim.h"
 
-/* A ring of settled peaks, oldest at first, n of them; q is only filled for wrist firm peaks
- * (the Madgwick orientation at the peak's sample). */
+/* A ring of settled peak times, oldest at t[first], n of them: entry j is
+ * t[(first + j) % SWIM_MAX_PEAKS]. */
 struct swim_peaks {
 	float t[SWIM_MAX_PEAKS];
-	float q[SWIM_MAX_PEAKS][4];
 	int n;
 	int first;
 };
@@ -38,8 +37,11 @@ float swim_stream_settled_s(void);
 
 /* |gyro| low-passed at 1 Hz: height 2, prominence 0.8, 0.9 s apart. */
 const struct swim_peaks *swim_wrist_loose(void);
-/* The same signal: height 4, prominence 2, 0.9 s apart; with q. */
+/* The same signal: height 4, prominence 2, 0.9 s apart. */
 const struct swim_peaks *swim_wrist_firm(void);
+/* The Madgwick orientation (w, x, y, z) at each wrist firm peak, index-aligned with
+ * swim_wrist_firm()'s ring: q[i] belongs to t[i]. Only the firm list has quaternions. */
+const float (*swim_wrist_firm_q(void))[4];
 /* The gyro axis with the most 0.25 to 1 Hz energy over the last 60 s settled, band-passed:
  * prominence 0.15, 0.9 s apart. */
 const struct swim_peaks *swim_head_roll(void);

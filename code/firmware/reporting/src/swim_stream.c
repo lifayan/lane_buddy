@@ -56,6 +56,7 @@ static struct {
 	int energy_i;
 
 	struct list loose, firm, roll, breaths;
+	float firm_q[SWIM_MAX_PEAKS][4]; /* aligned with firm.p's ring */
 	int pend_n; /* firm peaks of this chunk waiting for their q */
 	int32_t pend_i[CAND_MAX];
 	int pend_slot[CAND_MAX];
@@ -198,7 +199,6 @@ static int commit(struct list *l, int32_t i, int distance)
 		p->first = (p->first + 1) % SWIM_MAX_PEAKS;
 	}
 	p->t[slot] = (float)i / s.rate;
-	memset(p->q[slot], 0, sizeof(p->q[slot]));
 	l->last = i;
 	return slot;
 }
@@ -225,6 +225,7 @@ static void chunk_peaks(int32_t w0, int n, int lo, int hi)
 		int slot = commit(&s.firm, w0 + cand[j], s.dist09);
 
 		if (slot >= 0) {
+			memset(s.firm_q[slot], 0, sizeof(s.firm_q[slot]));
 			s.pend_i[s.pend_n] = w0 + cand[j];
 			s.pend_slot[s.pend_n++] = slot;
 		}
@@ -300,7 +301,7 @@ static void walk(int32_t i0, int len)
 		swim_madgwick(s.q, acc, g, BETA, 1.0f / s.rate);
 		for (int p = 0; p < s.pend_n; p++) {
 			if (s.pend_i[p] == i) {
-				memcpy(s.firm.p.q[s.pend_slot[p]], s.q, sizeof(s.q));
+				memcpy(s.firm_q[s.pend_slot[p]], s.q, sizeof(s.q));
 			}
 		}
 
@@ -390,6 +391,11 @@ const struct swim_peaks *swim_wrist_loose(void)
 const struct swim_peaks *swim_wrist_firm(void)
 {
 	return &s.firm.p;
+}
+
+const float (*swim_wrist_firm_q(void))[4]
+{
+	return (const float(*)[4])s.firm_q;
 }
 
 const struct swim_peaks *swim_head_roll(void)
