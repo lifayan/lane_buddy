@@ -371,7 +371,7 @@ static void spikes_are_counted_per_second(void)
 /* A swimmer simulated through the stream: the true orientation q (sensor to world) turns by a
  * body rate (the stroke) plus a world rate (turning about the vertical); acc is gravity in the
  * sensor frame, gyr the total body rate. */
-enum seg_kind { SEG_STILL, SEG_SWIM, SEG_TURN };
+enum seg_kind { SEG_STILL, SEG_SWIM, SEG_TURN, SEG_WEAK }; /* WEAK: strokes scaled by .turn */
 struct seg {
 	enum seg_kind kind;
 	float dur;  /* s; swim segments of whole 0.7 Hz cycles (30 s = 21 cycles) */
@@ -414,6 +414,20 @@ static float stroke_rate(int head, float tau)
 	return -w * f / (1 - f) * sinf(PI * (tau - f * p) / ((1 - f) * p));
 }
 
+/* Every wrist firm and head roll peak as it settles, while run_model feeds swim_feed. */
+static float seen_cyc[2][4096];
+static int n_seen[2];
+
+static void track_ring(int k, const struct swim_peaks *p)
+{
+	for (int j = 0; j < p->n; j++) {
+		float t = p->t[(p->first + j) % SWIM_MAX_PEAKS];
+
+		if ((n_seen[k] == 0 || t > seen_cyc[k][n_seen[k] - 1]) && n_seen[k] < 4096)
+			seen_cyc[k][n_seen[k]++] = t;
+	}
+}
+
 /* Feed run_model's samples through swim_reset/feed/finish instead of the stream and events
  * calls; flip turns the board over (180 degrees about x: accel and gyro y, z negated). */
 static int via_swim, flip_board, n_on_length[3];
@@ -437,6 +451,7 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 		const struct swim_cfg cfg = {rate, {0, 0, 0}, count_length};
 
 		n_on_length[0] = n_on_length[1] = n_on_length[2] = 0;
+		n_seen[0] = n_seen[1] = 0;
 		swim_reset(&cfg);
 	} else {
 		swim_stream_reset(rate, zero3);
@@ -451,6 +466,8 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 
 			if (segs[k].kind == SEG_SWIM) {
 				body[0] = stroke_rate(head, tau);
+			} else if (segs[k].kind == SEG_WEAK) {
+				body[0] = segs[k].turn * stroke_rate(head, tau);
 			} else if (segs[k].kind == SEG_TURN) {
 				world[2] = segs[k].turn * (PI / 180) / segs[k].dur;
 			}
@@ -469,8 +486,11 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 				gyr[1] = -gyr[1];
 				gyr[2] = -gyr[2];
 			}
-			if (via_swim)
+			if (via_swim) {
 				swim_feed(acc, gyr);
+				track_ring(0, swim_wrist_firm());
+				track_ring(1, swim_head_roll());
+			}
 			else if (swim_stream_push(acc, gyr))
 				swim_events_step();
 
@@ -490,6 +510,8 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 	}
 	if (via_swim) {
 		swim_finish();
+		track_ring(0, swim_wrist_firm());
+		track_ring(1, swim_head_roll());
 	} else {
 		swim_stream_finish();
 		swim_events_finish();
@@ -947,6 +969,94 @@ static void truncates_at_max_lengths(void)
 	}
 }
 
+/* A stop that is one firm gap right before a gap of 25 s or more: build_lengths absorbs the stop
+ * into that rest, which then reaches back within 10 s of the rest before and merges with it. The
+ * first rest must wait (the reviewer's case, through the 16-gap batches). */
+static void rest_absorbing_a_stop_reaches_back(void)
+{
+	static float cyc[512];
+	static struct swim_length L[64];
+	int nc = 0;
+	double t = 0;
+	bool tr;
+
+	for (int k = 0; k < 16; k++) {
+		while (t < 60.0 * k + 20) {
+			cyc[nc++] = (float)t;
+			t += 1.4;
+		}
+		t = 60.0 * k + 50;
+	}
+	while (t < 956) {
+		cyc[nc++] = (float)t;
+		t += 1.4;
+	}
+	float x1 = cyc[nc - 1], a = (float)((double)x1 + 6);
+
+	cyc[nc++] = a;
+	for (t = (double)a + 28; t < 1100; t += 1.4)
+		cyc[nc++] = (float)t;
+	const struct swim_event ev[1] = {{x1, a, SWIM_STOP, 0, 0}};
+	int n = swim_build_lengths(ev, 1, cyc, nc, L, 64, &tr);
+
+	CHECK(n == 17 && !tr); /* build_lengths: 17, the last (17, 989.6, 1098.8, 79 cycles) */
+	if (n == 17) {
+		CHECK(L[15].set == 16);
+		NEAR(L[15].end, 919.4f, 0.01f);
+		CHECK(L[16].set == 17 && L[16].cycles == 79);
+		NEAR(L[16].start, 989.6f, 0.01f);
+		NEAR(L[16].end, 1098.8f, 0.01f);
+	}
+}
+
+/* The lengths streamed through swim_feed equal swim_build_lengths on the same final events and
+ * cycles, both methods. The swim holds turns, a stand (stop), a turn 10 s before a rest, and
+ * after the rest a stop that is one firm gap (weak strokes, loose peaks only) followed by weak
+ * strokes for weak_cycles (21: a 30 s gap rest; 60: a rest event), which absorbs the stop and
+ * merges with the rest before. */
+static void streaming_equals_one_shot_at(float rate, float weak_cycles)
+{
+	const struct seg segs[] = {
+		{SEG_STILL, 15, 0},
+		{SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175},   {SEG_SWIM, 30, 0}, {SEG_TURN, 7, 0},
+		{SEG_SWIM, 30, 0}, {SEG_TURN, 4, -175},  {SEG_SWIM, 10, 0}, {SEG_TURN, 70, 0},
+		{SEG_SWIM, 5 / 0.7f, 0}, {SEG_WEAK, 4 / 0.7f, 0.5f}, {SEG_SWIM, 1 / 0.7f, 0},
+		{SEG_WEAK, weak_cycles / 0.7f, 0.5f},
+		{SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175},   {SEG_SWIM, 30, 0}, {SEG_STILL, 25, 0},
+	};
+	static struct swim_length ref[64];
+
+	via_swim = 1;
+	run_model(rate, 0, 0, segs, NSEG(segs));
+	via_swim = 0;
+	CHECK(swim_position() == SWIM_POS_WRIST);
+	for (int k = 0; k < 2; k++) {
+		enum swim_pos m = k ? SWIM_POS_HEAD : SWIM_POS_WRIST;
+		const struct swim_length *l;
+		int ne, n = swim_lengths(m, &l);
+		const struct swim_event *ev = swim_final_events(m, &ne);
+		bool tr;
+		int nr = swim_build_lengths(ev, ne, seen_cyc[k], n_seen[k], ref, 64, &tr);
+
+		CHECK(n == nr);
+		if (k == 0)
+			CHECK(n >= 5);
+		for (int i = 0; i < n && i < nr; i++) {
+			CHECK(l[i].set == ref[i].set && l[i].full == ref[i].full);
+			CHECK(l[i].start == ref[i].start && l[i].end == ref[i].end);
+			CHECK(l[i].cycles == ref[i].cycles && l[i].stops == ref[i].stops);
+		}
+	}
+}
+
+static void streaming_equals_one_shot(void)
+{
+	streaming_equals_one_shot_at(FS, 21);
+	streaming_equals_one_shot_at(52.0f, 21);
+	streaming_equals_one_shot_at(FS, 60);
+	streaming_equals_one_shot_at(52.0f, 60);
+}
+
 int main(void)
 {
 	butter_low_matches_scipy();
@@ -970,10 +1080,12 @@ int main(void)
 	wrist_feature_at_firm_peaks();
 	lengths_match_python_reference();
 	lengths_past_the_build_limits();
+	rest_absorbing_a_stop_reaches_back();
 	report_lines_exact();
 	no_swimming_reports_nothing();
 	position_wrist_and_head();
 	truncates_at_max_lengths();
+	streaming_equals_one_shot();
 	if (failures) {
 		printf("%d swim test failures\n", failures);
 		return 1;

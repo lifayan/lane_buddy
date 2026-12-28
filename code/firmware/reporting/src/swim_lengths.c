@@ -341,26 +341,52 @@ static void emit(struct builder *b, const struct ctx *c, const struct span *bd)
 	b->ngaps = k;
 }
 
-/* Whether every list in c->need holds a settled cycle in [lo, hi]. */
-static bool settled_after(const struct ctx *c, float lo, float hi)
+/* The newest cycle at or before hi that every list in c->need has (the oldest of their newest);
+ * -INFINITY when a list has none. Every gap starting before it is closed and decided. */
+static float newest_settled(const struct ctx *c, float hi)
 {
+	float t = INFINITY;
+
 	for (int k = 0; k < c->nneed; k++) {
 		const struct swim_peaks *p = c->need[k];
-		bool found = false;
+		float best = -INFINITY;
 
-		for (int j = p->n - 1; j >= 0 && !found; j--) {
-			float t = ring_at(p, j);
+		for (int j = p->n - 1; j >= 0; j--) {
+			float x = ring_at(p, j);
 
-			if (t < lo) {
+			if (x <= hi) {
+				best = x;
 				break;
 			}
-			found = t <= hi;
 		}
-		if (!found) {
-			return false;
+		t = fminf(t, best);
+	}
+	return t;
+}
+
+/* How far back what is still unknown (from u on) can reach into the known items: a rest
+ * starting at or after u absorbs any turn or stop of items[0..ni) whose next reaches u and widens
+ * to its end; it merges with any rest of bounds[0..nb) ending less than MERGE_S before it. Each
+ * of those pulls u back to its start, until nothing moves. */
+static float reach_back(int ni, int nb, float u)
+{
+	for (bool moved = true; moved;) {
+		moved = false;
+		for (int i = 0; i < ni; i++) {
+			if (items[i].kind != SWIM_REST && items[i].n >= u && items[i].e < u) {
+				u = items[i].e;
+				moved = true;
+			}
+		}
+		for (int i = 0; i < nb; i++) {
+			if (bounds[i].kind == SWIM_REST && bounds[i].n + MERGE_S > u &&
+			    bounds[i].e < u) {
+				u = bounds[i].e;
+				moved = true;
+			}
 		}
 	}
-	return true;
+	return u;
 }
 
 /* The items not yet consumed (events from ev_from, then long gaps), oldest end first, at most
@@ -401,15 +427,18 @@ static void advance(struct builder *b, const struct ctx *c, bool at_end, float u
 	for (;;) {
 		float cap;
 		int ni = gather(b, c, &cap), nb = build_bounds(ni), done = 0;
-		float h = fminf(horizon, cap);
+		/* unknown from u on: events not yet final, items left out of this build, and (while
+		 * streaming) gaps not yet decided, which start at or after the newest settled cycle */
+		float u = fminf(horizon, cap);
 
+		if (!at_end) {
+			u = fminf(u, newest_settled(c, upto - c->lag));
+		}
+		u = reach_back(ni, nb, u);
 		for (; done < nb; done++) {
 			const struct span *bd = &bounds[done];
 
-			if (bd->n + MERGE_S + FIN_TOL > h) {
-				break;
-			}
-			if (!at_end && !settled_after(c, bd->n + MERGE_S, upto - c->lag)) {
+			if (bd->n + MERGE_S + FIN_TOL > u) {
 				break;
 			}
 			emit(b, c, bd);
