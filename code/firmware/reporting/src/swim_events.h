@@ -41,6 +41,10 @@ struct swim_event {
 /* Forgets every event; call with swim_stream_reset. */
 void swim_events_reset(void);
 
+/* The wrist's turn rest threshold, seconds, as swim_cfg.turn_rest_s has it; swim_events_reset
+ * puts back the default. */
+void swim_events_set_turn_rest(float s);
+
 /* The events the wrist (head) method decides now over the trailing window, from the peaks
  * settled up to upto (normally swim_stream_settled_s()), final or not, oldest first, at most
  * max of them; returns their count. final_at is 0. Not to be called from inside push. */

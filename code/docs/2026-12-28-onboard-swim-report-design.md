@@ -85,8 +85,9 @@ within 3 s and strokes within a few.
 script; the builder moves them into `swim.py` too, so offline and board share one definition):
 - Boundaries are turns and rests. A gap of 25 s or more between firm arm cycles is a rest even
   when the pause test didn't see one (the swimmer left the water or stood).
-- Turns less than 10 s apart are one turn. A wall turn lasting 15 s or more is a rest (wrist method only; head sets
-  split at the 60 s and 25 s rules) (Ryan, 2026-12-28; compile-time constant `SWIM_TURN_REST_S`, mirrored in `swim.py` as `TURN_REST_S`),
+- Turns less than 10 s apart are one turn. A wall turn lasting 15 s or more (default 15 s, board setting
+  `swim/rest`, 10 to 60; Ryan, 2026-12-29) is a rest (wrist method only; head sets split at the 60 s
+  and 25 s rules) (Ryan, 2026-12-28; `swim.py` has the default as `TURN_REST_S`),
   as well as any pause of 60 s or more. A rest absorbs the turns and stops that overlap it (the
   rest's span widens to cover them).
 - A length runs from the first stroke after one boundary to the last stroke before the next.
@@ -174,6 +175,7 @@ cycles at the session's metres per cycle, as in the offline report.
 |---|---|
 | `swim report` | `swim position <wrist\|head\|?>`, `swim pool 50 m` (or `swim pool unset`), then one line per length, oldest first: `swim len <n>: set <s>, <start> s, <secs> s, <strokes> strokes, <full\|part>, stops <k>, stroke <freestyle\|backstroke\|?>[, breaths <b>][, <m> m]` (breaths only from the head), then `swim end <lengths> lengths, <full> full, <metres> m, dropped <d>`. During a recording, the settled lengths so far. |
 | `swim pool <m>` / `swim pool` | Set / show the pool length. |
+| `swim rest <s>` / `swim rest default` / `swim rest` | `swim rest 15 s`: set (10 to 60) / put back the default / show the rest threshold. Applies to the next recording or a recompute. |
 
 When the RAM list is empty but a recording is stored (after a power-off), `swim report` first
 replays the stored recording from flash through the same code (`swim: recomputing ...`), then
@@ -182,13 +184,13 @@ prints. A one-hour recording should take seconds on the nRF54L15; the builder me
 ### Android app
 
 Added by Ryan on 2026-12-28: the app's Swims tab (today a placeholder) shows the same report as
-the web page for each connected board: position, pool length (editable), Refresh, and the length
+the web page for each connected board: position, pool length and rest time (both editable), Refresh, and the length
 table with the stroke on every length. It parses the lines with the same shared cases as the page.
 
 ### Web page
 
 Each board card gains a Report section under the recording area: the pool length (editable,
-sends `swim pool`), the position the board detected, a Refresh button (`swim report`), and the
+sends `swim pool`), the rest time ("Rest after (s)", `swim rest`), the position the board detected, a Refresh button (`swim report`), and the
 table: length, set, stroke, time, strokes, full/part, stops, breaths (head), distance. Shared parsing cases go in `bt-web/test/protocol-cases.json`
 as today, so the app can use them later.
 

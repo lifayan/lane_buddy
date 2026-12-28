@@ -127,7 +127,14 @@ const SWIM_POSITION = /^swim position (wrist|head|\?)$/;
 const SWIM_POOL = /^swim pool (?:unset|(\d+(?:\.\d)?) m)$/;
 const SWIM_LEN = /^swim len (\d+): set (\d+), (\d+\.\d) s, (\d+\.\d) s, (\d+) strokes, (full|part), stops (\d+), stroke (freestyle|backstroke|\?)(?:, breaths (\d+))?(?:, (\d+(?:\.\d)?) m)?$/;
 const SWIM_END = /^swim end (\d+) lengths, (\d+) full, (?:(\d+(?:\.\d)?) m, )?dropped (\d+)(, truncated)?$/;
+const SWIM_REST = /^swim rest (\d+(?:\.\d)?) s$/;
 const optional = (s) => (s === undefined ? null : Number(s));
+
+/** {seconds} for the reply to `swim rest` ("swim rest 15 s"), null for any other line. */
+export function parseSwimRest(line) {
+  const m = SWIM_REST.exec(line);
+  return m ? { seconds: Number(m[1]) } : null;
+}
 
 /** One line of `swim report` or the reply to `swim pool`, by kind: 'position', 'pool', 'len' or
  *  'end'. null for any other line. What the board leaves out (pool, breaths, metres) is null. */

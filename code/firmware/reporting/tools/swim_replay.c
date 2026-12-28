@@ -105,7 +105,7 @@ int main(int argc, char **argv)
 	const float sign[3] = {mirror ? -1.0f : 1.0f, 1.0f, 1.0f};
 	const float gsign[3] = {1.0f, mirror ? -1.0f : 1.0f, mirror ? -1.0f : 1.0f};
 	struct swim_cfg cfg = {rate, {seed[0] * gsign[0], seed[1] * gsign[1], seed[2] * gsign[2]},
-			       NULL};
+			       NULL, 0}; /* 0: the default turn rest */
 	long row = 0;
 
 	swim_reset(&cfg);

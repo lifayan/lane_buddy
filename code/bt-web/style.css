@@ -476,7 +476,7 @@ button.play { min-width: 7.5rem; }
 .report { border-top: 2px solid var(--edge); padding-top: 1rem; }
 .report h3 { margin: 0; font-size: 1.125rem; font-weight: 600; }
 .report .refresh { margin-left: auto; }
-.pool {
+.pool, .rest {
   font: inherit;
   color: var(--floor);
   width: 5rem;

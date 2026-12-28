@@ -39,6 +39,7 @@ class BoardHubTest {
             r.putIfAbsent("test battery", listOf("[PASS] battery  3.90 V"))
             r.putIfAbsent("label", listOf("label: none"))
             r.putIfAbsent("swim pool", listOf("swim pool unset"))
+            r.putIfAbsent("swim rest", listOf("swim rest 15 s"))
             t.answer = { r[it] ?: emptyList() }
             transports[address] = t
         }

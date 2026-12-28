@@ -3,7 +3,8 @@
 #include <math.h>
 #include <stdio.h>
 
-bool swim_pool_parse(const char *s, float *m)
+/* Digits with at most one decimal, from lo to hi; *v is set only when true. */
+static bool parse_tenths(const char *s, float lo, float hi, float *v)
 {
 	long tenths = 0;
 	int digits = 0;
@@ -25,12 +26,21 @@ bool swim_pool_parse(const char *s, float *m)
 		}
 		tenths += *s++ - '0';
 	}
-	if (*s != '\0' || tenths < (long)(SWIM_POOL_MIN_M * 10) ||
-	    tenths > (long)(SWIM_POOL_MAX_M * 10)) {
+	if (*s != '\0' || tenths < (long)(lo * 10) || tenths > (long)(hi * 10)) {
 		return false;
 	}
-	*m = (float)tenths / 10.0f;
+	*v = (float)tenths / 10.0f;
 	return true;
+}
+
+bool swim_pool_parse(const char *s, float *m)
+{
+	return parse_tenths(s, SWIM_POOL_MIN_M, SWIM_POOL_MAX_M, m);
+}
+
+bool swim_rest_parse(const char *str, float *s)
+{
+	return parse_tenths(str, SWIM_REST_MIN_S, SWIM_REST_MAX_S, s);
 }
 
 int swim_pool_format(char *out, size_t cap, float m)
@@ -44,6 +54,16 @@ int swim_pool_format(char *out, size_t cap, float m)
 		return snprintf(out, cap, "swim pool %ld m", t / 10);
 	}
 	return snprintf(out, cap, "swim pool %ld.%ld m", t / 10, t % 10);
+}
+
+int swim_rest_format(char *out, size_t cap, float s)
+{
+	long t = lrintf(s * 10);
+
+	if (t % 10 == 0) {
+		return snprintf(out, cap, "swim rest %ld s", t / 10);
+	}
+	return snprintf(out, cap, "swim rest %ld.%ld s", t / 10, t % 10);
 }
 
 bool swim_clock_valid(float f)

@@ -174,11 +174,15 @@ object Protocol {
     /* The swim report's lines, formatted in firmware/reporting/src/swim_report.c. */
     private val SWIM_POSITION = Regex("^swim position (wrist|head|\\?)$")
     private val SWIM_POOL = Regex("^swim pool (?:unset|(\\d+(?:\\.\\d)?) m)$")
+    private val SWIM_REST = Regex("^swim rest (\\d+(?:\\.\\d)?) s$")
     private val SWIM_LEN = Regex(
         "^swim len (\\d+): set (\\d+), (\\d+\\.\\d) s, (\\d+\\.\\d) s, (\\d+) strokes, (full|part), " +
             "stops (\\d+), stroke (freestyle|backstroke|\\?)(?:, breaths (\\d+))?(?:, (\\d+(?:\\.\\d)?) m)?$",
     )
     private val SWIM_END = Regex("^swim end (\\d+) lengths, (\\d+) full, (?:(\\d+(?:\\.\\d)?) m, )?dropped (\\d+)(, truncated)?$")
+
+    /** The seconds in the reply to `swim rest` ("swim rest 15 s"), null for any other line. */
+    fun parseSwimRest(line: String): Double? = SWIM_REST.find(line)?.groupValues?.get(1)?.toDouble()
 
     /** A swim report or pool line, null for any other line. As parseSwimLine in protocol.js. */
     fun parseSwimLine(line: String): SwimLine? {

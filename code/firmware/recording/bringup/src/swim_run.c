@@ -61,10 +61,15 @@ static uint32_t flash_dropped; /* the recomputed recording's own dropped count *
 static uint32_t lengths_seen[3]; /* per method (enum swim_pos), for the length log */
 /* Settings, as loaded or last stored. */
 static float pool_m;	      /* 0: unset */
+static float rest_s = SWIM_REST_DEFAULT_S;
 static float clock_f = 1.0f;  /* real rate / nominal */
 static float bias[3];	      /* rad/s */
 
 static uint8_t chunk[CHUNK_BYTES]; /* under report_lock */
+
+BUILD_ASSERT((int)SWIM_REST_DEFAULT_S == (int)SWIM_TURN_REST_DEFAULT_S &&
+	     (int)SWIM_REST_MIN_S == (int)SWIM_TURN_REST_MIN_S &&
+	     (int)SWIM_REST_MAX_S == (int)SWIM_TURN_REST_MAX_S);
 
 /* ---- settings ---- */
 
@@ -87,6 +92,13 @@ static int swim_settings_set(const char *name, size_t len, settings_read_cb read
 		if (len == sizeof(float) && read_cb(cb_arg, v, sizeof(float)) == sizeof(float) &&
 		    v[0] >= SWIM_POOL_MIN_M && v[0] <= SWIM_POOL_MAX_M) {
 			pool_m = v[0];
+		}
+		return 0;
+	}
+	if (settings_name_steq(name, "rest", &next) && next == NULL) {
+		if (len == sizeof(float) && read_cb(cb_arg, v, sizeof(float)) == sizeof(float) &&
+		    v[0] >= SWIM_REST_MIN_S && v[0] <= SWIM_REST_MAX_S) { /* false for NaN */
+			rest_s = v[0];
 		}
 		return 0;
 	}
@@ -138,7 +150,7 @@ static void on_length(int method, const struct swim_length *l)
 /* Under swim_lock: a new analysis at rate_hz, seeded with the stored bias. */
 static void reset_locked(float rate_hz, void (*cb)(int, const struct swim_length *))
 {
-	struct swim_cfg c = {.rate_hz = rate_hz, .on_length = cb};
+	struct swim_cfg c = {.rate_hz = rate_hz, .on_length = cb, .turn_rest_s = rest_s};
 
 	memcpy(c.bias, bias, sizeof(c.bias));
 	swim_reset(&c);
@@ -450,6 +462,32 @@ float swim_run_pool(void)
 	m = pool_m;
 	(void)k_mutex_unlock(&swim_lock);
 	return m;
+}
+
+/* ---- rest ---- */
+
+int swim_run_set_rest(float s)
+{
+	int err = s > 0.0f ? settings_save_one("swim/rest", &s, sizeof(s))
+			   : settings_delete("swim/rest");
+
+	if (err != 0) {
+		return -EIO;
+	}
+	(void)k_mutex_lock(&swim_lock, K_FOREVER);
+	rest_s = s > 0.0f ? s : SWIM_REST_DEFAULT_S;
+	(void)k_mutex_unlock(&swim_lock);
+	return 0;
+}
+
+float swim_run_rest(void)
+{
+	float s;
+
+	(void)k_mutex_lock(&swim_lock, K_FOREVER);
+	s = rest_s;
+	(void)k_mutex_unlock(&swim_lock);
+	return s;
 }
 
 /* ---- boot ---- */

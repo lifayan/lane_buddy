@@ -45,6 +45,7 @@ import dev.lapbuddy.bringup.rec.swimColumns
 import dev.lapbuddy.bringup.rec.swimSummary
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 
@@ -72,25 +73,21 @@ fun SwimsScreen(hub: BoardHub) {
     }
 }
 
-/** One board: its name and label, detected position, pool length, Refresh and the report. */
-@Composable
-private fun SwimSection(hub: BoardHub, s: BoardSession) {
-    val card by s.card.collectAsState() // the title follows the label
-    val swim by s.swim.collectAsState()
-    val title = remember(card.boardLabel, card.labelEdits) { hub.title(s) }
-    val shown = swim.pool?.let { metresText(it) } ?: ""
-    var typed by remember(s) { mutableStateOf<String?>(null) } // the box's text while being edited
-    var sent by remember(s) { mutableStateOf<String?>(null) }
-    var focused by remember(s) { mutableStateOf(false) }
-    val focus = LocalFocusManager.current
+/* A number the board stores, as a text box: [typed] while being edited, else the board's value. */
+private class BoardSetting(
+    private val held: () -> Double?,
+    private val send: (String) -> Job?,
+) {
+    var typed by mutableStateOf<String?>(null)
+    private var sent: String? = null
+    var focused = false
 
     /* Sends the typed text once; afterwards the box shows what the board holds, so a refused
      * value goes back to the board's last one. */
     fun commit() {
         val v = typed ?: return
         if (v == sent) return
-        val held = s.swim.value.pool?.let { metresText(it) } ?: ""
-        val job = if (v.trim() == held) null else s.setPool(v)
+        val job = if (v.trim() == (held()?.let { metresText(it) } ?: "")) null else send(v)
         if (job == null) {
             typed = null
             return
@@ -101,36 +98,61 @@ private fun SwimSection(hub: BoardHub, s: BoardSession) {
             sent = null
         }
     }
-    DisposableEffect(s) { onDispose { commit() } }
+}
+
+@Composable
+private fun SettingField(setting: BoardSetting, value: Double?, label: String, enabled: Boolean, modifier: Modifier) {
+    val focus = LocalFocusManager.current
+    OutlinedTextField(
+        value = setting.typed ?: value?.let { metresText(it) } ?: "",
+        onValueChange = { setting.typed = it },
+        enabled = enabled,
+        singleLine = true,
+        label = { Text(label) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+        modifier = modifier.onFocusChanged {
+            val left = setting.focused && !it.isFocused
+            setting.focused = it.isFocused
+            if (left) setting.commit()
+        },
+    )
+}
+
+/** One board: its name and label, detected position, pool length, rest time, Refresh and the
+ *  report. */
+@Composable
+private fun SwimSection(hub: BoardHub, s: BoardSession) {
+    val card by s.card.collectAsState() // the title follows the label
+    val swim by s.swim.collectAsState()
+    val title = remember(card.boardLabel, card.labelEdits) { hub.title(s) }
+    val pool = remember(s) { BoardSetting({ s.swim.value.pool }, s::setPool) }
+    val rest = remember(s) { BoardSetting({ s.swim.value.rest }, s::setRest) }
+    val focus = LocalFocusManager.current
+    DisposableEffect(s) {
+        onDispose {
+            pool.commit()
+            rest.commit()
+        }
+    }
 
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, fontWeight = FontWeight.Bold)
             Text(positionText(swim.report))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = typed ?: shown,
-                    onValueChange = { typed = it },
-                    enabled = !swim.busy,
-                    singleLine = true,
-                    label = { Text("Pool length (m)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-                    modifier = Modifier.weight(1f).onFocusChanged {
-                        val left = focused && !it.isFocused
-                        focused = it.isFocused
-                        if (left) commit()
-                    },
-                )
-                Button(
-                    onClick = {
-                        commit() // a typed pool length goes first
-                        focus.clearFocus()
-                        s.readSwimReport()
-                    },
-                    enabled = !swim.busy,
-                ) { Text("Refresh") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingField(pool, swim.pool, "Pool length (m)", !swim.busy, Modifier.weight(1f))
+                SettingField(rest, swim.rest, "Rest after (s)", !swim.busy, Modifier.weight(1f))
             }
+            Button(
+                onClick = {
+                    pool.commit() // typed settings go first
+                    rest.commit()
+                    focus.clearFocus()
+                    s.readSwimReport()
+                },
+                enabled = !swim.busy,
+            ) { Text("Refresh") }
             if (swim.note.isNotEmpty()) Text(swim.note, style = MaterialTheme.typography.bodySmall)
             swim.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             swim.report?.let { report ->

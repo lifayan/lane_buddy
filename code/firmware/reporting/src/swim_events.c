@@ -11,11 +11,9 @@
 #define SCAN_DEG 120.0f
 #define STOP_S 5.0f
 #define REST_S 60.0f
-/* A wall turn (twist over TURN_DEG) whose pause lasts this long is a rest, a new set, as a
- * watch's auto rest; the filmed wall turns took 1.6 to 9.7 s, the wall rests 27.5 and 34 s. */
-#ifndef SWIM_TURN_REST_S
-#define SWIM_TURN_REST_S 15.0f
-#endif
+/* A wall turn (twist over TURN_DEG) whose pause lasts turn_rest_s or longer is a rest, a new set,
+ * as a watch's auto rest; by default 15 s: the filmed wall turns took 1.6 to 9.7 s, the wall rests
+ * 27.5 and 34 s. */
 #define FIRM_REST_S 25.0f /* firm cycles this far apart around a pause: a rest (build_lengths') */
 #define GAP_S 2.0f      /* a loose gap this long is a pause */
 #define K_CYCLES 3      /* wrist: firm cycles each side of a pause */
@@ -61,6 +59,7 @@ static struct {
 	bool have_anchor;
 	float anchor;   /* head scan grid: the first head roll peak ever + 8 s */
 	int32_t scan_k; /* head scan grid points before this are settled non-turns */
+	float turn_rest_s; /* see swim_events_set_turn_rest */
 } st;
 
 static struct run_ev run[RUN_MAX];
@@ -240,7 +239,7 @@ static int wrist_pause(int n, const struct pk *loose, const struct pk *firm, flo
 	float around = at(firm, lower(firm, nx - TOL)) - at(firm, upper(firm, e + TOL) - 1);
 	bool turn = fabsf(dy) > TURN_DEG;
 	uint8_t kind = nx - e >= REST_S || around >= FIRM_REST_S ||
-				       (turn && nx - e >= SWIM_TURN_REST_S)
+				       (turn && nx - e >= st.turn_rest_s)
 			       ? SWIM_REST
 		       : turn		    ? SWIM_TURN
 		       : firm_gap >= STOP_S ? SWIM_STOP
@@ -730,7 +729,14 @@ static void update_anchor(void)
 void swim_events_reset(void)
 {
 	memset(&st, 0, sizeof(st));
+	st.turn_rest_s = SWIM_TURN_REST_DEFAULT_S;
 	st.wrist.pending = st.head.pending = -INFINITY; /* nothing decided before the first step */
+}
+
+void swim_events_set_turn_rest(float s)
+{
+	st.turn_rest_s = !isfinite(s) || s <= 0 ? SWIM_TURN_REST_DEFAULT_S
+			 : fminf(fmaxf(s, SWIM_TURN_REST_MIN_S), SWIM_TURN_REST_MAX_S);
 }
 
 void swim_events_step(void)

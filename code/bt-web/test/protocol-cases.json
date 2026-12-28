@@ -55,6 +55,16 @@
     { "raw": "\u001b[1;32mbt_nus:~$ \u001b[mrec info\r", "want": "$ rec info" },
     { "raw": "rec: stored, 10 samples, 104 Hz, 0.1 s, downloaded no\r", "want": "rec: stored, 10 samples, 104 Hz, 0.1 s, downloaded no" }
   ],
+  "swimRest": [
+    { "line": "swim rest 15 s",
+      "want": {"seconds": 15} },
+    { "line": "swim rest 20.5 s",
+      "want": {"seconds": 20.5} },
+    { "line": "swim: error, rest must be 10 to 60 s, or default",
+      "want": null },
+    { "line": "swim pool 50 m",
+      "want": null }
+  ],
   "swim": [
     { "line": "swim position wrist",
       "want": {"kind": "position", "position": "wrist"} },

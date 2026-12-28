@@ -24,6 +24,7 @@ void swim_reset(const struct swim_cfg *c)
 	g.finished = false;
 	swim_stream_reset(c->rate_hz, c->bias);
 	swim_events_reset();
+	swim_events_set_turn_rest(c->turn_rest_s);
 	swim_lengths_reset(c->on_length);
 }
 

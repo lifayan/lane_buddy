@@ -469,6 +469,7 @@ static void track_ring(int k, const struct swim_peaks *p)
 /* Feed run_model's samples through swim_reset/feed/finish instead of the stream and events
  * calls; flip turns the board over (180 degrees about x: accel and gyro y, z negated). */
 static int via_swim, flip_board, n_on_length[3];
+static float model_turn_rest_s; /* swim_cfg.turn_rest_s with via_swim */
 
 static void count_length(int method, const struct swim_length *l)
 {
@@ -486,7 +487,7 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 	const float dt = 1 / rate;
 
 	if (via_swim) {
-		const struct swim_cfg cfg = {rate, {0, 0, 0}, count_length};
+		const struct swim_cfg cfg = {rate, {0, 0, 0}, count_length, model_turn_rest_s};
 
 		n_on_length[0] = n_on_length[1] = n_on_length[2] = 0;
 		n_seen[0] = n_seen[1] = 0;
@@ -661,6 +662,52 @@ static void wrist_long_pauses_are_rests(void)
 {
 	wrist_long_pauses_are_rests_at(52.0f);
 	wrist_long_pauses_are_rests_at(FS);
+}
+
+/* A wall turn (175 degrees, then 16 s standing: about 21 s between cycles) under each threshold
+ * given to swim_reset: the kind the wrist method gives it. */
+static int turn_of_20_s_kind(float turn_rest_s)
+{
+	static const struct seg segs[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175}, {SEG_TURN, 16, 0},
+		{SEG_SWIM, 30, 0},  {SEG_STILL, 25, 0},
+	};
+	int n;
+
+	via_swim = 1;
+	model_turn_rest_s = turn_rest_s;
+	run_model(FS, 0, 0, segs, NSEG(segs));
+	model_turn_rest_s = 0;
+	via_swim = 0;
+	const struct swim_event *ev = swim_final_events(SWIM_POS_WRIST, &n);
+
+	CHECK(n == 1);
+	return n == 1 ? ev[0].kind : 0;
+}
+
+static void turn_rest_threshold_is_configurable(void)
+{
+	CHECK(turn_of_20_s_kind(15) == SWIM_REST);
+	CHECK(turn_of_20_s_kind(30) == SWIM_TURN);
+	/* unset or not a number: the default, 15 s */
+	CHECK(turn_of_20_s_kind(0) == SWIM_REST);
+	CHECK(turn_of_20_s_kind(-30) == SWIM_REST);
+	CHECK(turn_of_20_s_kind(NAN) == SWIM_REST);
+	CHECK(turn_of_20_s_kind(INFINITY) == SWIM_REST);
+	/* clamped to 10 .. 60 */
+	CHECK(turn_of_20_s_kind(1) == SWIM_REST);
+	CHECK(turn_of_20_s_kind(1000) == SWIM_TURN);
+	/* 1 s is 10 s: the ordinary wall turn (about 5 s) stays a turn */
+	int n;
+
+	via_swim = 1;
+	model_turn_rest_s = 1;
+	run_model(FS, 0, 0, wrist_swim, NSEG(wrist_swim));
+	model_turn_rest_s = 0;
+	via_swim = 0;
+	const struct swim_event *ev = swim_final_events(SWIM_POS_WRIST, &n);
+
+	CHECK(n == 3 && ev[0].kind == SWIM_TURN);
 }
 
 static void head_turn_from_heading(void)
@@ -942,7 +989,7 @@ static void report_lines_exact(void)
 
 static void no_swimming_reports_nothing(void)
 {
-	const struct swim_cfg cfg = {FS, {0, 0, 0}, count_length};
+	const struct swim_cfg cfg = {FS, {0, 0, 0}, count_length, 0};
 	int n;
 	const struct swim_length *l;
 
@@ -1395,6 +1442,7 @@ int main(void)
 	mirror_gives_same_events();
 	wrist_long_pauses_are_rests();
 	head_turn_from_heading();
+	turn_rest_threshold_is_configurable();
 	wrist_feature_at_firm_peaks();
 	lengths_match_python_reference();
 	lengths_past_the_build_limits();

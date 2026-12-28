@@ -1,7 +1,7 @@
 /* The swim analysis (code/firmware/reporting) run live on the samples being recorded, and the
  * report over the shell. The recorder calls start, offer, stop and reset; the shell calls the
- * rest. The pool length, the gyro bias and the IMU's clock factor are kept in settings
- * (swim/pool, swim/bias, swim/clock), so they survive power-off.
+ * rest. The pool length, the rest threshold, the gyro bias and the IMU's clock factor are kept in settings
+ * (swim/pool, swim/rest, swim/bias, swim/clock), so they survive power-off.
  */
 #ifndef SWIM_RUN_H
 #define SWIM_RUN_H
@@ -47,5 +47,13 @@ int swim_run_set_pool(float m);
 
 /* The pool length in metres, 0 when unset. */
 float swim_run_pool(void);
+
+/* The turn rest threshold in seconds (10 .. 60, or <= 0 for the default), stored; it applies
+ * from the next recording or recompute. 0 or -EIO.
+ */
+int swim_run_set_rest(float s);
+
+/* The turn rest threshold in use for the next analysis, seconds. */
+float swim_run_rest(void);
 
 #endif

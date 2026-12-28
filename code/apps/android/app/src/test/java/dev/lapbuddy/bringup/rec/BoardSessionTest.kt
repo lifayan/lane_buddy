@@ -24,6 +24,7 @@ class BoardSessionTest {
         replies.putIfAbsent("test battery", listOf("[PASS] battery  3.90 V"))
         replies.putIfAbsent("label", listOf("label: none"))
         replies.putIfAbsent("swim pool", listOf("swim pool unset"))
+        replies.putIfAbsent("swim rest", listOf("swim rest 15 s"))
         answer = { replies[it] ?: emptyList() }
     }
 
@@ -54,7 +55,7 @@ class BoardSessionTest {
     fun connect_reads_status_then_battery() {
         val t = board(mutableMapOf("rec info" to listOf(idle), "test battery" to listOf("[PASS] battery  4.10 V"), "test" to listOf("checks: imu ble")))
         withSession(t) { s ->
-            assertEquals(listOf("rec info", "label", "test battery", "test", "swim pool"), t.sent())
+            assertEquals(listOf("rec info", "label", "test battery", "test", "swim pool", "swim rest"), t.sent())
             assertEquals(RecState.IDLE, s.card.value.status!!.state)
             assertEquals(4.1, s.card.value.battery!!.volts!!, 1e-9)
             assertEquals(ConnState.CONNECTED, s.card.value.conn)
@@ -181,7 +182,7 @@ class BoardSessionTest {
         val t = board(mutableMapOf("test" to listOf("checks: imu ble")))
         withSession(t, replyMs = 200) { s ->
             delay(400)
-            assertEquals(listOf("rec info", "label", "test battery", "test", "swim pool"), t.sent())
+            assertEquals(listOf("rec info", "label", "test battery", "test", "swim pool", "swim rest"), t.sent())
             assertEquals("no reply to 'rec info'", s.card.value.error)
             assertEquals(3.9, s.card.value.battery!!.volts!!, 1e-9)
         }
@@ -348,6 +349,32 @@ class BoardSessionTest {
             assertNull(s.swim.value.pool)
             assertNull(s.swim.value.error)
             assertEquals("Pool length cleared. Refresh to update distances.", s.swim.value.note)
+        }
+    }
+
+    @Test
+    fun connect_reads_the_rest_threshold() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "swim rest" to listOf("swim rest 30 s")))
+        withSession(t) { s -> assertEquals(30.0, s.swim.value.rest!!, 0.0) }
+    }
+
+    @Test
+    fun a_refused_rest_threshold_leaves_the_boards_value() {
+        val replies = mutableMapOf(
+            "rec info" to listOf(idle),
+            "swim rest" to listOf("swim rest 30 s"),
+            "swim rest 5" to listOf("swim: error, rest must be 10 to 60 s, or default"),
+            "swim rest default" to listOf("swim rest 15 s"),
+        )
+        val t = board(replies)
+        withSession(t) { s ->
+            s.setRest("5")!!.join()
+            assertEquals(30.0, s.swim.value.rest!!, 0.0)
+            assertEquals("Could not set the rest time: rest must be 10 to 60 s, or default.", s.swim.value.error)
+            s.setRest("")!!.join()
+            assertEquals(15.0, s.swim.value.rest!!, 0.0)
+            assertNull(s.swim.value.error)
+            assertEquals("Rest time saved. It applies from the next recording.", s.swim.value.note)
         }
     }
 

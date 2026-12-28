@@ -142,6 +142,15 @@ class ProtocolTest {
     }
 
     @Test
+    fun swimRest() {
+        for (c in section("swimRest")) {
+            val line = c.getString("line")
+            val want = if (c.isNull("want")) null else c.getJSONObject("want").getDouble("seconds")
+            assertEquals(line, want, Protocol.parseSwimRest(line))
+        }
+    }
+
+    @Test
     fun swim() {
         for (c in section("swim")) {
             val line = c.getString("line")

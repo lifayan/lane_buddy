@@ -5,7 +5,7 @@ import { parseStatus, parseError, parseLiveLine, parseBattery, parseLabel, parse
 import { LiveStore, LivePanel } from './chart.js';
 import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
-import { readSwimReport, swimPool, positionNote } from './swim.js';
+import { readSwimReport, swimPool, swimRest, positionNote } from './swim.js';
 
 const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
@@ -59,6 +59,7 @@ export class BoardSession {
     this.swimBusy = false;  // a swim report is being collected
     this.report = null;     // the last complete swim report
     this.boardPool = null;  // the pool length the board last gave, in metres
+    this.boardRest = null;  // the rest threshold the board last gave, in seconds
     this.boardLabel = null; // the label the board last gave ('' for none), null until it has
     this.labelTyped = false; // the box holds text not yet sent
     this.buildCard();
@@ -107,7 +108,7 @@ export class BoardSession {
       copy: q('.copy'), download: q('.download'), del: q('.delete'),
       transfer: q('.transfer'), fill: q('.rope-fill'), rope: q('.rope'), transferText: q('.transfer-text'),
       error: q('.error'),
-      pool: q('.pool'), position: q('.position'), refresh: q('.refresh'), reportNote: q('.report-note'),
+      pool: q('.pool'), rest: q('.rest'), position: q('.position'), refresh: q('.refresh'), reportNote: q('.report-note'),
       reportSummary: q('.report-summary'),
       reportError: q('.report-error'), reportScroll: q('.report-scroll'),
       reportHead: q('.report-table thead tr'), reportBody: q('.report-table tbody'),
@@ -138,6 +139,7 @@ export class BoardSession {
     this.ui.download.addEventListener('click', () => this.action(() => this.download()));
     this.ui.batteryCheck.addEventListener('click', () => this.readBattery());
     this.ui.pool.addEventListener('change', () => this.setPool());
+    this.ui.rest.addEventListener('change', () => this.setRest());
     this.ui.refresh.addEventListener('click', () => this.readReport());
   }
 
@@ -180,6 +182,7 @@ export class BoardSession {
     ui.download.disabled = !on || this.busy || !hasCopy;
     ui.del.disabled = !on || this.busy || recording || !s || s.state === 'idle';
     ui.pool.disabled = !on || this.swimBusy;
+    ui.rest.disabled = !on || this.swimBusy;
     ui.refresh.disabled = !on || this.swimBusy;
 
     if (this.connecting) ui.link.textContent = 'Connecting…';
@@ -259,6 +262,7 @@ export class BoardSession {
     this.startBattery();
     this.readLabel();
     this.readPool();
+    this.readRest();
     return true;
   }
 
@@ -510,6 +514,34 @@ export class BoardSession {
     } catch (e) {
       this.ui.pool.value = this.boardPool ?? ''; // not the value that was refused
       this.showReportError(`Could not set the pool length: ${e.message}.`);
+    }
+  }
+
+  /** As showPool, for the rest threshold. */
+  showRest(seconds) {
+    this.boardRest = seconds;
+    if (document.activeElement !== this.ui.rest) this.ui.rest.value = seconds;
+  }
+
+  async readRest() {
+    try {
+      this.showRest(await swimRest(this.link));
+    } catch {
+      // as readPool
+    }
+  }
+
+  async setRest() {
+    this.showReportError('');
+    this.ui.reportNote.textContent = '';
+    try {
+      const seconds = await swimRest(this.link, this.ui.rest.value);
+      this.boardRest = seconds;
+      this.ui.rest.value = seconds;
+      this.ui.reportNote.textContent = 'Rest time saved. It applies from the next recording.';
+    } catch (e) {
+      this.ui.rest.value = this.boardRest ?? ''; // not the value that was refused
+      this.showReportError(`Could not set the rest time: ${e.message}.`);
     }
   }
 

@@ -158,6 +158,7 @@ class BoardSession(
             readBattery()
             l.send("test") // the reply's check list fills the Console tab's chips
             swimCard.readPool(swimShell(l))
+            swimCard.readRest(swimShell(l))
             conn?.launch {
                 while (isActive) {
                     delay(batteryMs)
@@ -347,6 +348,9 @@ class BoardSession(
 
     /** Stores the pool length on the board ("" forgets it). */
     fun setPool(text: String): Job? = onSwim { swimCard.setPool(it, text) }
+
+    /** Stores the turn rest threshold on the board ("" is the default). */
+    fun setRest(text: String): Job? = onSwim { swimCard.setRest(it, text) }
 
     /* ---------- actions ---------- */
 

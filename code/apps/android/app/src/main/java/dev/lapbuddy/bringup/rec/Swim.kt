@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-// The board's `swim` shell commands: the report, collected up to its `swim end` line, and the pool
-// length. The same rules and wording as code/bt-web/js/swim.js and the report card in board.js.
-// Line formats are in Protocol.parseSwimLine.
+// The board's `swim` shell commands: the report, collected up to its `swim end` line, the pool
+// length and the rest threshold. The same rules and wording as code/bt-web/js/swim.js and the report card in board.js.
+// Line formats are in Protocol.parseSwimLine and parseSwimRest.
 
 /** One command at a time to a board's shell, as BoardLink.command; [quietMs] is how long the
  *  board may stay silent after the lines so far. */
@@ -35,10 +35,10 @@ fun swimQuiet(lines: List<String>): Long =
 private suspend fun ask(
     shell: SwimShell,
     text: String,
-    isLast: (SwimLine?) -> Boolean,
+    isLast: (String) -> Boolean,
     quiet: (List<String>) -> Long = { QUIET_MS },
 ): List<String> {
-    val lines = shell.command(text, { isLast(Protocol.parseSwimLine(it)) || FAILED.matches(it) }, quiet)
+    val lines = shell.command(text, { isLast(it) || FAILED.matches(it) }, quiet)
     FAILED.find(lines.last())?.let { throw Exception(it.groups[1]?.value ?: it.groups[2]!!.value) }
     return lines
 }
@@ -46,7 +46,7 @@ private suspend fun ask(
 /** `swim report`. Throws on a `swim: error` line, on silence before `swim end`, and when lines are
  *  missing. */
 suspend fun readSwimReport(shell: SwimShell): SwimReport {
-    val got = ask(shell, "swim report", { it is SwimLine.End }, ::swimQuiet).mapNotNull(Protocol::parseSwimLine)
+    val got = ask(shell, "swim report", { Protocol.parseSwimLine(it) is SwimLine.End }, ::swimQuiet).mapNotNull(Protocol::parseSwimLine)
     val position = got.filterIsInstance<SwimLine.Position>().firstOrNull()
     val pool = got.filterIsInstance<SwimLine.Pool>().firstOrNull()
     val lengths = got.filterIsInstance<SwimLine.Length>()
@@ -57,17 +57,26 @@ suspend fun readSwimReport(shell: SwimShell): SwimReport {
     return SwimReport(position.position, pool.metres, lengths, end)
 }
 
+/* The command that asks a setting, or with [text] sets it first ("" sends [empty]). */
+private fun setting(command: String, text: String?, empty: String, notANumber: String): String {
+    val value = text?.trim() ?: return command
+    if (value.isNotEmpty() && !NUMBER.matches(value)) throw Exception(notANumber)
+    return "$command ${value.ifEmpty { empty }}"
+}
+
 /** Asks the board's pool length, or with [text] sets it first ("" forgets it). Returns the metres
  *  the board holds, null when unset. */
 suspend fun swimPool(shell: SwimShell, text: String? = null): Double? {
-    var command = "swim pool"
-    if (text != null) {
-        val value = text.trim()
-        if (value.isNotEmpty() && !NUMBER.matches(value)) throw Exception("the pool length must be a number of metres")
-        command += " " + value.ifEmpty { "off" }
-    }
-    val lines = ask(shell, command, { it is SwimLine.Pool })
+    val command = setting("swim pool", text, "off", "the pool length must be a number of metres")
+    val lines = ask(shell, command, { Protocol.parseSwimLine(it) is SwimLine.Pool })
     return (Protocol.parseSwimLine(lines.last()) as SwimLine.Pool).metres
+}
+
+/** As [swimPool] for the rest threshold, in seconds; "" puts back the board's default. */
+suspend fun swimRest(shell: SwimShell, text: String? = null): Double {
+    val command = setting("swim rest", text, "default", "the rest time must be a number of seconds")
+    val lines = ask(shell, command, { Protocol.parseSwimRest(it) != null })
+    return Protocol.parseSwimRest(lines.last())!!
 }
 
 /** What one board's report section shows. */
@@ -80,11 +89,13 @@ data class SwimState(
     val readAt: Long = 0,
     /** The pool length the board last gave, in metres. */
     val pool: Double? = null,
+    /** The rest threshold the board last gave, in seconds. */
+    val rest: Double? = null,
     val note: String = "",
     val error: String? = null,
 )
 
-/** One board's report and pool length, kept for as long as its session. */
+/** One board's report, pool length and rest threshold, kept for as long as its session. */
 class BoardSwim(private val now: () -> Long = System::currentTimeMillis) {
     private val _state = MutableStateFlow(SwimState())
     val state: StateFlow<SwimState> = _state.asStateFlow()
@@ -139,6 +150,31 @@ class BoardSwim(private val now: () -> Long = System::currentTimeMillis) {
             throw e
         } catch (e: Exception) {
             _state.update { it.copy(error = "Could not set the pool length: ${e.message}.") }
+        }
+    }
+
+    /** As [readPool]. */
+    suspend fun readRest(shell: SwimShell) {
+        try {
+            val seconds = swimRest(shell)
+            _state.update { it.copy(rest = seconds) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Stores the rest threshold ("" is the default). A refused value leaves [SwimState.rest] as
+     *  it was. */
+    suspend fun setRest(shell: SwimShell, text: String) {
+        _state.update { it.copy(note = "", error = null) }
+        try {
+            val seconds = swimRest(shell, text)
+            _state.update { it.copy(rest = seconds, note = "Rest time saved. It applies from the next recording.") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(error = "Could not set the rest time: ${e.message}.") }
         }
     }
 }

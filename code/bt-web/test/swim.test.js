@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readSwimReport, swimPool, swimQuiet, positionNote } from '../js/swim.js';
+import { readSwimReport, swimPool, swimRest, swimQuiet, positionNote } from '../js/swim.js';
 
 /** A shell that answers each command with the given lines, as BoardLink.command would: the
  *  lines up to the first one isDone accepts, else it rejects. */
@@ -69,6 +69,26 @@ test('a pool the board refuses, or that is not a number, is an error', async () 
     /pool must be 5 to 100 m, or off/);
   const shell = shellWith([]);
   await assert.rejects(swimPool(shell, '50 m'), /number/);
+  assert.deepEqual(shell.sent, []);
+});
+
+test('the rest threshold is asked, set and put back to the default', async () => {
+  const set = shellWith(['$ swim rest 20.5', 'swim rest 20.5 s']);
+  assert.equal(await swimRest(set, ' 20.5 '), 20.5);
+  assert.deepEqual(set.sent, ['swim rest 20.5']);
+  const cleared = shellWith(['swim rest 15 s']);
+  assert.equal(await swimRest(cleared, ''), 15);
+  assert.deepEqual(cleared.sent, ['swim rest default']);
+  const ask = shellWith(['swim rest 30 s']);
+  assert.equal(await swimRest(ask), 30);
+  assert.deepEqual(ask.sent, ['swim rest']);
+});
+
+test('a rest threshold the board refuses, or that is not a number, is an error', async () => {
+  await assert.rejects(swimRest(shellWith(['swim: error, rest must be 10 to 60 s, or default']), '5'),
+    /rest must be 10 to 60 s, or default/);
+  const shell = shellWith([]);
+  await assert.rejects(swimRest(shell, '20 s'), /number/);
   assert.deepEqual(shell.sent, []);
 });
 

@@ -19,6 +19,10 @@
 #define SWIM_MAX_PEAKS 256
 #define SWIM_MAX_EVENTS 256 /* per method: turns, stops and rests; more than the lengths */
 #define SWIM_MAX_LENGTHS 200
+/* swim_cfg.turn_rest_s: the default and the range it is clamped to, seconds. */
+#define SWIM_TURN_REST_DEFAULT_S 15.0f
+#define SWIM_TURN_REST_MIN_S 10.0f
+#define SWIM_TURN_REST_MAX_S 60.0f
 
 enum swim_pos { SWIM_POS_UNKNOWN, SWIM_POS_WRIST, SWIM_POS_HEAD };
 
@@ -43,11 +47,14 @@ struct swim_length {
 /* rate_hz: the board's real sample rate (nominal x its clock factor), 1 .. SWIM_MAX_RATE_HZ.
  * bias: gyro bias (rad/s) to use until the stream measures one. on_length (may be NULL): called
  * once per length as it becomes final, by either method (method is an enum swim_pos), from
- * inside swim_feed or swim_finish. */
+ * inside swim_feed or swim_finish. turn_rest_s: a wrist wall turn whose pause lasts this long or
+ * longer is a rest (a new set), clamped to SWIM_TURN_REST_MIN_S .. SWIM_TURN_REST_MAX_S; 0 or
+ * less, or not finite: SWIM_TURN_REST_DEFAULT_S. */
 struct swim_cfg {
 	float rate_hz;
 	float bias[3];
 	void (*on_length)(int method, const struct swim_length *l);
+	float turn_rest_s;
 };
 
 /* Starts a new analysis. */
