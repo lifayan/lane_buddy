@@ -98,3 +98,10 @@ Known gaps:
   cycles within 2 of the wrist's firm peaks);
 - set numbers on 28 Dec are one higher than the labels: a short swim before the filmed start
   (32.8 s) is set 1.
+
+Limits:
+- a recompute after a reboot is seeded with the recording's final stored bias, not the seed the
+  live run started from, so it can differ slightly from the live report;
+- capacity is 200 lengths and 256 events per method (`SWIM_MAX_LENGTHS`, `SWIM_MAX_EVENTS`): a
+  fast swimmer in a 25 m pool reaches it after about 50 to 60 min, and the report's end line then
+  says `, truncated`.

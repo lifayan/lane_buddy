@@ -2,8 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The one firmware counts lengths, strokes, turns and stops live, about 15 s behind the
-swimmer, worn on either wrist or the back of the head (position found from the motion), and
+**Goal:** The one firmware counts lengths, strokes, turns and stops live, behind the swimmer
+(as built: a wall turn is final 17.8 s median, 30.2 s max after the next push-off; peaks lag
+6–7 s), worn on either wrist or the back of the head (position found from the motion), and
 `swim report` gives the after-swim report over USB, Bluetooth and the web page.
 
 **Architecture:** A Zephyr-free C11 library in `code/firmware/reporting/` ports the offline method
@@ -31,7 +32,8 @@ numpy/scipy (offline reference, replay check), plain JS modules with `node --tes
 - Stroke names in every output: `freestyle`, `backstroke`, `?`. Never "front crawl".
 - Position comes from the motion only. Nothing reads the board's label.
 - Every time is seconds since the recording started (sample index / rate), as in the CSV.
-- Firmware RAM stays under 160 KB in the build log's `RAM:` line (72 KB today).
+- Firmware RAM stays under 176 KiB in the build log's `RAM:` line (72 KB before this plan;
+  raised from 160 KB in Task 6 for a library of about 86 KB; built 168.5 KiB).
 - Recordings live in `records/records/` (git-ignored). Never commit `records/`, `orders/`,
   `91954.pdf` or the JLC order files; `git add` named paths only.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -40,7 +42,7 @@ numpy/scipy (offline reference, replay check), plain JS modules with `node --tes
 
 1. A recording with no swimming (on the desk, in a bag): `swim position ?`, zero lengths,
    `swim end 0 lengths, 0 full, dropped 0`, no event from noise. Test in Task 6.
-2. A recording shorter than the settle delay (< 15 s) or stopped mid-turn: `swim_finish()`
+2. A recording shorter than the settle delay (6 s) or stopped mid-turn: `swim_finish()`
    settles what there is without reading outside the buffer. Test in Task 4.
 3. A swim longer than the lists (more than `SWIM_MAX_LENGTHS` lengths): lengths stop being added
    and the end line says `, truncated`; nothing overwrites memory. Test in Task 6.
@@ -110,7 +112,7 @@ assert [l["full"] for l in L] == [False, False, False]   # start->turn, turn->re
 assert [l["set"] for l in L] == [1, 1, 2]
 assert L[1]["stops"] == 1 and L[0]["stops"] == 0
 assert abs(L[1]["start"] - 104.1) < 0.2
-# two turns 6 s apart are one turn; a turn never merges into a rest
+# two turns 6 s apart are one turn (as built: a rest absorbs the turns and stops overlapping it)
 ev2 = [(99.9, 101.0, "turn", 170), (104.0, 107.0, "turn", 10)]
 assert len([l for l in build_lengths(ev2, firm) if l["start"] > 100]) == 2
 # full lengths: turn -> turn
@@ -126,7 +128,9 @@ assert L3[0]["metres"] == round(L3[0]["cycles"] * 50 / L3[1]["cycles"])
 
 - [ ] **Step 3: Implement `build_lengths`** with the spec's rules ("Lengths and sets"):
   boundaries are turn and rest events plus every firm gap of 25 s or more (a rest); boundaries
-  less than 10 s apart merge only with their own kind; rests that overlap merge. A length runs
+  less than 10 s apart merge only with their own kind; rests that overlap merge. As built: a
+  wall turn lasting 15 s or more is a rest (`TURN_REST_S`), and a turn or stop overlapping a
+  rest's span is absorbed into the rest. A length runs
   from one boundary's `next` to the following boundary's `end`; `cycles` = firm peaks inside
   (±0.01 s); `full` when both boundaries are turns; `stops` = stop events strictly inside; the
   first length starts at the first firm peak and the last ends at the last one; `set` increments
@@ -214,7 +218,9 @@ assert L3[0]["metres"] == round(L3[0]["cycles"] * 50 / L3[1]["cycles"])
     `void swim_bias_add(struct swim_bias *b, const float gyr[3], float rate);`,
     `void swim_bias_get(const struct swim_bias *b, float out[3]);` — 10 s windows, half
     overlapping; the mean of the window with the lowest |gyro| standard deviation so far;
-    `start` until the first window completes.
+    `start` until the first window completes. As built: `start` is the seed stored at the last
+    recording's end (`swim/bias`), replaced only by a window with |gyro| std below 0.01 rad/s,
+    then by the stillest such window.
 - Produces (`swim_stream.h`), all in seconds since the start:
   - `struct swim_peaks { float t[SWIM_MAX_PEAKS]; float q[SWIM_MAX_PEAKS][4]; int n; int first; };`
     a ring; `q` only filled for wrist firm peaks.
@@ -271,7 +277,8 @@ assert L3[0]["metres"] == round(L3[0]["cycles"] * 50 / L3[1]["cycles"])
   - `struct swim_event { float end, next; uint8_t kind; int16_t yaw; float final_at; };` kinds
     `SWIM_TURN`, `SWIM_STOP`, `SWIM_REST`.
   - `int swim_events_wrist(float upto, struct swim_event *out, int max);` port of
-    `find_events_wrist` (k = 3, turn 100°, stop 5 s, rest 60 s, merge within 10 s, span and gap
+    `find_events_wrist` (k = 3, turn 100°, stop 5 s, rest 60 s or a wall turn of 15 s or more
+    (`SWIM_TURN_REST_S`, as built), merge within 10 s, span and gap
     under 30 s, pause = longest gap, rest before turn before stop) over the peak rings, using the
     stored quaternions at firm peaks.
   - `int swim_events_head(float upto, struct swim_event *out, int max);` port of `find_events`
@@ -331,6 +338,9 @@ assert L3[0]["metres"] == round(L3[0]["cycles"] * 50 / L3[1]["cycles"])
   the 90th percentile of low-passed |gyro| exceeds 3 rad/s; *head-swim* when it holds ≥ 4 head
   roll peaks with no gap ≥ 4 s and that percentile is under 2 rad/s. Wrist after 3 wrist-swim
   blocks; head after 6 head-swim blocks and no wrist-swim block. Once set it never changes.
+  As built: only blocks whose wrist loose peaks show swimming (≥ 4, no gap ≥ 4 s) count, the
+  others are skipped and do not break a run; wrist after 3 such blocks in a row with more than
+  70% of the 1 Hz low-passed |gyro| above 2 rad/s, head after 8 with less than 50%.
 - Report lines (exact):
 
 ```
@@ -396,6 +406,9 @@ swim end 9 lengths, 8 full, 527 m, dropped 0[, truncated]
     both rates side by side.
   - Printed, not judged: for each found turn, `final_at − next labelled push` (median and max);
     lengths per recording.
+  - As built (Ryan: wrist and freestyle focus for now): only the wrist checks block, at both
+    rates; head checks and backstroke are printed only. Also blocking: position `wrist` on the
+    28 Dec wrist small-pool part cut from 1640, 1665 and 1690 s to 1850 s.
 - [ ] **Step 2: Run** `python replay_check.py`. Expected first: `CONTRACT FAIL` with the
   reasons (the tool doesn't exist yet → build error, then real misses).
 - [ ] **Step 3: Write `swim_replay.c`**, then iterate on the library until the contract passes.
@@ -426,7 +439,8 @@ swim end 9 lengths, 8 full, 527 m, dropped 0[, truncated]
 - Thread `swim_an`, stack 2048, `K_PRIO_PREEMPT(14)` (below the writer's 12); queue
   `K_MSGQ_DEFINE(swim_q, REC_SAMPLE_SIZE, 512, 4)`; a mutex around every library call.
 - Settings (`CONFIG_SETTINGS=y`, `CONFIG_SETTINGS_ZMS=y`, `CONFIG_ZMS=y`, on the internal
-  `storage` partition): keys `swim/pool` (float) and `swim/bias` (float[3]).
+  `storage` partition): keys `swim/pool` (float), `swim/bias` (float[3]) and `swim/clock`
+  (float, measured rate ÷ nominal, default 1.0; added later so every time is real seconds).
 - Recompute: when `swim_samples()` is 0 and `rec_get_status` shows a stored recording, `swim
   report` prints `swim: recomputing <n> samples`, reads the flash in 4 KB chunks with `rec_read`,
   decodes and feeds every sample, finishes, prints `swim: recomputed in <s> s`, then the report.
@@ -442,7 +456,7 @@ swim end 9 lengths, 8 full, 527 m, dropped 0[, truncated]
 - [ ] **Step 4: Implement** `swim_run.c`, `swim_shell.c`, the CMake and prj.conf changes, the
   hooks in `rec.c`.
 - [ ] **Step 5: Run** `code/scripts/build.sh`. Expected: host tests pass, the firmware builds
-  with no warning, the log's `RAM:` line under 160 KB.
+  with no warning, the log's `RAM:` line under 176 KiB.
 - [ ] **Step 6: Commit**: "bringup: run the swim analysis while recording; swim report and pool".
 
 ### Task 9: On the board
@@ -542,7 +556,8 @@ Added by Ryan, 2026-12-28 (design: "Android app"). Runs after Task 11; Task 9 th
   `code/bt-web/test/protocol-cases.json`.
 - Produces: `Protocol.parseSwimLine(line: String): SwimLine?` — a sealed class with `Position`,
   `Pool(metres: Double?)`, `Length(n, set, start, secs, strokes, full, stops, stroke,
-  breaths: Int?, metres: Int?)`, `End(lengths, full, metres: Int?, dropped, truncated)`; the same
+  breaths: Int?, metres: Double?)`, `End(lengths, full, metres: Double?, dropped, truncated)`
+  (partial lengths carry one decimal); the same
   results as the page's `parseSwimLine` for every case.
 
 - [ ] **Step 1: Write the failing test:** a loop over the `"swim"` cases in `ProtocolTest.kt`,

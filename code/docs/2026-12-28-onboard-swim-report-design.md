@@ -1,6 +1,6 @@
 # On-board swim report (lengths, strokes, turns) in the one firmware
 
-Design, 2026-12-28. Status: for Ryan's approval.
+Design, 2026-12-28. Status: approved 2026-12-28; updated with build-time decisions.
 
 ## Why
 
@@ -19,8 +19,10 @@ within 3 s and strokes within a few.
 - One firmware (Ryan's choice): it records raw samples exactly as today **and** counts at the
   same time, so every on-board report can be checked against the offline analysis of the same
   recording.
-- The board counts live, a fixed **15 s behind the swimmer** (Ryan's choice), using the same
-  method as `swim.py`'s `find_events_wrist` plus the length builder.
+- The board counts live, behind the swimmer (Ryan's choice: about 15 s), using the same
+  method as `swim.py`'s `find_events_wrist` plus the length builder. As built: peaks lag the
+  swimmer by 6 to 7 s; a wall turn becomes final 17.8 s (median) and at most 30.2 s after the
+  next push-off (22 filmed turns, both rates).
 - It works worn on **either wrist or on the back of the head** (Ryan: both, now). The board
   works out where it is from the motion itself, **not from its label** (Ryan), and every report
   says which position it used.
@@ -49,7 +51,7 @@ within 3 s and strokes within a few.
 | Approach | Trade-off | Verdict |
 |---|---|---|
 | A. Live on the board, filters that only look back | Earliest feedback; every threshold needs re-tuning, results differ from the validated method | Rejected |
-| **A'. Live on the board, 15 s behind, a rolling buffer** | Same method as `swim.py` (two-way filtering, 10 s checks); a lap is known ~15 s after the push-off; ~19 KB RAM | **Chosen** |
+| **A'. Live on the board, behind the swimmer, a rolling buffer** | Same method as `swim.py` (two-way filtering, 10 s checks); a turn is final 17.8 s (median, max 30.2 s) after the push-off; the library takes about 86 KB RAM | **Chosen** |
 | B. Analyse the stored recording after stopping | Closest to offline; nothing carries over to the live product | Rejected (but the same code recomputes a lost report) |
 | C. The phone analyses the download | The app has no download; the product needs on-board counting | Rejected |
 
@@ -69,25 +71,31 @@ within 3 s and strokes within a few.
    offers the sample to the analysis through a small queue; if the queue is full the sample is
    dropped from the analysis only and a counter increments (reported by `swim report`).
 2. An analysis thread at lower priority than the recorder takes samples into a rolling buffer
-   holding the last 15 s plus the context the method needs before it (about 10 s), all at the
-   recording rate.
-3. Each step it filters the buffer (two-way, as `swim.py`), finds arm-cycle peaks, updates the
-   Madgwick orientation, and settles everything older than 15 s: pauses, turn or stop by the
-   same-phase heading, rests, and lengths. Settled results never change afterwards.
+   holding the last 20 s of raw samples at the recording rate.
+3. Every 1 s it filters the buffer (two-way, as `swim.py`) and settles the samples older than
+   6 s: arm-cycle peaks, then bias, Madgwick orientation and head heading (so peaks lag the
+   swimmer by 6 to 7 s). Pauses, turn or stop by the same-phase heading, rests and lengths are
+   re-decided over a trailing window and frozen once final. Settled and final results never
+   change afterwards.
 4. Each finished length goes into a RAM list (start, end, arm cycles, stops, full/partial,
    stroke) and fires the "length finished" event (today: a log line).
-5. When recording stops, the last 15 s are settled at once.
+5. When recording stops, everything not yet settled is settled at once.
 
 **Lengths and sets** (the rules of the 28 Dec wrist-only comparison, today only in a scratch
 script; the builder moves them into `swim.py` too, so offline and board share one definition):
 - Boundaries are turns and rests. A gap of 25 s or more between firm arm cycles is a rest even
   when the pause test didn't see one (the swimmer left the water or stood).
-- Turns less than 10 s apart are one turn; a turn is never merged into a rest.
+- Turns less than 10 s apart are one turn. A wall turn lasting 15 s or more is a rest (Ryan,
+  2026-12-28; compile-time constant `SWIM_TURN_REST_S`, mirrored in `swim.py` as `TURN_REST_S`),
+  as well as any pause of 60 s or more. A rest absorbs the turns and stops that overlap it (the
+  rest's span widens to cover them).
 - A length runs from the first stroke after one boundary to the last stroke before the next.
   It is **full** when both boundaries are turns, otherwise **partial** (the swim to or from the
   rest spot). Stops inside a length don't end it.
 - A **set** is the lengths between two rests, numbered from 1.
-- Times are seconds since the recording started, the same clock as the CSV.
+- Times are seconds since the recording started, the same clock as the CSV. They are real
+  seconds: the board stores a clock factor (settings `swim/clock`, measured rate ÷ nominal,
+  updated when a complete recording ends) and runs the analysis at nominal rate × factor.
 - Known limit, kept: a swimmer who turns away from the wall before the first push-off makes the
   first length look full (28 Dec: 50 m reported for about 40 m).
 
@@ -107,6 +115,11 @@ The board decides its position from the motion, never from the label:
   nothing is lost or recomputed.
 - Until it is settled the report says `position ?`. If it never settles (no swimming), there
   are no lengths anyway.
+- As built: only settled 10 s blocks in which the wrist |gyro| peaks show swimming (at least 4
+  peaks, none 4 s or more apart) count; the others (standing, a wall pause on a short length)
+  are skipped and do not break a run. Wrist after 3 such blocks in a row with more than 70% of
+  the 1 Hz low-passed |gyro| above 2 rad/s; head after 8 with less than 50%. A head that never
+  turns to breathe (backstroke) leaves the position unknown.
 - Either wrist works with no setting: the detector uses only sizes of rotations, gravity and
   twists about the vertical, which a mirror image (the other arm) doesn't change. Checked by
   mirroring the 28 Dec right-wrist recording: the same 24 turns and 5 stops at the same times,
@@ -134,9 +147,10 @@ Madgwick orientation sampled at the same point of the stroke before and after a 
 
 ### Gyro bias
 
-The offline method takes the bias from the stillest 10 s of the file. On the board: a running
-estimate from the most recent still period of at least 10 s before or during the recording
-(builder's call on the exact test); with none yet, the bias stored from the last still period.
+The offline method takes the bias from the stillest 10 s of the file. On the board, as built:
+it starts from the seed stored at the end of the board's last recording (settings `swim/bias`;
+0 with none), replaced only by a 10 s window lying still (|gyro| std below 0.01 rad/s), then by
+the stillest such window so far.
 
 ### Stroke type
 
@@ -186,19 +200,35 @@ as today, so the app can use them later.
 - **Replay test (the contract):** a Mac tool feeds each board CSV through the C library sample
   by sample, as the board would, knowing nothing of its position or label, and compares with
   `labels.csv` and `swim.py`. Kept as a script in `code/scripts/swim/`.
-  - Position: right on all five recordings (20 Dec wrist; 26 and 28 Dec wrist and head), and on
-    the 28 Dec wrist recording mirrored (left arm).
+  - As built, the wrist checks block at both 104 and 52 Hz; the head checks are run and printed
+    only (Ryan: wrist and freestyle focus for now).
+  - Position: `wrist` on every wrist recording (20, 26, 28 Dec) and on the 28 Dec wrist
+    recording mirrored (left arm); `wrist` on the 28 Dec small-pool part cut from 1640, 1665
+    and 1690 s to 1850 s (short lengths at three offsets of the block grid). Head recordings
+    `head`: printed.
   - Wrist (26 and 28 Dec, and mirrored): at least 21 of 22 turns and 2 of 3 stops; the 8 full
-    lengths of 28 Dec within 3 s and 2 arm cycles of the offline values.
-  - Head alone (26 and 28 Dec): at least 20 of 22 turns and 3 of 3 stops; the same 8 lengths
-    within 3 s and 2 cycles; stroke type right on every filmed length (26 Dec has backstroke).
+    lengths of 28 Dec within 3 s and 2 arm cycles of the offline values; freestyle right on
+    every filmed freestyle length.
+  - Head alone (26 and 28 Dec), printed: at least 20 of 22 turns and 3 of 3 stops; the same 8
+    lengths within 3 s and 2 cycles; stroke type right on every filmed length (26 Dec has
+    backstroke).
 - **On a board:** CPU load and stack with recording running (no dropped recording samples, no
   dropped analysis samples), `swim report` during and after a recording, after a power-off
   (recompute), pool setting kept across power-off, Bluetooth and USB give the same lines.
 
+## Known limits
+
+- A recompute after a reboot is seeded with the recording's final stored bias, not the seed the
+  live run started from, so it can differ slightly from the live report.
+- Capacity: 200 lengths and 256 events per method. A fast swimmer in a 25 m pool reaches that
+  after about 50 to 60 min; the report then ends `, truncated`.
+- A swimmer who turns away from the wall before the first push-off makes the first length look
+  full (above).
+
 ## Left to the builder
 
-- Buffer sizes and step length, within the 15 s delay.
+- Buffer sizes and step length. As built: 20 s raw buffer, 1 s step, 6 s settle line; RAM:
+  library about 86 KB, firmware cap 176 KiB (built 168.5 KiB of the 256 KB).
 - Thread priorities and queue depth, provided recording never loses samples.
 - The still-period test for the gyro bias.
 - The position test and when it counts as settled; the head's roll-axis choice.
