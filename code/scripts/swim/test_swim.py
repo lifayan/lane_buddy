@@ -2,7 +2,7 @@
 """Tests for swim.py: python3 test_swim.py (or python3 -m pytest)."""
 import numpy as np
 
-from swim import build_lengths
+from swim import build_lengths, wrist_stroke_feature
 
 
 def strokes():
@@ -82,6 +82,18 @@ def test_overlapping_rests_are_one_whatever_sorts_between_them():
     L = build_lengths(ev, firm)
     assert [l["set"] for l in L] == [1, 2]
     assert L[0]["end"] <= 120.01 and L[1]["start"] == 200.0
+
+
+def test_wrist_stroke_feature_is_the_same_on_either_arm():
+    t = np.arange(0, 20, 1 / 104)
+    stroke = 3 + 3 * np.cos(2 * np.pi * t / 1.5)              # one firm peak every 1.5 s
+    w = np.column_stack([t, 0.3 * np.sin(t), 0.2 * np.cos(t), np.full_like(t, 0.8),
+                         stroke, 0.5 * stroke, 0.2 * stroke])
+    mirrored = w * [1, -1, 1, 1, 1, -1, -1]                   # ax, gy, gz flip
+    f = wrist_stroke_feature(w, 2, 18)
+    assert 0.8 < f <= 1.0
+    assert abs(wrist_stroke_feature(mirrored, 2, 18) - f) < 1e-9
+    assert np.isnan(wrist_stroke_feature(w, 30, 40))          # no strokes
 
 
 def test_no_strokes():

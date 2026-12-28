@@ -28,6 +28,9 @@ import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
 
 FS = 104.0
+# backstroke from the wrist alone: the feature is below the threshold (README; one backstroke length so far)
+WRIST_BACK_FEATURE = "wrist_stroke_feature"
+WRIST_BACK_THRESHOLD = -0.185
 
 
 def lowpass(x, fc, fs=FS):
@@ -205,6 +208,20 @@ def twist_deg(qa, qb):
 def firm_peaks(g):
     """Sample indices of the firm arm cycles in the 1 Hz low-passed wrist |gyro|."""
     return find_peaks(g, distance=int(0.9 * FS), prominence=2.0, height=4.0)[0]
+
+
+def wrist_stroke_feature(wrist, a, b):
+    """Tilt of the wrist board's face at the stroke peaks in [a, b] (wrist seconds): the median,
+    over the firm peaks, of gravity's z share (accel low-passed at 0.3 Hz, z / norm). A mirror
+    across the board's x axis (the other arm) leaves it unchanged. NaN without a firm peak.
+    Below WRIST_BACK_THRESHOLD is backstroke (26 and 28 Dec 2026, table in the README).
+    """
+    i = firm_peaks(lowpass(np.linalg.norm(wrist[:, 4:7], axis=1), 1.0))
+    i = i[(wrist[i, 0] >= a) & (wrist[i, 0] <= b)]
+    if not len(i):
+        return float("nan")
+    grav = lowpass(wrist[:, 1:4], 0.3)[i]
+    return float(np.median(grav[:, 2] / np.linalg.norm(grav, axis=1)))
 
 
 def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3):

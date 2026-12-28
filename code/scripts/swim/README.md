@@ -88,5 +88,46 @@ measured 102–179°, stops under 66°. Known gaps:
 - turning away from the wall before the first push-off counts as a turn;
 - a swim that ends at the side a few metres after a turn shows as that turn, not a stop.
 
+## Stroke type from the wrist alone
+
+`wrist_stroke_feature(wrist, a, b)` is the tilt of the board's face at the stroke peaks: the median,
+over the firm arm cycles, of the z share of gravity (accel low-passed at 0.3 Hz). Wearing the board
+on the other arm mirrors it across its x axis (accel x, gyro y and z flip), which leaves this
+unchanged. **Backstroke when the value is below `WRIST_BACK_THRESHOLD` = -0.185, else freestyle.**
+
+| day | swimmer | stroke | push → touch (wrist s) | cycles | feature |
+|---|---|---|---|---|---|
+| 26 Dec | man | freestyle | 57.5 → 131.9 | 39 | +0.137 |
+| 26 Dec | man | freestyle | 133.5 → 231.4 | 51 | +0.255 |
+| 26 Dec | woman | freestyle | 1314.8 → 1374.3 | 29 | +0.016 |
+| 26 Dec | woman | backstroke | 1401.8 → 1503.8 | 33 | -0.386 |
+| 28 Dec | man | freestyle | 121.1 → 174.3 | 32 | +0.167 |
+| 28 Dec | man | freestyle | 180.7 → 246.4 | 37 | +0.314 |
+| 28 Dec | man | freestyle | 301.3 → 336.0 | 19 | +0.136 |
+| 28 Dec | man | freestyle | 342.6 → 430.0 | 49 | +0.248 |
+| 28 Dec | man | freestyle | 596.8 → 600.4 | 2 | +0.206 |
+| 28 Dec | man | freestyle | 607.6 → 678.0 | 39 | +0.070 |
+| 28 Dec | man | freestyle | 687.7 → 775.6 | 45 | +0.184 |
+| 28 Dec | man | freestyle | 939.1 → 985.1 | 24 | +0.144 |
+| 28 Dec | man | freestyle | 992.5 → 1074.6 | 41 | +0.200 |
+| 28 Dec | man | freestyle | 1183.8 → 1195.8 | 6 | +0.323 |
+| 28 Dec | man | freestyle | 1201.9 → 1277.6 | 38 | +0.138 |
+| 28 Dec | man | freestyle | 1337.9 → 1378.7 | 20 | +0.234 |
+| 28 Dec | man | freestyle | 1671.2 → 1681.9 | 7 | +0.351 |
+| 28 Dec | man | freestyle | 1689.5 → 1702.0 | 7 | +0.126 |
+| 28 Dec | man | freestyle | 1707.9 → 1718.6 | 6 | +0.307 |
+| 28 Dec | man | freestyle | 1726.0 → 1737.3 | 6 | +0.175 |
+| 28 Dec | man | freestyle | 1759.4 → 1761.2 | 2 | +0.122 |
+| 28 Dec | man | freestyle | 1768.7 → 1781.8 | 8 | +0.114 |
+
+Backstroke -0.386, lowest freestyle +0.016: a margin of 0.40 (0.2 was required), with the threshold
+midway. The other labelled swimming is all freestyle and also above it: parts that end in a stop
++0.047 to +0.544, and push-to-touch spans with a stop inside +0.139 to +0.311.
+
+Limits: there is **one** backstroke length, from one swimmer, so the threshold is provisional until
+more backstroke is filmed. The lowest freestyle length is the same swimmer's (+0.016). Single
+arm cycles are noisier than the median (1 of its 29 is below the threshold, 31 of the backstroke's 33).
+The board must be worn face out; a board turned over changes the sign.
+
 Needs `numpy scipy matplotlib pillow`. On macOS, use a venv built from `/usr/bin/python3`; the
 Nordic toolchain's Python can't import numpy.
