@@ -45,7 +45,7 @@ counted per whole second.
 
 - A wrist pause is a rest (a new set) when it lasts 60 s or more, when the firm cycles either side
   are 25 s or more apart, or when it is a wall turn lasting `swim_cfg.turn_rest_s` or more (default
-  15 s, 10 to 60, though above 25 s it changes nothing because of the firm-cycle rule; the board
+  15 s, 10 to 25: above 25 s the firm-cycle rule already makes it a rest; the board
   setting `swim/rest`; as a watch's auto rest; filmed wall turns took 1.6 to 9.7 s, wall rests 27.5 and 34 s). Same rule in
   `swim.py`'s `pause_kind`.
 - Position: only 10 s blocks in which the wrist peaks show swimming count; the others (standing,

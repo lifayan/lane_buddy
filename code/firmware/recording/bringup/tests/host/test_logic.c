@@ -329,17 +329,18 @@ static void pool_line_matches_the_report(void)
 	EXPECT_STR(b, "swim pool unset");
 }
 
-static void rest_parses_10_to_60_one_decimal(void)
+static void rest_parses_10_to_25_one_decimal(void)
 {
 	float s = -1;
 
 	EXPECT_TRUE(swim_rest_parse("15", &s) && s == 15.0f);
 	EXPECT_TRUE(swim_rest_parse("20.5", &s) && s == 20.5f);
 	EXPECT_TRUE(swim_rest_parse("10", &s) && s == 10.0f);
-	EXPECT_TRUE(swim_rest_parse("60.0", &s) && s == 60.0f);
+	EXPECT_TRUE(swim_rest_parse("25.0", &s) && s == 25.0f);
 	s = -1;
 	EXPECT_TRUE(!swim_rest_parse("9.9", &s));
-	EXPECT_TRUE(!swim_rest_parse("60.1", &s));
+	EXPECT_TRUE(!swim_rest_parse("25.1", &s));
+	EXPECT_TRUE(!swim_rest_parse("60", &s));
 	EXPECT_TRUE(!swim_rest_parse("15.55", &s));
 	EXPECT_TRUE(!swim_rest_parse("15.", &s));
 	EXPECT_TRUE(!swim_rest_parse("-15", &s));
@@ -422,7 +423,7 @@ int main(void)
 	sample_decode_inverts_encode();
 	pool_parses_5_to_100_one_decimal();
 	pool_line_matches_the_report();
-	rest_parses_10_to_60_one_decimal();
+	rest_parses_10_to_25_one_decimal();
 	rest_line();
 	clock_factor_from_a_long_recording_only();
 	header_round_trip_and_corruption();

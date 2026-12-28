@@ -86,7 +86,7 @@ script; the builder moves them into `swim.py` too, so offline and board share on
 - Boundaries are turns and rests. A gap of 25 s or more between firm arm cycles is a rest even
   when the pause test didn't see one (the swimmer left the water or stood).
 - Turns less than 10 s apart are one turn. A wall turn lasting the rest threshold or more (default
-  15 s, board setting `swim/rest`, 10 to 60; above 25 s the rule above already makes it a rest) is a
+  15 s, board setting `swim/rest`, 10–25 s; above 25 s the 25 s no-stroke rule already makes it a rest) is a
   rest (wrist method only; head sets split at the 60 s and 25 s rules; `swim.py` has the default as
   `TURN_REST_S`) (Ryan, 2026-12-29),
   as well as any pause of 60 s or more. A rest absorbs the turns and stops that overlap it (the
@@ -176,7 +176,7 @@ cycles at the session's metres per cycle, as in the offline report.
 |---|---|
 | `swim report` | `swim position <wrist\|head\|?>`, `swim pool 50 m` (or `swim pool unset`), then one line per length, oldest first: `swim len <n>: set <s>, <start> s, <secs> s, <strokes> strokes, <full\|part>, stops <k>, stroke <freestyle\|backstroke\|?>[, breaths <b>][, <m> m]` (breaths only from the head), then `swim end <lengths> lengths, <full> full, <metres> m, dropped <d>`. During a recording, the settled lengths so far. |
 | `swim pool <m>` / `swim pool` | Set / show the pool length. |
-| `swim rest <s>` / `swim rest default` / `swim rest` | `swim rest 15 s`: set (10 to 60) / put back the default / show the rest threshold. Applies to the next recording or a recompute. |
+| `swim rest <s>` / `swim rest default` / `swim rest` | `swim rest 15 s`: set (10 to 25) / put back the default / show the rest threshold. Applies to the next recording or a recompute. |
 
 When the RAM list is empty but a recording is stored (after a power-off), `swim report` first
 replays the stored recording from flash through the same code (`swim: recomputing ...`), then

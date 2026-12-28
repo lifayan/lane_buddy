@@ -48,7 +48,7 @@ int swim_run_set_pool(float m);
 /* The pool length in metres, 0 when unset. */
 float swim_run_pool(void);
 
-/* The turn rest threshold in seconds (10 .. 60, or <= 0 for the default), stored; it applies
+/* The turn rest threshold in seconds (10 .. 25, or <= 0 for the default), stored; it applies
  * from the next recording or recompute. 0 or -EIO.
  */
 int swim_run_set_rest(float s);

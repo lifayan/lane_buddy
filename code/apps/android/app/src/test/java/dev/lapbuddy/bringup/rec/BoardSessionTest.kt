@@ -354,23 +354,23 @@ class BoardSessionTest {
 
     @Test
     fun connect_reads_the_rest_threshold() {
-        val t = board(mutableMapOf("rec info" to listOf(idle), "swim rest" to listOf("swim rest 30 s")))
-        withSession(t) { s -> assertEquals(30.0, s.swim.value.rest!!, 0.0) }
+        val t = board(mutableMapOf("rec info" to listOf(idle), "swim rest" to listOf("swim rest 25 s")))
+        withSession(t) { s -> assertEquals(25.0, s.swim.value.rest!!, 0.0) }
     }
 
     @Test
     fun a_refused_rest_threshold_leaves_the_boards_value() {
         val replies = mutableMapOf(
             "rec info" to listOf(idle),
-            "swim rest" to listOf("swim rest 30 s"),
-            "swim rest 5" to listOf("swim: error, rest must be 10 to 60 s, or default"),
+            "swim rest" to listOf("swim rest 25 s"),
+            "swim rest 5" to listOf("swim: error, rest must be 10 to 25 s, or default"),
             "swim rest default" to listOf("swim rest 15 s"),
         )
         val t = board(replies)
         withSession(t) { s ->
             s.setRest("5")!!.join()
-            assertEquals(30.0, s.swim.value.rest!!, 0.0)
-            assertEquals("Could not set the rest time: rest must be 10 to 60 s, or default.", s.swim.value.error)
+            assertEquals(25.0, s.swim.value.rest!!, 0.0)
+            assertEquals("Could not set the rest time: rest must be 10 to 25 s, or default.", s.swim.value.error)
             s.setRest("")!!.join()
             assertEquals(15.0, s.swim.value.rest!!, 0.0)
             assertNull(s.swim.value.error)

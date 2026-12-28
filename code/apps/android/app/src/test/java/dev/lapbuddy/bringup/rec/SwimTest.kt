@@ -98,14 +98,14 @@ class SwimTest {
         val cleared = Shell("swim rest 15 s")
         assertEquals(15.0, swimRest(cleared, ""), 0.0)
         assertEquals(listOf("swim rest default"), cleared.sent)
-        val ask = Shell("swim rest 30 s")
-        assertEquals(30.0, swimRest(ask), 0.0)
+        val ask = Shell("swim rest 25 s")
+        assertEquals(25.0, swimRest(ask), 0.0)
         assertEquals(listOf("swim rest"), ask.sent)
     }
 
     @Test
     fun a_rest_threshold_the_board_refuses_or_that_is_not_a_number_is_an_error() {
-        rejects("rest must be 10 to 60 s, or default") { swimRest(Shell("swim: error, rest must be 10 to 60 s, or default"), "5") }
+        rejects("rest must be 10 to 25 s, or default") { swimRest(Shell("swim: error, rest must be 10 to 25 s, or default"), "5") }
         val shell = Shell()
         rejects("number") { swimRest(shell, "20 s") }
         assertEquals(emptyList<String>(), shell.sent)

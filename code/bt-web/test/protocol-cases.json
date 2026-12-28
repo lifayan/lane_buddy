@@ -60,7 +60,7 @@
       "want": {"seconds": 15} },
     { "line": "swim rest 20.5 s",
       "want": {"seconds": 20.5} },
-    { "line": "swim: error, rest must be 10 to 60 s, or default",
+    { "line": "swim: error, rest must be 10 to 25 s, or default",
       "want": null },
     { "line": "swim pool 50 m",
       "want": null }

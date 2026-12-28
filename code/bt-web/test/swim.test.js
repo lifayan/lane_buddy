@@ -79,14 +79,14 @@ test('the rest threshold is asked, set and put back to the default', async () =>
   const cleared = shellWith(['swim rest 15 s']);
   assert.equal(await swimRest(cleared, ''), 15);
   assert.deepEqual(cleared.sent, ['swim rest default']);
-  const ask = shellWith(['swim rest 30 s']);
-  assert.equal(await swimRest(ask), 30);
+  const ask = shellWith(['swim rest 25 s']);
+  assert.equal(await swimRest(ask), 25);
   assert.deepEqual(ask.sent, ['swim rest']);
 });
 
 test('a rest threshold the board refuses, or that is not a number, is an error', async () => {
-  await assert.rejects(swimRest(shellWith(['swim: error, rest must be 10 to 60 s, or default']), '5'),
-    /rest must be 10 to 60 s, or default/);
+  await assert.rejects(swimRest(shellWith(['swim: error, rest must be 10 to 25 s, or default']), '5'),
+    /rest must be 10 to 25 s, or default/);
   const shell = shellWith([]);
   await assert.rejects(swimRest(shell, '20 s'), /number/);
   assert.deepEqual(shell.sent, []);

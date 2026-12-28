@@ -699,10 +699,10 @@ static void turn_rest_threshold_is_configurable(void)
 	CHECK(turn_of_20_s_kind(-30) == SWIM_REST);
 	CHECK(turn_of_20_s_kind(NAN) == SWIM_REST);
 	CHECK(turn_of_20_s_kind(INFINITY) == SWIM_REST);
-	/* Clamped to 10 .. 60. The upper bound cannot be seen from outside: a pause with firm cycles
-	 * 25 s or more apart is a rest at any threshold (FIRM_REST_S, and REST_S at 60 s), so
-	 * thresholds above 25 s all behave alike, as for this pause of about 30 s. */
-	CHECK(standing_turn_kind(25, 60) == SWIM_REST);
+	/* Clamped to 10 .. 25. The upper bound cannot be seen from outside: a pause with firm cycles
+	 * 25 s or more apart is a rest at any threshold (FIRM_REST_S), which is why 25 s is the
+	 * most: here a pause of about 30 s. */
+	CHECK(standing_turn_kind(25, SWIM_TURN_REST_MAX_S) == SWIM_REST);
 	CHECK(turn_of_20_s_kind(1) == SWIM_REST);
 	CHECK(turn_of_20_s_kind(1000) == SWIM_TURN);
 	/* 1 s is 10 s: the ordinary wall turn (about 5 s) stays a turn */

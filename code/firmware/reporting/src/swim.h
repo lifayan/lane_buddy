@@ -22,7 +22,7 @@
 /* swim_cfg.turn_rest_s: the default and the range it is clamped to, seconds. */
 #define SWIM_TURN_REST_DEFAULT_S 15.0f
 #define SWIM_TURN_REST_MIN_S 10.0f
-#define SWIM_TURN_REST_MAX_S 60.0f
+#define SWIM_TURN_REST_MAX_S 25.0f
 
 enum swim_pos { SWIM_POS_UNKNOWN, SWIM_POS_WRIST, SWIM_POS_HEAD };
 

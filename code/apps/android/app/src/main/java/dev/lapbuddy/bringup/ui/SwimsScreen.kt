@@ -101,7 +101,7 @@ private class BoardSetting(
 }
 
 @Composable
-private fun SettingField(setting: BoardSetting, value: Double?, label: String, enabled: Boolean, modifier: Modifier) {
+private fun SettingField(setting: BoardSetting, value: Double?, label: String, enabled: Boolean, modifier: Modifier, hint: String? = null) {
     val focus = LocalFocusManager.current
     OutlinedTextField(
         value = setting.typed ?: value?.let { metresText(it) } ?: "",
@@ -109,6 +109,7 @@ private fun SettingField(setting: BoardSetting, value: Double?, label: String, e
         enabled = enabled,
         singleLine = true,
         label = { Text(label) },
+        supportingText = hint?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
         modifier = modifier.onFocusChanged {
@@ -142,7 +143,7 @@ private fun SwimSection(hub: BoardHub, s: BoardSession) {
             Text(positionText(swim.report))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingField(pool, swim.pool, "Pool length (m)", !swim.busy, Modifier.weight(1f))
-                SettingField(rest, swim.rest, "Rest after (s)", !swim.busy, Modifier.weight(1f))
+                SettingField(rest, swim.rest, "Rest after (s)", !swim.busy, Modifier.weight(1f), hint = "10 to 25")
             }
             Button(
                 onClick = {
