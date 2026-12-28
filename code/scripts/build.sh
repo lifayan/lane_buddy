@@ -3,7 +3,7 @@
 # Fails on any build error or compiler warning.
 set -eu
 code=$(cd "$(dirname "$0")/.." && pwd)
-app="$code/firmware/bringup"
+app="$code/firmware/recording/bringup"
 . "$code/scripts/env.sh"
 
 "$app/tests/host/run.sh"

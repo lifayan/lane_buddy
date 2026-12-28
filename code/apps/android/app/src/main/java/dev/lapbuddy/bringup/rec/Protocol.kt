@@ -6,7 +6,7 @@ import java.util.Base64
 
 // The board's `rec` shell protocol: status lines, checked live lines, the 12-byte samples and the
 // battery check line. A port of code/bt-web/js/protocol.js; both are tested against
-// code/bt-web/test/protocol-cases.json. Formats are defined in firmware/bringup/src/logic/rec_format.c.
+// code/bt-web/test/protocol-cases.json. Formats are defined in firmware/recording/bringup/src/logic/rec_format.c.
 
 enum class RecState { IDLE, RECORDING, STORED, INCOMPLETE }
 

@@ -1,5 +1,5 @@
 // The board's `rec` shell protocol: status lines, checked data lines, and the 12-byte samples.
-// Formats are defined in firmware/bringup/src/logic/rec_format.c.
+// Formats are defined in firmware/recording/bringup/src/logic/rec_format.c.
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);

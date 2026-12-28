@@ -5,7 +5,7 @@
 set -eu
 code=$(cd "$(dirname "$0")/.." && pwd)
 . "$code/scripts/env.sh"
-dir="${1:-$code/firmware/bringup/build/xiao_nrf54l15_nrf54l15_cpuapp}"
+dir="${1:-$code/firmware/recording/bringup/build/xiao_nrf54l15_nrf54l15_cpuapp}"
 ncs west flash -d "$dir" --runner openocd \
 	--config "$code/scripts/openocd/nrf54l15_commit.cfg" \
 	--cmd-load nrf54l-load-commit --verify

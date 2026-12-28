@@ -1,5 +1,5 @@
 .DS_Store
-code/firmware/bringup/build/
+code/firmware/recording/bringup/build/
 code/apps/android/.gradle/
 code/apps/android/build/
 code/apps/android/app/build/
