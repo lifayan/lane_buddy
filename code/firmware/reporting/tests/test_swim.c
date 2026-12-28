@@ -2,9 +2,11 @@
  * Reference numbers are from scipy.signal. */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "swim.h"
 #include "swim_dsp.h"
+#include "swim_events.h"
 #include "swim_orient.h"
 #include "swim_stream.h"
 
@@ -364,6 +366,184 @@ static void spikes_are_counted_per_second(void)
 	CHECK(total == 6 * SWIM_RATE_HZ);
 }
 
+/* A swimmer simulated through the stream: the true orientation q (sensor to world) turns by a
+ * body rate (the stroke) plus a world rate (turning about the vertical); acc is gravity in the
+ * sensor frame, gyr the total body rate. */
+enum seg_kind { SEG_STILL, SEG_SWIM, SEG_TURN };
+struct seg {
+	enum seg_kind kind;
+	float dur;  /* s; swim segments of whole 0.7 Hz cycles (30 s = 21 cycles) */
+	float turn; /* degrees about the vertical, spread over a SEG_TURN */
+};
+
+static void qmul(const float a[4], const float b[4], float out[4])
+{
+	out[0] = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3];
+	out[1] = a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2];
+	out[2] = a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1];
+	out[3] = a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0];
+}
+
+/* the world vector v in the sensor frame: q* v q */
+static void to_sensor(const float q[4], const float v[3], float out[3])
+{
+	const float qc[4] = {q[0], -q[1], -q[2], -q[3]}, vq[4] = {0, v[0], v[1], v[2]};
+	float t[4], r[4];
+
+	qmul(qc, vq, t);
+	qmul(t, q, r);
+	out[0] = r[1];
+	out[1] = r[2];
+	out[2] = r[3];
+}
+
+/* wrist: a fast 12 rad/s half-sine about x for 25% of the cycle, a slow one back for the rest
+ * (no net rotation per cycle); head: 0.6 rad/s sine about x */
+static float stroke_rate(int head, float tau)
+{
+	const float p = 1 / 0.7f, f = 0.25f, w = 12.0f;
+
+	if (head) {
+		return 0.6f * sinf(2 * PI * 0.7f * tau);
+	}
+	if (tau < f * p) {
+		return w * sinf(PI * tau / (f * p));
+	}
+	return -w * f / (1 - f) * sinf(PI * (tau - f * p) / ((1 - f) * p));
+}
+
+/* Resets, feeds the segments (mirror: accel x, gyro y and z negated), steps the events after
+ * every settle step, then finishes. */
+static void run_model(int head, int mirror, const struct seg *segs, int nseg)
+{
+	float q[4] = {1, 0, 0, 0};
+	const float up[3] = {0, 0, 9.8f};
+	const float dt = 1 / FS;
+
+	swim_stream_reset(FS, zero3);
+	swim_events_reset();
+	for (int k = 0; k < nseg; k++) {
+		int n = (int)lrintf(segs[k].dur * FS);
+
+		for (int i = 0; i < n; i++) {
+			float tau = fmodf((float)i / FS, 1 / 0.7f);
+			float body[3] = {0, 0, 0}, world[3] = {0, 0, 0}, wb[3], acc[3], gyr[3];
+
+			if (segs[k].kind == SEG_SWIM) {
+				body[0] = stroke_rate(head, tau);
+			} else if (segs[k].kind == SEG_TURN) {
+				world[2] = segs[k].turn * (PI / 180) / segs[k].dur;
+			}
+			to_sensor(q, world, wb);
+			for (int j = 0; j < 3; j++)
+				gyr[j] = body[j] + wb[j];
+			to_sensor(q, up, acc);
+			if (mirror) {
+				acc[0] = -acc[0];
+				gyr[1] = -gyr[1];
+				gyr[2] = -gyr[2];
+			}
+			if (swim_stream_push(acc, gyr))
+				swim_events_step();
+
+			float a = sqrtf(gyr[0] * gyr[0] + gyr[1] * gyr[1] + gyr[2] * gyr[2]);
+			const float g[3] = {body[0] + wb[0], body[1] + wb[1], body[2] + wb[2]};
+
+			if (a > 0) {
+				float h = a * dt / 2, sn = sinf(h) / a;
+				const float d[4] = {cosf(h), g[0] * sn, g[1] * sn, g[2] * sn};
+				float r[4];
+
+				qmul(q, d, r);
+				for (int j = 0; j < 4; j++)
+					q[j] = r[j];
+			}
+		}
+	}
+	swim_stream_finish();
+	swim_events_finish();
+}
+
+/* still, swim, turn over 4 s, swim, stand 7 s, swim, rest 70 s, swim, still. The turn is 175
+ * degrees, not 180, so that the mirror's sign flip shows. */
+static const struct seg wrist_swim[] = {
+	{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175},  {SEG_SWIM, 30, 0},
+	{SEG_TURN, 7, 0},   {SEG_SWIM, 30, 0}, {SEG_TURN, 70, 0},   {SEG_SWIM, 30, 0},
+	{SEG_STILL, 25, 0},
+};
+#define NSEG(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+static struct swim_event ev_plain[SWIM_MAX_EVENTS];
+static int n_plain;
+
+static void wrist_turn_stop_rest(void)
+{
+	int n;
+
+	run_model(0, 0, wrist_swim, NSEG(wrist_swim));
+	const struct swim_event *ev = swim_final_events(SWIM_POS_WRIST, &n);
+
+	CHECK(n == 3);
+	if (n == 3) {
+		CHECK(ev[0].kind == SWIM_TURN && abs(ev[0].yaw) > 170);
+		CHECK(ev[1].kind == SWIM_STOP && abs(ev[1].yaw) < 10);
+		CHECK(ev[2].kind == SWIM_REST);
+		/* the pauses start at 45, 79 and 116 s; the last cycle peaks 1.25 s before */
+		NEAR(ev[0].end, 43.75f, 0.1f);
+		NEAR(ev[1].end, 77.75f, 0.1f);
+		NEAR(ev[2].end, 114.75f, 0.1f);
+		NEAR(ev[2].next - ev[2].end, 70 + 1 / 0.7f, 0.2f);
+	}
+	for (int i = 0; i < n; i++)
+		ev_plain[i] = ev[i];
+	n_plain = n;
+	CHECK(swim_final_events(SWIM_POS_UNKNOWN, &n) == NULL && n == 0);
+}
+
+static void wrist_turn_is_final_about_16_s_after_push(void)
+{
+	CHECK(n_plain >= 1);
+	for (int i = 0; i < n_plain; i++) {
+		float lag = ev_plain[i].final_at - ev_plain[i].next;
+
+		CHECK(lag >= 10 && lag <= 18);
+	}
+}
+
+static void mirror_gives_same_events(void)
+{
+	int n;
+
+	run_model(0, 1, wrist_swim, NSEG(wrist_swim));
+	const struct swim_event *ev = swim_final_events(SWIM_POS_WRIST, &n);
+
+	CHECK(n == n_plain);
+	for (int i = 0; i < n && i < n_plain; i++) {
+		CHECK(ev[i].kind == ev_plain[i].kind);
+		NEAR(ev[i].end, ev_plain[i].end, 1e-3f);
+		NEAR(ev[i].next, ev_plain[i].next, 1e-3f);
+		CHECK(abs(ev[i].yaw + ev_plain[i].yaw) <= 2);
+	}
+}
+
+static void head_turn_from_heading(void)
+{
+	static const struct seg head_swim[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 180},
+		{SEG_SWIM, 30, 0},  {SEG_STILL, 25, 0},
+	};
+	int n;
+
+	run_model(1, 0, head_swim, NSEG(head_swim));
+	const struct swim_event *ev = swim_final_events(SWIM_POS_HEAD, &n);
+
+	CHECK(n == 1);
+	if (n == 1) {
+		CHECK(ev[0].kind == SWIM_TURN && abs(ev[0].yaw) > 150);
+		CHECK(ev[0].end < 47 && ev[0].next > 47);
+	}
+}
+
 int main(void)
 {
 	butter_low_matches_scipy();
@@ -380,6 +560,10 @@ int main(void)
 	short_recording_finishes_safely();
 	head_yaw_turns_180();
 	spikes_are_counted_per_second();
+	wrist_turn_stop_rest();
+	wrist_turn_is_final_about_16_s_after_push();
+	mirror_gives_same_events();
+	head_turn_from_heading();
 	if (failures) {
 		printf("%d swim test failures\n", failures);
 		return 1;
