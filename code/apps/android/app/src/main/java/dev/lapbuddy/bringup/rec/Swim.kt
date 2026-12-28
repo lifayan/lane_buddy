@@ -170,7 +170,7 @@ class BoardSwim(private val now: () -> Long = System::currentTimeMillis) {
         _state.update { it.copy(note = "", error = null) }
         try {
             val seconds = swimRest(shell, text)
-            _state.update { it.copy(rest = seconds, note = "Rest time saved. It applies from the next recording.") }
+            _state.update { it.copy(rest = seconds, note = "Rest time saved. It applies from the next recording, and to a stored swim if the board restarts.") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

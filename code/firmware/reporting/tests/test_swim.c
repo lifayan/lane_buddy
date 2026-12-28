@@ -664,12 +664,12 @@ static void wrist_long_pauses_are_rests(void)
 	wrist_long_pauses_are_rests_at(FS);
 }
 
-/* A wall turn (175 degrees, then 16 s standing: about 21 s between cycles) under each threshold
- * given to swim_reset: the kind the wrist method gives it. */
-static int turn_of_20_s_kind(float turn_rest_s)
+/* A wall turn (175 degrees, then standing for stand_s; about stand_s + 5 s between cycles) under
+ * each threshold given to swim_reset: the kind the wrist method gives it. */
+static int standing_turn_kind(float stand_s, float turn_rest_s)
 {
-	static const struct seg segs[] = {
-		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175}, {SEG_TURN, 16, 0},
+	const struct seg segs[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175}, {SEG_TURN, stand_s, 0},
 		{SEG_SWIM, 30, 0},  {SEG_STILL, 25, 0},
 	};
 	int n;
@@ -685,6 +685,11 @@ static int turn_of_20_s_kind(float turn_rest_s)
 	return n == 1 ? ev[0].kind : 0;
 }
 
+static int turn_of_20_s_kind(float turn_rest_s)
+{
+	return standing_turn_kind(16, turn_rest_s);
+}
+
 static void turn_rest_threshold_is_configurable(void)
 {
 	CHECK(turn_of_20_s_kind(15) == SWIM_REST);
@@ -694,7 +699,10 @@ static void turn_rest_threshold_is_configurable(void)
 	CHECK(turn_of_20_s_kind(-30) == SWIM_REST);
 	CHECK(turn_of_20_s_kind(NAN) == SWIM_REST);
 	CHECK(turn_of_20_s_kind(INFINITY) == SWIM_REST);
-	/* clamped to 10 .. 60 */
+	/* Clamped to 10 .. 60. The upper bound cannot be seen from outside: a pause with firm cycles
+	 * 25 s or more apart is a rest at any threshold (FIRM_REST_S, and REST_S at 60 s), so
+	 * thresholds above 25 s all behave alike, as for this pause of about 30 s. */
+	CHECK(standing_turn_kind(25, 60) == SWIM_REST);
 	CHECK(turn_of_20_s_kind(1) == SWIM_REST);
 	CHECK(turn_of_20_s_kind(1000) == SWIM_TURN);
 	/* 1 s is 10 s: the ordinary wall turn (about 5 s) stays a turn */

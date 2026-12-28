@@ -538,7 +538,7 @@ export class BoardSession {
       const seconds = await swimRest(this.link, this.ui.rest.value);
       this.boardRest = seconds;
       this.ui.rest.value = seconds;
-      this.ui.reportNote.textContent = 'Rest time saved. It applies from the next recording.';
+      this.ui.reportNote.textContent = 'Rest time saved. It applies from the next recording, and to a stored swim if the board restarts.';
     } catch (e) {
       this.ui.rest.value = this.boardRest ?? ''; // not the value that was refused
       this.showReportError(`Could not set the rest time: ${e.message}.`);

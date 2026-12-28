@@ -85,9 +85,10 @@ within 3 s and strokes within a few.
 script; the builder moves them into `swim.py` too, so offline and board share one definition):
 - Boundaries are turns and rests. A gap of 25 s or more between firm arm cycles is a rest even
   when the pause test didn't see one (the swimmer left the water or stood).
-- Turns less than 10 s apart are one turn. A wall turn lasting 15 s or more (default 15 s, board setting
-  `swim/rest`, 10 to 60; Ryan, 2026-12-29) is a rest (wrist method only; head sets split at the 60 s
-  and 25 s rules) (Ryan, 2026-12-28; `swim.py` has the default as `TURN_REST_S`),
+- Turns less than 10 s apart are one turn. A wall turn lasting the rest threshold or more (default
+  15 s, board setting `swim/rest`, 10 to 60; above 25 s the rule above already makes it a rest) is a
+  rest (wrist method only; head sets split at the 60 s and 25 s rules; `swim.py` has the default as
+  `TURN_REST_S`) (Ryan, 2026-12-29),
   as well as any pause of 60 s or more. A rest absorbs the turns and stops that overlap it (the
   rest's span widens to cover them).
 - A length runs from the first stroke after one boundary to the last stroke before the next.

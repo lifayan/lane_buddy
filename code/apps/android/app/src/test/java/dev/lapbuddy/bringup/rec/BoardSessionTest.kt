@@ -374,7 +374,7 @@ class BoardSessionTest {
             s.setRest("")!!.join()
             assertEquals(15.0, s.swim.value.rest!!, 0.0)
             assertNull(s.swim.value.error)
-            assertEquals("Rest time saved. It applies from the next recording.", s.swim.value.note)
+            assertEquals("Rest time saved. It applies from the next recording, and to a stored swim if the board restarts.", s.swim.value.note)
         }
     }
 
