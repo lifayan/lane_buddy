@@ -147,7 +147,7 @@ static int merge_close(struct span *a, int n)
 
 	sort_spans(a, n);
 	for (int i = 0; i < n; i++) {
-		if (m > 0 && a[i].e - a[m - 1].n < MERGE_S) {
+		if (m > 0 && (double)a[i].e - (double)a[m - 1].n < (double)MERGE_S) {
 			a[m - 1].n = fmaxf(a[m - 1].n, a[i].n);
 		} else {
 			a[m++] = a[i];
@@ -389,32 +389,46 @@ static float reach_back(int ni, int nb, float u)
 	return u;
 }
 
-/* The items not yet consumed (events from ev_from, then long gaps), oldest end first, at most
- * ITEM_MAX; *cap gets the end of the first left out (INFINITY if none). */
+/* Inserts s into items[0..*n), kept sorted by end, at most ITEM_MAX; what falls out lowers *cap. */
+static void keep_item(struct span s, int *n, float *cap)
+{
+	if (*n == ITEM_MAX) {
+		if (s.e >= items[ITEM_MAX - 1].e) {
+			*cap = fminf(*cap, s.e);
+			return;
+		}
+		*cap = fminf(*cap, items[ITEM_MAX - 1].e);
+		(*n)--;
+	}
+	int j = *n - 1;
+
+	while (j >= 0 && items[j].e > s.e) {
+		items[j + 1] = items[j];
+		j--;
+	}
+	items[j + 1] = s;
+	(*n)++;
+}
+
+/* The items not yet consumed (events, in any order, and long gaps), the ITEM_MAX with the
+ * oldest ends, sorted by end; *cap gets the oldest end left out (INFINITY if none). An event is
+ * consumed once it ends at or before the newest emitted boundary's next. */
 static int gather(const struct builder *b, const struct ctx *c, float *cap)
 {
-	int i = b->ev_from, g = 0, n = 0;
+	int n = 0;
 
 	*cap = INFINITY;
-	while (i < c->nev || g < b->ngaps) {
-		struct span s;
+	for (int i = b->ev_from; i < c->nev; i++) {
+		const struct swim_event *e = &c->ev[i];
 
-		if (i < c->nev && c->ev[i].kind != SWIM_TURN && c->ev[i].kind != SWIM_STOP &&
-		    c->ev[i].kind != SWIM_REST) {
-			i++;
+		if ((e->kind != SWIM_TURN && e->kind != SWIM_STOP && e->kind != SWIM_REST) ||
+		    (b->prev_kind != B_START && e->end <= b->prev_next)) {
 			continue;
 		}
-		if (g >= b->ngaps || (i < c->nev && c->ev[i].end <= b->gaps[g].e)) {
-			s = (struct span){c->ev[i].end, c->ev[i].next, c->ev[i].kind};
-			i++;
-		} else {
-			s = b->gaps[g++];
-		}
-		if (n == ITEM_MAX) {
-			*cap = s.e;
-			break;
-		}
-		items[n++] = s;
+		keep_item((struct span){e->end, e->next, e->kind}, &n, cap);
+	}
+	for (int g = 0; g < b->ngaps; g++) {
+		keep_item(b->gaps[g], &n, cap);
 	}
 	return n;
 }
@@ -429,22 +443,34 @@ static void advance(struct builder *b, const struct ctx *c, bool at_end, float u
 		int ni = gather(b, c, &cap), nb = build_bounds(ni), done = 0;
 		/* unknown from u on: events not yet final, items left out of this build, and (while
 		 * streaming) gaps not yet decided, which start at or after the newest settled cycle */
-		float u = fminf(horizon, cap);
+		float known = horizon;
 
 		if (!at_end) {
-			u = fminf(u, newest_settled(c, upto - c->lag));
+			known = fminf(known, newest_settled(c, upto - c->lag));
 		}
-		u = reach_back(ni, nb, u);
+		float u = reach_back(ni, nb, fminf(known, cap));
+		/* nothing at or after u merges with a boundary MERGE_S or more before it (Python's
+		 * test, e - n < 10, in double) */
 		for (; done < nb; done++) {
 			const struct span *bd = &bounds[done];
 
-			if (bd->n + MERGE_S + FIN_TOL > u) {
+			if ((double)u - (double)bd->n < (double)MERGE_S) {
 				break;
 			}
 			emit(b, c, bd);
 		}
-		if (cap == INFINITY || done == 0) {
-			break; /* every item was in, or no progress: the rest waits */
+		if (cap == INFINITY) {
+			break; /* every item was in: the rest waits for what is unknown */
+		}
+		if (done == 0) {
+			if (!at_end || nb == 0 ||
+			    (double)reach_back(ni, nb, known) - (double)bounds[0].n < (double)MERGE_S) {
+				break; /* waits for more to become final, or for the next gap batch */
+			}
+			/* a chain of merges longer than ITEM_MAX items reaches back to the first
+			 * boundary: it cannot be decided within the build, so emit it and say so */
+			b->truncated = true;
+			emit(b, c, &bounds[0]);
 		}
 	}
 }
@@ -604,7 +630,8 @@ void swim_lengths_step(float now, bool at_end)
 		enum swim_pos m = k == 0 ? SWIM_POS_WRIST : SWIM_POS_HEAD;
 		struct builder *b = &L.b[k];
 		struct ctx c = {m, NULL, 0, {NULL, 0, NULL, b->cyc.total}, now, {NULL, NULL}, 0, 0};
-		float horizon = swim_events_pending(m);
+		/* a wrist event's end can lie TOL before its pause's start s: keep FIN_TOL clear */
+		float horizon = swim_events_pending(m) - FIN_TOL;
 
 		c.ev = swim_final_events(m, &c.nev);
 		c.cyc.ring = k == 0 ? swim_wrist_firm() : swim_head_roll();

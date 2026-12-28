@@ -63,7 +63,8 @@ enum swim_pos swim_position(void);
 /* The final lengths of a method (SWIM_POS_WRIST or SWIM_POS_HEAD), oldest first; returns their
  * count (0 and *out NULL for any other method). */
 int swim_lengths(enum swim_pos method, const struct swim_length **out);
-/* Whether a method's lengths stopped at SWIM_MAX_LENGTHS (or its events at SWIM_MAX_EVENTS). */
+/* Whether a method's lengths stopped at SWIM_MAX_LENGTHS (or its events at SWIM_MAX_EVENTS), or
+ * a boundary had to be decided without all it depends on (a merge chain over too many items). */
 bool swim_truncated(enum swim_pos method);
 /* The gyro bias in use now (rad/s). */
 void swim_get_bias(float out[3]);

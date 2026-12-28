@@ -36,9 +36,11 @@ enum swim_pos swim_lengths_position(void);
 int swim_lengths_get(enum swim_pos method, const struct swim_length **out);
 bool swim_lengths_truncated(enum swim_pos method);
 
-/* build_lengths over a whole recording at once: ev the events (oldest first), cyc the cycle times
+/* build_lengths over a whole recording at once: ev the events (any order), cyc the cycle times
  * (ascending). Writes at most max lengths to out and returns their count; *truncated tells if
- * there were more. stroke is unknown, breaths -1 and final_at 0 (no stream behind them). */
+ * there were more, or if a chain of merges spanning more than one build's items (48) had to be
+ * cut, so a boundary may differ from build_lengths. stroke is unknown, breaths -1 and final_at 0
+ * (no stream behind them). */
 int swim_build_lengths(const struct swim_event *ev, int nev, const float *cyc, int ncyc,
 		       struct swim_length *out, int max, bool *truncated);
 
