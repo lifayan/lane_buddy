@@ -414,19 +414,19 @@ static float stroke_rate(int head, float tau)
 
 /* Resets, feeds the segments (mirror: accel x, gyro y and z negated), steps the events after
  * every settle step, then finishes. */
-static void run_model(int head, int mirror, const struct seg *segs, int nseg)
+static void run_model(float rate, int head, int mirror, const struct seg *segs, int nseg)
 {
 	float q[4] = {1, 0, 0, 0};
 	const float up[3] = {0, 0, 9.8f};
-	const float dt = 1 / FS;
+	const float dt = 1 / rate;
 
-	swim_stream_reset(FS, zero3);
+	swim_stream_reset(rate, zero3);
 	swim_events_reset();
 	for (int k = 0; k < nseg; k++) {
-		int n = (int)lrintf(segs[k].dur * FS);
+		int n = (int)lrintf(segs[k].dur * rate);
 
 		for (int i = 0; i < n; i++) {
-			float tau = fmodf((float)i / FS, 1 / 0.7f);
+			float tau = fmodf((float)i / rate, 1 / 0.7f);
 			float body[3] = {0, 0, 0}, world[3] = {0, 0, 0}, wb[3], acc[3], gyr[3];
 
 			if (segs[k].kind == SEG_SWIM) {
@@ -476,11 +476,11 @@ static const struct seg wrist_swim[] = {
 static struct swim_event ev_plain[SWIM_MAX_EVENTS];
 static int n_plain;
 
-static void wrist_turn_stop_rest(void)
+static void wrist_turn_stop_rest_at(float rate)
 {
 	int n;
 
-	run_model(0, 0, wrist_swim, NSEG(wrist_swim));
+	run_model(rate, 0, 0, wrist_swim, NSEG(wrist_swim));
 	const struct swim_event *ev = swim_final_events(SWIM_POS_WRIST, &n);
 
 	CHECK(n == 3);
@@ -492,12 +492,20 @@ static void wrist_turn_stop_rest(void)
 		NEAR(ev[0].end, 43.75f, 0.1f);
 		NEAR(ev[1].end, 77.75f, 0.1f);
 		NEAR(ev[2].end, 114.75f, 0.1f);
+		for (int i = 0; i < 3; i++)
+			CHECK(ev[i].final_at - ev[i].next >= 10 && ev[i].final_at - ev[i].next <= 18);
 		NEAR(ev[2].next - ev[2].end, 70 + 1 / 0.7f, 0.2f);
 	}
 	for (int i = 0; i < n; i++)
 		ev_plain[i] = ev[i];
 	n_plain = n;
 	CHECK(swim_final_events(SWIM_POS_UNKNOWN, &n) == NULL && n == 0);
+}
+
+static void wrist_turn_stop_rest(void)
+{
+	wrist_turn_stop_rest_at(52.0f);
+	wrist_turn_stop_rest_at(FS); /* last: the tests below compare with it */
 }
 
 static void wrist_turn_is_final_about_16_s_after_push(void)
@@ -514,7 +522,7 @@ static void mirror_gives_same_events(void)
 {
 	int n;
 
-	run_model(0, 1, wrist_swim, NSEG(wrist_swim));
+	run_model(FS, 0, 1, wrist_swim, NSEG(wrist_swim));
 	const struct swim_event *ev = swim_final_events(SWIM_POS_WRIST, &n);
 
 	CHECK(n == n_plain);
@@ -534,7 +542,7 @@ static void head_turn_from_heading(void)
 	};
 	int n;
 
-	run_model(1, 0, head_swim, NSEG(head_swim));
+	run_model(FS, 1, 0, head_swim, NSEG(head_swim));
 	const struct swim_event *ev = swim_final_events(SWIM_POS_HEAD, &n);
 
 	CHECK(n == 1);

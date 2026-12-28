@@ -16,7 +16,6 @@
 #define MERGE_S 10.0f   /* pauses (turns) this close are one */
 #define SPAN_S 30.0f    /* wrist: a merged pause stays shorter than this */
 #define SWIM_WIN_S 10.0f /* swimming is checked over this long each side */
-#define WINDOW_S 180.0f /* the wrist finder looks back this far at most */
 #define YAW_HIST_S 119.5f /* swim_head_yaw_median keeps 120 s */
 #define HEAD_WINDOW_S 100.0f /* the head finder: every yaw it reads stays in that history */
 #define DECIDE_S 10.0f  /* a pause is decided once this much after it has settled */
@@ -27,11 +26,14 @@
 #define PI_F 3.14159265358979f
 
 /* An event as a finder decides it, with what the finalisation needs: the span [s, x] it covers
- * (a wrist pause can merge several gaps) and whether it is a head scan turn. */
+ * (a wrist pause can merge several gaps), whether it is a head scan turn, and whether a wrist
+ * pause still waits for firm cycles after it. A wrist pause that is no event (yet) is kept with
+ * kind 0: it must be decided before any later pause, as it may still become one. */
 struct run_ev {
 	struct swim_event ev;
 	float s, x;
-	bool scan;
+	float n0; /* the end of its first gap: two wrist pauses can start at the same cycle */
+	bool scan, wait;
 };
 
 /* A peak ring as a plain array of its first m entries (those up to upto). */
@@ -43,7 +45,8 @@ struct pk {
 struct method_state {
 	struct swim_event fin[SWIM_MAX_EVENTS];
 	int n;
-	float s, x; /* span of the newest final event */
+	bool have;      /* s, n0 and x are set */
+	float s, n0, x; /* the newest decided pause (wrist) or final event (head) */
 };
 
 static struct {
@@ -137,12 +140,13 @@ static float turn_of(float a, float b, float c, float d)
 	return wrap180(swim_head_yaw_median(c, d) - swim_head_yaw_median(a, b));
 }
 
-static int push_run(int n, float e, float nx, uint8_t kind, float yaw, float s, float x, bool scan)
+static int push_run(int n, float e, float nx, uint8_t kind, float yaw, float s, float x, bool scan,
+		    bool wait)
 {
 	if (n >= RUN_MAX) {
 		return n;
 	}
-	run[n] = (struct run_ev){{e, nx, kind, round_deg(yaw), 0}, s, x, scan};
+	run[n] = (struct run_ev){{e, nx, kind, round_deg(yaw), 0}, s, x, x, scan, wait};
 	return n + 1;
 }
 
@@ -177,7 +181,8 @@ static void longest_gap(const struct pk *l, float s, float x, float *len, float 
 }
 
 /* Decides one merged wrist pause [s, x] (find_events_wrist's loop over pauses). */
-static int wrist_pause(int n, const struct pk *loose, const struct pk *firm, float s, float x)
+static int wrist_pause(int n, const struct pk *loose, const struct pk *firm, float s, float n0,
+		       float x)
 {
 	float len = -1, e = s, nx = x;
 
@@ -196,7 +201,12 @@ static int wrist_pause(int n, const struct pk *loose, const struct pk *firm, flo
 			after[na++] = j;
 		}
 	}
+	/* the first K_CYCLES firm cycles after the pause count however late they come */
+	bool wait = nb >= 2 && na < K_CYCLES;
+
 	if (nb < 2 || na < 2) {
+		n = push_run(n, e, nx, 0, NAN, s, x, false, wait);
+		run[n - 1].n0 = n0;
 		return n;
 	}
 	float zr = 0, zi = 0;
@@ -223,9 +233,8 @@ static int wrist_pause(int n, const struct pk *loose, const struct pk *firm, flo
 		       : fabsf(dy) > TURN_DEG  ? SWIM_TURN
 		       : firm_gap >= STOP_S    ? SWIM_STOP
 					       : 0;
-	if (kind) {
-		n = push_run(n, e, nx, kind, dy, s, x, false);
-	}
+	n = push_run(n, e, nx, kind, dy, s, x, false, wait);
+	run[n - 1].n0 = n0;
 	return n;
 }
 
@@ -265,7 +274,7 @@ static int wrist_run(float upto, float e_lo, float n_lo)
 	bool hl = next_cand(&loose, &loose, &jl, e_lo, n_lo, GAP_S, &le, &ln);
 	bool hf = next_cand(&firm, &loose, &jf, e_lo, n_lo, STOP_S, &fe, &fn);
 	bool open = false;
-	float s = 0, x = 0;
+	float s = 0, n0 = 0, x = 0;
 	int n = 0;
 
 	while (hl || hf) { /* the two candidate lists merged in (e, n) order */
@@ -285,15 +294,16 @@ static int wrist_run(float upto, float e_lo, float n_lo)
 			x = fmaxf(nx, x);
 		} else {
 			if (open) {
-				n = wrist_pause(n, &loose, &firm, s, x);
+				n = wrist_pause(n, &loose, &firm, s, n0, x);
 			}
 			open = true;
 			s = e;
+			n0 = nx;
 			x = nx;
 		}
 	}
 	if (open) {
-		n = wrist_pause(n, &loose, &firm, s, x);
+		n = wrist_pause(n, &loose, &firm, s, n0, x);
 	}
 	return n;
 }
@@ -361,9 +371,9 @@ static int head_run(float upto, float lo, bool advance)
 		float dy = e - 5 < oldest ? NAN : turn_of(e - 5, e, nx, nx + 5);
 
 		if (nx - e >= REST_S) {
-			n = push_run(n, e, nx, SWIM_REST, dy, e, nx, false);
+			n = push_run(n, e, nx, SWIM_REST, dy, e, nx, false, false);
 		} else if (fabsf(dy) > TURN_DEG) {
-			n = push_run(n, e, nx, SWIM_TURN, dy, e, nx, false);
+			n = push_run(n, e, nx, SWIM_TURN, dy, e, nx, false, false);
 		}
 	}
 	for (int j = j0; j + 1 < l.m; j++) { /* stops: firm gaps (the same list here) */
@@ -377,14 +387,16 @@ static int head_run(float upto, float lo, bool advance)
 		}
 		float dy = turn_of(e - 5, e, nx, nx + 5);
 
-		n = push_run(n, e, nx, fabsf(dy) > TURN_DEG ? SWIM_TURN : SWIM_STOP, dy, e, nx, false);
+		uint8_t kind = fabsf(dy) > TURN_DEG ? SWIM_TURN : SWIM_STOP;
+
+		n = push_run(n, e, nx, kind, dy, e, nx, false, false);
 	}
 
 	/* turns with no pause: the heading 7..2 s before against 2..7 s after, while swimming */
 	float anchor = st.have_anchor ? st.anchor : at(&l, 0) + 8;
 	float t_end = at(&l, l.m - 1) - 8, from = lo;
 
-	if (st.head.n > 0 && st.head.x + MERGE_S > from) {
+	if (st.head.have && st.head.x + MERGE_S > from) {
 		from = st.head.x + MERGE_S;
 	}
 	int32_t k = from > anchor ? (int32_t)floorf((from - anchor) / SCAN_STEP_S) : 0;
@@ -421,7 +433,7 @@ static int head_run(float upto, float lo, bool advance)
 			continue;
 		}
 		moving = false;
-		n = push_run(n, t, t, SWIM_TURN, dy, t, t, true);
+		n = push_run(n, t, t, SWIM_TURN, dy, t, t, true, false);
 	}
 
 	/* sort by (end, next), then merge turns less than 10 s apart */
@@ -488,16 +500,8 @@ static bool wrist_final(const struct run_ev *r, float upto)
 	const struct pk *lists[2] = {&loose, &firm};
 	const float min_s[2] = {GAP_S, STOP_S};
 	float len = r->ev.next - r->ev.end, reach = r->x;
-	int after = 0;
 
-	if (upto < r->ev.next + SWIM_WIN_S) {
-		return false;
-	}
-	/* the yaw uses the first K_CYCLES firm cycles after the pause, however late */
-	for (int j = lower(&firm, r->ev.next - TOL); j < firm.m && after < K_CYCLES; j++) {
-		after += q_usable(firm_q(&firm, j));
-	}
-	if (after < K_CYCLES && upto < r->x + REST_S) {
+	if (r->wait || upto < r->ev.next + SWIM_WIN_S) {
 		return false;
 	}
 	bool tail = false; /* an open gap after x that may merge and carry the pause on */
@@ -540,8 +544,10 @@ static bool wrist_final(const struct run_ev *r, float upto)
 				}
 				bool decided = b + DECIDE_S <= upto;
 
-				if (b - a < min_s[i] || (decided && inside)) {
-					continue; /* no pause, or in the run already */
+				/* a decided gap is in the run already, unless undecided gaps may yet
+				 * carry the pause on to it */
+				if (b - a < min_s[i] || (decided && (inside || reach <= r->x))) {
+					continue;
 				}
 				if (decided ? !candidate(&loose, a, b, min_s[i])
 					    : never_candidate(&loose, a, b, false, upto)) {
@@ -585,7 +591,8 @@ static bool head_gap_matters(const struct pk *l, float a, float b, bool open, fl
 		return false;
 	}
 	/* the turn test needs the heading to 5 s after the gap */
-	bool turn = len < REST_S && (open || b + 5 > upto || fabsf(turn_of(a - 5, a, b, b + 5)) > TURN_DEG);
+	bool turn = len < REST_S &&
+		    (open || b + 5 > upto || fabsf(turn_of(a - 5, a, b, b + 5)) > TURN_DEG);
 	bool rest = open || len >= REST_S;
 	bool stop = len < REST_S && (open || len >= STOP_S);
 
@@ -630,25 +637,27 @@ static bool is_final(const struct run_ev *r, float upto, int method)
 
 static int find(int method, float upto, bool advance)
 {
-	float lo = upto - WINDOW_S;
-
 	if (method == SWIM_POS_WRIST) {
-		/* from the newest final pause on, re-merged so that it can still grow */
+		/* from the newest decided pause on (re-merged, so that it can still grow), else from
+		 * the oldest peak in the rings */
 		const struct method_state *m = &st.wrist;
 
-		return m->n > 0 ? wrist_run(upto, m->s, fminf(lo, m->s - 1)) : wrist_run(upto, -INFINITY, lo);
+		return wrist_run(upto, m->have ? m->s : -INFINITY, -INFINITY);
 	}
-	lo = upto - HEAD_WINDOW_S;
-	return head_run(upto, st.head.n > 0 && st.head.x > lo ? st.head.x : lo, advance);
+	float lo = upto - HEAD_WINDOW_S;
+
+	return head_run(upto, st.head.have && st.head.x > lo ? st.head.x : lo, advance);
 }
 
 static int copy_out(int n, struct swim_event *out, int max)
 {
-	int c = n < max ? n : max;
+	int c = 0;
 
-	for (int i = 0; i < c; i++) {
-		out[i] = run[i].ev;
-		out[i].final_at = 0;
+	for (int i = 0; i < n && c < max; i++) {
+		if (run[i].ev.kind) {
+			out[c] = run[i].ev;
+			out[c++].final_at = 0;
+		}
 	}
 	return c;
 }
@@ -673,16 +682,22 @@ static void freeze(int method, float upto, float now, bool at_end)
 	for (int i = 0; i < n && m->n < SWIM_MAX_EVENTS; i++) {
 		const struct run_ev *r = &run[i];
 
-		if (m->n > 0 && r->s <= m->s + 1e-3f) {
-			continue; /* the newest final pause, or older */
+		bool older = r->s < m->s - 1e-3f || (r->s <= m->s + 1e-3f && r->n0 <= m->n0 + 1e-3f);
+
+		if (m->have && older) {
+			continue; /* the newest decided pause (by its first gap), or older */
 		}
 		if (!at_end && !is_final(r, upto, method)) {
 			break;
 		}
-		m->fin[m->n] = r->ev;
-		m->fin[m->n].final_at = now;
-		m->n++;
+		if (r->ev.kind) {
+			m->fin[m->n] = r->ev;
+			m->fin[m->n].final_at = now;
+			m->n++;
+		}
+		m->have = true;
 		m->s = r->s;
+		m->n0 = r->n0;
 		m->x = r->x;
 	}
 }

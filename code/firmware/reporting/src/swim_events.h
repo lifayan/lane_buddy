@@ -2,15 +2,17 @@
  * code/scripts/swim/swim.py: find_events_wrist (the wrist orientation at firm arm cycles) and
  * find_events (head roll peaks as the cycles, the head yaw as the heading).
  *
- * After every settle step the finders re-run over a trailing window (wrist: 180 s, but always
- * from the newest final pause on, so that it can keep merging gaps; head: 100 s, from the newest
- * final event's next, as the head yaw is kept 120 s) and the events that can no longer change
+ * After every settle step the finders re-run over a trailing window (wrist: from the newest
+ * decided pause on, so that it can keep merging gaps, else from the oldest peak in the rings;
+ * head: 100 s, from the newest final event's next, as the head yaw is kept 120 s) and the
+ * events that can no longer change
  * are appended, oldest first, to a frozen list per method. An event is final once the settle
  * line is 10 s past its next (22 s past a head scan turn), and no gap between cycles that is
  * still undecided (its end, or the 10 s after it, not settled) could change it:
  *  - wrist: merge into the pause and be at least as long as its own gap, or start inside the
- *    pause and split it; also the first 3 firm cycles after the pause have settled (or 60 s
- *    have passed), as its yaw uses them;
+ *    pause and split it; also the first 3 firm cycles after the pause have settled, however
+ *    late, as its yaw uses them. A pause that is no event is decided the same way before any
+ *    later one, as it may still become one;
  *  - head: become a turn less than 10 s after a turn, a turn or rest within 2 s of a stop, or
  *    any event within 10 s of a scan turn.
  * Gaps that can no longer be pause candidates (no swimming before them, or cycles 4 s apart
