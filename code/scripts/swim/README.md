@@ -38,7 +38,7 @@ wall touch and mid-pool stop, with the clip time and both board times.
 ## 3. Analyse
 
 ```sh
-python3 swim.py detect <folder>    # bouts, pauses, head turn angle, stroke type; checks labels
+python3 swim.py detect <folder>    # bouts, stroke type, wall turns and stops; checks labels
 python3 swim.py plot   <folder>    # labels over both boards -> labels_overlay.png
 ```
 
@@ -48,13 +48,24 @@ What `detect` does:
   neighbouring periods.
 - **Stroke type:** head |gyro| 95th percentile above 2.5 rad/s means front crawl (breathing
   spikes); a flat head means backstroke.
-- **Turn vs stop:** head yaw about gravity, with the gyro bias removed (the bias comes from the
-  stillest 10 s of the recording). Compare the 6 s before a pause with the 6 s after it:
-  more than 90° means a turn.
+- **Heading:** head yaw about gravity, with the gyro bias removed (the bias comes from the
+  stillest 10 s of the recording).
+- **Turns, stops and rests** (`find_events`): a pause in the arm cycles with swimming on both
+  sides (4 cycles in 10 s, none more than 4 s apart). Heading 5 s after vs 5 s before: more
+  than 100° is a wall turn, a pause of 60 s or more is a rest, otherwise a stop (at least 5 s
+  between firm cycles, since arm movements while standing are weaker). A quick turn with no
+  pause is found by scanning the heading while swimming (more than 120° across 2–7 s). Turns
+  less than 10 s apart are merged.
+- With `labels.csv`, each labelled touch or stop is printed next to what was detected.
+- Writes `bouts.json` with `bouts` and `events`.
 
-**Status (26 Dec):** stroke counts and stroke type are reliable. Turn vs stop fitted the 3 filmed
-turns, but that is too few to trust. Film about 20 wall turns plus a few mid-pool stops before
-tuning it.
+**Status (28 Dec):** stroke counts and stroke type are reliable. On the filmed swims of 26 and
+28 Dec, 21 of 22 wall turns and 3 of 3 mid-length stops were found, each turn once. Wall turns
+measured 102–179°, stops under 66°. Known gaps:
+- a change from front crawl to backstroke during a rest at the wall was called a stop (the
+  heading doesn't follow a flip from front to back);
+- turning away from the wall before the first push-off counts as a turn;
+- a swim that ends at the side a few metres after a turn shows as that turn, not a stop.
 
 Needs `numpy scipy matplotlib pillow`. On macOS, use a venv built from `/usr/bin/python3`; the
 Nordic toolchain's Python can't import numpy.

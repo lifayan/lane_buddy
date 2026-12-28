@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """First-pass swim analysis for a recording folder (board CSVs + sync.json [+ labels.csv]).
 
-    swim.py detect <folder>   stroke bouts, pauses, head turn angle and stroke type, per bout
+    swim.py detect <folder>   stroke bouts and stroke type, then wall turns and mid-length stops
     swim.py plot   <folder>   labels.csv drawn over both boards' gyro -> <folder>/labels_overlay.png
 
 <folder>/sync.json names the boards and where they were worn:
@@ -97,6 +97,65 @@ def split_bouts(pt, min_cycles=5):
     return [b for b in np.split(pt, cuts) if len(b) >= min_cycles]
 
 
+def find_events(wrist, head, turn_deg=100, stop_s=5.0, rest_s=60.0):
+    """Wall turns, mid-length stops and rests, in wrist seconds: list of (end, next, kind, yaw).
+
+    - Swimming: at least 4 arm cycles in 10 s, none more than 4 s apart (loose peaks).
+    - A pause is a gap between arm cycles with swimming on both sides. It is a turn when the
+      head's heading 5 s after it differs from 5 s before it by more than turn_deg, a rest
+      when it lasts rest_s or more, otherwise a stop. Stops use firm peaks only (arm movements
+      while standing are weaker), so they must last stop_s.
+    - A turn with no pause in the strokes (a quick open turn) is found by scanning the heading
+      while swimming: 7..2 s before vs 2..7 s after, more than 120 degrees.
+    Tested on 26 and 28 Dec 2026: 21 of 22 filmed wall turns and 3 of 3 mid-length stops. The
+    miss was a change from front crawl to backstroke during a rest at the wall.
+    """
+    g = lowpass(np.linalg.norm(wrist[:, 4:7], axis=1), 1.0)
+    loose, _ = find_peaks(g, distance=int(0.9 * FS), prominence=0.8, height=2.0)
+    firm, _ = find_peaks(g, distance=int(0.9 * FS), prominence=2.0, height=4.0)
+    pl, pf = wrist[loose, 0], wrist[firm, 0]
+
+    def swimming(a, b):
+        q = pl[(pl >= a) & (pl <= b)]
+        return len(q) >= 4 and np.diff(q).max() < 4.0
+
+    def turn_of(a, b, c, d):
+        return ((head.median_yaw(c, d) - head.median_yaw(a, b) + 180) % 360) - 180
+
+    out = []
+    for e, n in zip(pl, pl[1:]):
+        if n - e < 2.0 or not (swimming(e - 10, e) and swimming(n, n + 10)):
+            continue
+        dy = turn_of(e - 5, e, n, n + 5)
+        if n - e >= rest_s:
+            out.append((e, n, "rest", dy))
+        elif abs(dy) > turn_deg:
+            out.append((e, n, "turn", dy))
+    for e, n in zip(pf, pf[1:]):
+        if not (stop_s <= n - e < rest_s) or not (swimming(e - 10, e) and swimming(n, n + 10)):
+            continue
+        if any(a - 2 <= e <= b + 2 or a - 2 <= n <= b + 2 for a, b, *_ in out):
+            continue
+        dy = turn_of(e - 5, e, n, n + 5)
+        out.append((e, n, "turn" if abs(dy) > turn_deg else "stop", dy))
+    for t in np.arange(pl[0] + 8, pl[-1] - 8, 0.5):
+        if any(a - 10 <= t <= b + 10 for a, b, *_ in out):
+            continue
+        dy = turn_of(t - 7, t - 2, t + 2, t + 7)
+        if abs(dy) > 120 and swimming(t - 10, t - 2) and swimming(t + 2, t + 10):
+            out.append((t, t, "turn", dy))
+    # one turn often holds several short gaps: merge turns less than 10 s apart, then
+    # measure the heading across the whole merged pause
+    merged = []
+    for e, n, k, dy in sorted(out):
+        if merged and k == "turn" and merged[-1][2] == "turn" and e - merged[-1][1] < 10:
+            e0 = merged[-1][0]
+            merged[-1] = (e0, n, "turn", turn_of(e0 - 5, e0, n, n + 5))
+        else:
+            merged.append((e, n, k, dy))
+    return [(float(e), float(n), k, int(round(dy))) for e, n, k, dy in merged]
+
+
 class Head:
     """Head board in wrist time: yaw about gravity (bias removed) and breathing-spike level."""
 
@@ -107,6 +166,10 @@ class Head:
         g = data[:, 4:7] - gyro_bias(data)
         self.yaw = np.cumsum(np.sum(g * grav, axis=1)) / FS * 180 / np.pi
         self.mag = np.linalg.norm(data[:, 4:7], axis=1)
+
+    def median_yaw(self, a, b):
+        m = (self.t >= a) & (self.t < b)
+        return np.median(self.yaw[m]) if m.any() else np.nan
 
     def mean_yaw(self, a, b):
         m = (self.t >= a) & (self.t < b)
@@ -144,15 +207,22 @@ def detect(folder):
                 line += f"{row['pause']:6.1f}"
         print(line)
         rows.append(row)
-    if labels:
-        print("\nlabels vs detected pauses (wrist time):")
+    events = []
+    if head:
+        events = find_events(boards["wrist"]["data"], head)
+        print(f"\nturns, stops and rests (wrist time; {sum(k == 'turn' for *_, k, _ in events)} turns):")
+        for e, n, k, dy in events:
+            print(f"  {e:7.1f} -> {n:7.1f}  {n - e:5.1f} s  yaw {dy:+4d}  {k}")
+    if labels and events:
+        print("\nlabels vs detected events (wrist time, within 8 s):")
         for l in labels:
             if l["event"] in ("touch", "stop"):
                 x = float(l["wrist_s"])
-                near = [r for r in rows if "pause" in r and r["end"] - 3 <= x <= r["end"] + r["pause"] + 3]
-                got = f"pause {near[0]['pause']:.1f}s yaw {near[0].get('yaw', '?')}" if near else "no pause found"
+                near = [ev for ev in events if ev[0] - 8 <= x <= ev[1] + 8]
+                got = ", ".join(f"{k} yaw {dy:+d}" for *_, k, dy in near) or "nothing found"
                 print(f"  {x:8.1f} {l['swimmer']:6} {l['event']:5} {l['stroke']:4} -> {got}")
-    json.dump(rows, open(os.path.join(folder, "bouts.json"), "w"), indent=1)
+    out = dict(bouts=rows, events=[dict(end=e, next=n, kind=k, yaw=dy) for e, n, k, dy in events])
+    json.dump(out, open(os.path.join(folder, "bouts.json"), "w"), indent=1)
     print(f"\nwrote {os.path.join(folder, 'bouts.json')}")
 
 
