@@ -1,15 +1,82 @@
-/* On-board swim analysis: sizes shared by the library's parts. Plain C11, no Zephyr. */
+/* On-board swim analysis: the public API and the sizes shared by the library's parts.
+ * Plain C11, no Zephyr, no malloc. One analysis at a time (static state, no locking).
+ *
+ * Feed it the samples of a recording; it finds wall turns, stops and rests and builds lengths by
+ * two methods side by side (the wrist's arm cycles and orientation, the head's roll and heading),
+ * decides from the motion which position the board is worn in, and gives the report lines. Times
+ * are seconds since the first sample (sample index / rate). */
 #ifndef SWIM_H
 #define SWIM_H
 
-#define SWIM_RATE_HZ 104
+#include <stdbool.h>
+#include <stdint.h>
+
+#define SWIM_RATE_HZ 104     /* the nominal recording rate */
+#define SWIM_MAX_RATE_HZ 110 /* buffers are sized for this; a board's real rate may be 2% fast */
 #define SWIM_BUF_S 20
 #define SWIM_SETTLE_S 6
 #define SWIM_STEP_S 1
 #define SWIM_MAX_PEAKS 256
-#define SWIM_MAX_EVENTS 128
+#define SWIM_MAX_EVENTS 256 /* per method: turns, stops and rests; more than the lengths */
 #define SWIM_MAX_LENGTHS 200
 
 enum swim_pos { SWIM_POS_UNKNOWN, SWIM_POS_WRIST, SWIM_POS_HEAD };
+
+enum swim_stroke { SWIM_STROKE_UNKNOWN, SWIM_STROKE_FREE, SWIM_STROKE_BACK };
+
+/* One length: from the first cycle after one boundary (turn or rest) to the last cycle before
+ * the next. set counts from 1 and goes up after every rest; cycles are arm cycles (wrist firm
+ * peaks, head roll peaks), strokes are twice that; full when both boundaries are turns; stops
+ * strictly inside; stroke an enum swim_stroke; breaths counted on the head, -1 on the wrist;
+ * final_at the time of the newest sample fed when the length became final. */
+struct swim_length {
+	uint16_t set;
+	float start, end;
+	uint16_t cycles;
+	bool full;
+	uint8_t stops;
+	uint8_t stroke;
+	int16_t breaths;
+	float final_at;
+};
+
+/* rate_hz: the board's real sample rate (nominal x its clock factor), 1 .. SWIM_MAX_RATE_HZ.
+ * bias: gyro bias (rad/s) to use until the stream measures one. on_length (may be NULL): called
+ * once per length as it becomes final, by either method (method is an enum swim_pos), from
+ * inside swim_feed or swim_finish. */
+struct swim_cfg {
+	float rate_hz;
+	float bias[3];
+	void (*on_length)(int method, const struct swim_length *l);
+};
+
+/* Starts a new analysis. */
+void swim_reset(const struct swim_cfg *c);
+/* One sample: acc in m/s^2, gyr in rad/s. */
+void swim_feed(const float acc[3], const float gyr[3]);
+/* Settles and finalises everything up to the last sample; feed nothing after it. */
+void swim_finish(void);
+/* Samples fed since swim_reset. */
+uint32_t swim_samples(void);
+/* The position decided from the motion; SWIM_POS_UNKNOWN until it settles. Once set it stays. */
+enum swim_pos swim_position(void);
+/* The final lengths of a method (SWIM_POS_WRIST or SWIM_POS_HEAD), oldest first; returns their
+ * count (0 and *out NULL for any other method). */
+int swim_lengths(enum swim_pos method, const struct swim_length **out);
+/* Whether a method's lengths stopped at SWIM_MAX_LENGTHS (or its events at SWIM_MAX_EVENTS). */
+bool swim_truncated(enum swim_pos method);
+/* The gyro bias in use now (rad/s). */
+void swim_get_bias(float out[3]);
+
+/* The report as lines (no newline), each passed to emit, with the settled position's lengths:
+ *   swim position wrist|head|?
+ *   swim pool 50 m                      (or: swim pool unset)
+ *   swim len 1: set 1, 180.7 s, 65.7 s, 74 strokes, full, stops 0, stroke freestyle[, breaths
+ *     21][, 50 m]
+ *   swim end 9 lengths, 8 full[, 527 m], dropped 0[, truncated]
+ * pool_m <= 0 means unset; dropped is the count of samples the caller could not feed. Returns
+ * the number of lines. */
+int swim_report(void (*emit)(const char *line, void *ctx), void *ctx, float pool_m,
+		uint32_t dropped);
 
 #endif

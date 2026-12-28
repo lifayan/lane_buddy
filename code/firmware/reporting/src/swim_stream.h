@@ -4,8 +4,8 @@
  * ring's window two-way and settles everything older than SWIM_SETTLE_S: results before the
  * settle line no longer change. Times are seconds since the first sample.
  *
- * One stream at a time (static state, no locking). rate_hz is 1 .. SWIM_RATE_HZ (buffers are
- * sized for SWIM_RATE_HZ; a rate outside that is clamped into it). */
+ * One stream at a time (static state, no locking). rate_hz is 1 .. SWIM_MAX_RATE_HZ (buffers
+ * are sized for SWIM_MAX_RATE_HZ; a rate outside that is clamped into it). */
 #ifndef SWIM_STREAM_H
 #define SWIM_STREAM_H
 
@@ -42,6 +42,9 @@ const struct swim_peaks *swim_wrist_firm(void);
 /* The Madgwick orientation (w, x, y, z) at each wrist firm peak, index-aligned with
  * swim_wrist_firm()'s ring: q[i] belongs to t[i]. Only the firm list has quaternions. */
 const float (*swim_wrist_firm_q(void))[4];
+/* At each wrist firm peak, index-aligned the same way: z / |g| of the accel low-passed at
+ * 0.3 Hz two-way (swim.py's wrist_stroke_feature before the median); NAN if |g| is 0. */
+const float *swim_wrist_firm_z(void);
 /* The gyro axis with the most 0.25 to 1 Hz energy over the last 60 s settled, band-passed:
  * prominence 0.15, 0.9 s apart. */
 const struct swim_peaks *swim_head_roll(void);
@@ -56,5 +59,18 @@ float swim_head_yaw_median(float a, float b);
 /* Settled samples with raw |gyro| > 2.5 rad/s in the seconds (kept 600) whose start lies in
  * [a, b); *total (if not NULL) gets the number of settled samples in those seconds. */
 int swim_spike_count(float a, float b, int *total);
+
+/* Levels of the 1 Hz low-passed |gyro| (the wrist peaks' signal) for the position test. */
+#define SWIM_LP_HI_RAD_S 3.0f
+#define SWIM_LP_LO_RAD_S 2.0f
+
+/* Settled samples in the seconds (kept 64) whose start lies in [a, b): *total of them, *hi above
+ * SWIM_LP_HI_RAD_S and *lo above SWIM_LP_LO_RAD_S in the low-passed |gyro|. */
+void swim_gyro_lp_counts(float a, float b, int *hi, int *lo, int *total);
+
+/* The gyro bias in use (rad/s). */
+void swim_stream_bias(float out[3]);
+/* The rate the stream runs at (rate_hz after clamping). */
+float swim_stream_rate(void);
 
 #endif

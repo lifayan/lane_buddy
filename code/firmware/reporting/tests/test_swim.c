@@ -3,10 +3,12 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "swim.h"
 #include "swim_dsp.h"
 #include "swim_events.h"
+#include "swim_lengths.h"
 #include "swim_orient.h"
 #include "swim_stream.h"
 
@@ -412,6 +414,17 @@ static float stroke_rate(int head, float tau)
 	return -w * f / (1 - f) * sinf(PI * (tau - f * p) / ((1 - f) * p));
 }
 
+/* Feed run_model's samples through swim_reset/feed/finish instead of the stream and events
+ * calls; flip turns the board over (180 degrees about x: accel and gyro y, z negated). */
+static int via_swim, flip_board, n_on_length[3];
+
+static void count_length(int method, const struct swim_length *l)
+{
+	(void)l;
+	if (method >= 0 && method < 3)
+		n_on_length[method]++;
+}
+
 /* Resets, feeds the segments (mirror: accel x, gyro y and z negated), steps the events after
  * every settle step, then finishes. */
 static void run_model(float rate, int head, int mirror, const struct seg *segs, int nseg)
@@ -420,8 +433,15 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 	const float up[3] = {0, 0, 9.8f};
 	const float dt = 1 / rate;
 
-	swim_stream_reset(rate, zero3);
-	swim_events_reset();
+	if (via_swim) {
+		const struct swim_cfg cfg = {rate, {0, 0, 0}, count_length};
+
+		n_on_length[0] = n_on_length[1] = n_on_length[2] = 0;
+		swim_reset(&cfg);
+	} else {
+		swim_stream_reset(rate, zero3);
+		swim_events_reset();
+	}
 	for (int k = 0; k < nseg; k++) {
 		int n = (int)lrintf(segs[k].dur * rate);
 
@@ -443,7 +463,15 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 				gyr[1] = -gyr[1];
 				gyr[2] = -gyr[2];
 			}
-			if (swim_stream_push(acc, gyr))
+			if (flip_board) {
+				acc[1] = -acc[1];
+				acc[2] = -acc[2];
+				gyr[1] = -gyr[1];
+				gyr[2] = -gyr[2];
+			}
+			if (via_swim)
+				swim_feed(acc, gyr);
+			else if (swim_stream_push(acc, gyr))
 				swim_events_step();
 
 			float a = sqrtf(gyr[0] * gyr[0] + gyr[1] * gyr[1] + gyr[2] * gyr[2]);
@@ -460,8 +488,12 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 			}
 		}
 	}
-	swim_stream_finish();
-	swim_events_finish();
+	if (via_swim) {
+		swim_finish();
+	} else {
+		swim_stream_finish();
+		swim_events_finish();
+	}
 }
 
 /* still, swim, turn over 4 s, swim, stand 7 s, swim, rest 70 s, swim, still. The turn is 175
@@ -552,6 +584,369 @@ static void head_turn_from_heading(void)
 	}
 }
 
+/* gz / |g| of the 0.3 Hz low-passed accel at every firm peak (swim.py's wrist_stroke_feature) */
+static void wrist_feature_at_firm_peaks(void)
+{
+	for (int variant = 0; variant < 3; variant++) {
+		swim_stream_reset(FS, zero3);
+		for (int i = 0; i < 20 * SWIM_RATE_HZ; i++) {
+			float t = (float)i / FS, st = 3 + 3 * cosf(2 * PI * t / 1.5f);
+			float acc[3] = {0.3f * sinf(t), 0.2f * cosf(t), 0.8f};
+			float gyr[3] = {st, 0.5f * st, 0.2f * st};
+
+			if (variant == 1) { /* the other arm */
+				acc[0] = -acc[0];
+				gyr[1] = -gyr[1];
+				gyr[2] = -gyr[2];
+			} else if (variant == 2) { /* face down */
+				acc[2] = -acc[2];
+			}
+			swim_stream_push(acc, gyr);
+		}
+		swim_stream_finish();
+		const struct swim_peaks *p = swim_wrist_firm();
+		const float *z = swim_wrist_firm_z();
+
+		CHECK(p->n >= 10);
+		for (int j = 0; j < p->n; j++) {
+			float v = z[(p->first + j) % SWIM_MAX_PEAKS];
+
+			if (variant < 2)
+				CHECK(v > 0.8f && v <= 1.0f);
+			else
+				CHECK(v < -0.8f && v >= -1.0f);
+		}
+	}
+}
+
+/* code/scripts/swim/test_swim.py's strokes(): every 1.4 s to 300 s, gaps at 100-104 and 150-190 */
+static int ref_firm(float *f)
+{
+	int n = 0;
+
+	for (int k = 0; k * 1.4f < 300; k++) {
+		float t = k * 1.4f;
+
+		if ((t < 100 || t > 104) && (t < 150 || t > 190))
+			f[n++] = t;
+	}
+	return n;
+}
+
+static void lengths_match_python_reference(void)
+{
+	float firm[256];
+	int nf = ref_firm(firm);
+	struct swim_length L[8];
+	bool tr = true;
+
+	/* test_partial_lengths_sets_and_stops, against build_lengths' output */
+	const struct swim_event ev[2] = {{99.9f, 104.1f, SWIM_TURN, 175, 0},
+					 {120.0f, 126.0f, SWIM_STOP, 2, 0}};
+	int n = swim_build_lengths(ev, 2, firm, nf, L, 8, &tr);
+
+	CHECK(n == 3 && !tr);
+	if (n == 3) {
+		static const float start[3] = {0.0f, 104.1f, 190.4f}, end[3] = {99.9f, 149.8f, 299.6f};
+		static const int set[3] = {1, 1, 2}, stops[3] = {0, 1, 0}, cyc[3] = {72, 33, 79};
+
+		for (int i = 0; i < 3; i++) {
+			CHECK(!L[i].full);
+			CHECK(L[i].set == set[i]);
+			CHECK(L[i].stops == stops[i]);
+			CHECK(L[i].cycles == cyc[i]);
+			NEAR(L[i].start, start[i], 0.01f);
+			NEAR(L[i].end, end[i], 0.01f);
+			CHECK(L[i].stroke == SWIM_STROKE_UNKNOWN && L[i].breaths == -1);
+		}
+	}
+
+	/* test_full_lengths_and_metres */
+	const struct swim_event ev3[2] = {{50.0f, 53.0f, SWIM_TURN, 170, 0},
+					  {99.9f, 104.1f, SWIM_TURN, -170, 0}};
+
+	n = swim_build_lengths(ev3, 2, firm, nf, L, 8, &tr);
+	CHECK(n == 4 && !tr);
+	if (n == 4) {
+		static const float start[4] = {0.0f, 53.0f, 104.1f, 190.4f};
+		static const int set[4] = {1, 1, 1, 2}, cyc[4] = {36, 34, 33, 79};
+
+		for (int i = 0; i < 4; i++) {
+			CHECK(L[i].full == (i == 1));
+			CHECK(L[i].set == set[i]);
+			CHECK(L[i].stops == 0);
+			CHECK(L[i].cycles == cyc[i]);
+			NEAR(L[i].start, start[i], 0.01f);
+		}
+	}
+
+	/* test_turn_inside_a_rest_is_part_of_the_rest and test_overlapping_rests: one rest */
+	const struct swim_event ev4[2] = {{120.0f, 200.0f, SWIM_REST, 0, 0},
+					  {130.0f, 133.0f, SWIM_TURN, 180, 0}};
+
+	n = swim_build_lengths(ev4, 2, firm, nf, L, 8, &tr);
+	CHECK(n == 2);
+	if (n == 2) {
+		CHECK(L[0].set == 1 && L[1].set == 2);
+		CHECK(L[0].end <= 120.01f && L[1].start == 200.0f);
+	}
+
+	/* test_close_turns_are_one_turn: 6 s apart, strokes between */
+	const struct swim_event ev5[2] = {{99.9f, 101.0f, SWIM_TURN, 170, 0},
+					  {107.0f, 110.0f, SWIM_TURN, 10, 0}};
+
+	n = swim_build_lengths(ev5, 2, firm, nf, L, 8, &tr);
+	CHECK(n == 3);
+	if (n == 3)
+		CHECK(L[1].start == 110.0f);
+
+	CHECK(swim_build_lengths(ev, 2, firm, 0, L, 8, &tr) == 0); /* test_no_strokes */
+}
+
+/* More boundary items than one build takes (62 of 48): 15 swims of 60 s, each with turns (no strokes) at 20-24 s and 40-44 s, a stop 3 s after the second turn,
+ * 30 s of rest between them; two stops early on put the build's 49th item on a stop that is
+ * less than 10 s after a turn, which must hold that turn back until the next build. */
+static void lengths_past_the_build_limits(void)
+{
+	static float cyc[2000];
+	static struct swim_event ev[64];
+	static struct swim_length L[80];
+	int nc = 0, ne = 0;
+	bool tr = true;
+
+	for (int k = 0; k < 15; k++) {
+		float t0 = 90.0f * (float)k;
+
+		for (float x = 0; x <= 60.0f; x += 1.4f) {
+			if ((x < 20 || x > 24) && (x < 40 || x > 44))
+				cyc[nc++] = t0 + x;
+		}
+	}
+	ev[ne++] = (struct swim_event){5, 7, SWIM_STOP, 0, 0};
+	ev[ne++] = (struct swim_event){10, 12, SWIM_STOP, 0, 0};
+	for (int k = 0; k < 15; k++) {
+		for (int j = 0; j < 2; j++) {
+			float a = 90.0f * (float)k + 20 * (j + 1);
+			int i = 0;
+
+			while (cyc[i] < a)
+				i++;
+			ev[ne++] = (struct swim_event){cyc[i - 1], cyc[i], SWIM_TURN, 180, 0};
+		}
+		float x = ev[ne - 1].next + 3;
+
+		ev[ne++] = (struct swim_event){x, x + 2, SWIM_STOP, 0, 0};
+	}
+	int n = swim_build_lengths(ev, ne, cyc, nc, L, 80, &tr);
+
+	CHECK(n == 45 && !tr);
+	for (int i = 0; i < n; i++) {
+		CHECK(L[i].set == i / 3 + 1);
+		CHECK(L[i].full == (i % 3 == 1));
+		CHECK(L[i].cycles == (i % 3 == 0 ? 15 : 11));
+		CHECK(L[i].stops == (i == 0 ? 2 : i % 3 == 2));
+	}
+	CHECK(swim_build_lengths(ev, ne, cyc, nc, L, 40, &tr) == 40 && tr);
+}
+
+static char lines[SWIM_MAX_LENGTHS + 8][160];
+static int n_lines;
+
+static void collect(const char *line, void *ctx)
+{
+	(void)ctx;
+	if (n_lines < (int)(sizeof(lines) / sizeof(lines[0]))) {
+		strncpy(lines[n_lines], line, sizeof(lines[0]) - 1);
+		lines[n_lines][sizeof(lines[0]) - 1] = 0;
+	}
+	n_lines++;
+}
+
+#define LINE(i, s) CHECK(n_lines > (i) && strcmp(lines[i], s) == 0)
+
+static void report_lines_exact(void)
+{
+	const struct swim_length L[2] = {
+		{1, 180.7f, 246.4f, 37, true, 0, SWIM_STROKE_FREE, -1, 250},
+		{1, 255.6f, 342.5f, 40, true, 1, SWIM_STROKE_FREE, 21, 350},
+	};
+
+	n_lines = 0;
+	CHECK(swim_report_lines(SWIM_POS_WRIST, L, 2, false, 50, 0, collect, NULL) == 5);
+	CHECK(n_lines == 5);
+	LINE(0, "swim position wrist");
+	LINE(1, "swim pool 50 m");
+	LINE(2, "swim len 1: set 1, 180.7 s, 65.7 s, 74 strokes, full, stops 0, stroke freestyle, "
+		"50 m");
+	LINE(3, "swim len 2: set 1, 255.6 s, 86.9 s, 80 strokes, full, stops 1, stroke freestyle, "
+		"breaths 21, 50 m");
+	LINE(4, "swim end 2 lengths, 2 full, 100 m, dropped 0");
+
+	n_lines = 0;
+	swim_report_lines(SWIM_POS_HEAD, L, 2, true, 0, 3, collect, NULL);
+	LINE(0, "swim position head");
+	LINE(1, "swim pool unset");
+	LINE(2, "swim len 1: set 1, 180.7 s, 65.7 s, 74 strokes, full, stops 0, stroke freestyle");
+	LINE(4, "swim end 2 lengths, 2 full, dropped 3, truncated");
+
+	/* partial metres from the full lengths' cycles, Python's round (halves to even) */
+	float firm[256];
+	int nf = ref_firm(firm);
+	struct swim_length M[8];
+	bool tr;
+	const struct swim_event ev3[2] = {{50.0f, 53.0f, SWIM_TURN, 170, 0},
+					  {99.9f, 104.1f, SWIM_TURN, -170, 0}};
+	int n = swim_build_lengths(ev3, 2, firm, nf, M, 8, &tr);
+
+	n_lines = 0;
+	swim_report_lines(SWIM_POS_WRIST, M, n, tr, 50, 0, collect, NULL);
+	LINE(2, "swim len 1: set 1, 0.0 s, 50.0 s, 72 strokes, part, stops 0, stroke ?, 53 m");
+	LINE(3, "swim len 2: set 1, 53.0 s, 46.9 s, 68 strokes, full, stops 0, stroke ?, 50 m");
+	LINE(6, "swim end 4 lengths, 1 full, 268 m, dropped 0");
+
+	n_lines = 0;
+	swim_report_lines(SWIM_POS_WRIST, M, n, tr, 33.3f, 0, collect, NULL);
+	LINE(1, "swim pool 33.3 m");
+	LINE(3, "swim len 2: set 1, 53.0 s, 46.9 s, 68 strokes, full, stops 0, stroke ?, 33.3 m");
+
+	n_lines = 0; /* no full length: no distance per length, 0 m in all */
+	swim_report_lines(SWIM_POS_WRIST, M + 2, 2, false, 50, 0, collect, NULL);
+	LINE(2, "swim len 1: set 1, 104.1 s, 45.7 s, 66 strokes, part, stops 0, stroke ?");
+	LINE(4, "swim end 2 lengths, 0 full, 0 m, dropped 0");
+
+	n_lines = 0; /* position ?: no length lines */
+	CHECK(swim_report_lines(SWIM_POS_UNKNOWN, M, n, false, 50, 0, collect, NULL) == 3);
+	LINE(0, "swim position ?");
+	LINE(2, "swim end 0 lengths, 0 full, 0 m, dropped 0");
+}
+
+static void no_swimming_reports_nothing(void)
+{
+	const struct swim_cfg cfg = {FS, {0, 0, 0}, count_length};
+	int n;
+	const struct swim_length *l;
+
+	n_on_length[0] = n_on_length[1] = n_on_length[2] = 0;
+	swim_reset(&cfg);
+	for (int i = 0; i < 120 * SWIM_RATE_HZ; i++) {
+		const float acc[3] = {0.05f * gauss(), 0.05f * gauss(), 9.8f + 0.05f * gauss()};
+		const float gyr[3] = {0.02f * gauss(), 0.02f * gauss(), 0.02f * gauss()};
+
+		swim_feed(acc, gyr);
+	}
+	swim_finish();
+	CHECK(swim_samples() == 120 * SWIM_RATE_HZ);
+	CHECK(swim_position() == SWIM_POS_UNKNOWN);
+	CHECK(swim_lengths(SWIM_POS_WRIST, &l) == 0);
+	CHECK(swim_lengths(SWIM_POS_HEAD, &l) == 0);
+	CHECK(swim_lengths(SWIM_POS_UNKNOWN, &l) == 0);
+	swim_final_events(SWIM_POS_WRIST, &n);
+	CHECK(n == 0);
+	swim_final_events(SWIM_POS_HEAD, &n);
+	CHECK(n == 0);
+	CHECK(n_on_length[1] == 0 && n_on_length[2] == 0);
+	n_lines = 0;
+	CHECK(swim_report(collect, NULL, 0, 0) == 3);
+	CHECK(n_lines == 3);
+	LINE(0, "swim position ?");
+	LINE(1, "swim pool unset");
+	LINE(2, "swim end 0 lengths, 0 full, dropped 0");
+}
+
+static void position_wrist_and_head(void)
+{
+	static const struct seg head_long[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 90, 0}, {SEG_TURN, 4, 180},
+		{SEG_SWIM, 90, 0},  {SEG_STILL, 25, 0},
+	};
+	const struct swim_length *l;
+	int n;
+
+	via_swim = 1;
+	run_model(FS, 0, 0, wrist_swim, NSEG(wrist_swim));
+	CHECK(swim_position() == SWIM_POS_WRIST);
+	/* start -> turn, turn -> rest (holding the stop), rest -> end */
+	n = swim_lengths(SWIM_POS_WRIST, &l);
+	CHECK(n == 3 && n_on_length[SWIM_POS_WRIST] == 3 && !swim_truncated(SWIM_POS_WRIST));
+	if (n == 3) {
+		CHECK(l[0].set == 1 && l[1].set == 1 && l[2].set == 2);
+		CHECK(l[0].stops == 0 && l[1].stops == 1 && l[2].stops == 0);
+		CHECK(!l[0].full && !l[1].full && !l[2].full);
+		NEAR(l[0].end, 43.75f, 0.1f);
+		CHECK(l[0].cycles >= 20 && l[0].cycles <= 22);
+		/* final while recording, a while after the boundary; the last one at the end */
+		CHECK(l[0].final_at > 60 && l[0].final_at < 90);
+		CHECK(l[1].final_at > 190 && l[1].final_at < 235);
+		NEAR(l[2].final_at, 241.0f, 0.1f);
+		for (int i = 0; i < 3; i++)
+			CHECK(l[i].stroke == SWIM_STROKE_FREE && l[i].breaths == -1);
+	}
+
+	flip_board = 1; /* face down: backstroke */
+	run_model(FS, 0, 0, wrist_swim, NSEG(wrist_swim));
+	flip_board = 0;
+	CHECK(swim_position() == SWIM_POS_WRIST);
+	n = swim_lengths(SWIM_POS_WRIST, &l);
+	CHECK(n == 3);
+	for (int i = 0; i < n; i++)
+		CHECK(l[i].stroke == SWIM_STROKE_BACK);
+
+	run_model(FS, 0, 1, wrist_swim, NSEG(wrist_swim)); /* the other arm */
+	CHECK(swim_position() == SWIM_POS_WRIST);
+
+	run_model(52.0f, 0, 0, wrist_swim, NSEG(wrist_swim));
+	CHECK(swim_position() == SWIM_POS_WRIST);
+	CHECK(swim_lengths(SWIM_POS_WRIST, &l) == 3);
+
+	run_model(FS, 1, 0, head_long, NSEG(head_long));
+	CHECK(swim_position() == SWIM_POS_HEAD);
+	n = swim_lengths(SWIM_POS_HEAD, &l);
+	CHECK(n == 2 && n_on_length[SWIM_POS_HEAD] == 2);
+	if (n == 2) {
+		CHECK(!l[0].full && !l[1].full && l[0].set == 1 && l[1].set == 1);
+		for (int i = 0; i < 2; i++)
+			CHECK(l[i].stroke == SWIM_STROKE_BACK && l[i].breaths == 0);
+	}
+	n_lines = 0;
+	swim_report(collect, NULL, 25, 0);
+	LINE(0, "swim position head");
+	CHECK(n_lines == 5 && strstr(lines[2], ", breaths 0") != NULL);
+	via_swim = 0;
+}
+
+/* SWIM_MAX_LENGTHS + 5 turns, 11 strokes apart */
+static void truncates_at_max_lengths(void)
+{
+	enum { NT = SWIM_MAX_LENGTHS + 5 };
+	static struct seg segs[2 * NT + 3];
+	int k = 0;
+	const struct swim_length *l;
+
+	segs[k++] = (struct seg){SEG_STILL, 15, 0};
+	for (int i = 0; i < NT; i++) {
+		segs[k++] = (struct seg){SEG_SWIM, 11 / 0.7f, 0};
+		segs[k++] = (struct seg){SEG_TURN, 4, i % 2 ? -175.0f : 175.0f};
+	}
+	segs[k++] = (struct seg){SEG_SWIM, 11 / 0.7f, 0};
+	segs[k++] = (struct seg){SEG_STILL, 25, 0};
+	via_swim = 1;
+	run_model(52.0f, 0, 0, segs, k);
+	via_swim = 0;
+	CHECK(swim_position() == SWIM_POS_WRIST);
+	CHECK(swim_lengths(SWIM_POS_WRIST, &l) == SWIM_MAX_LENGTHS);
+	CHECK(swim_truncated(SWIM_POS_WRIST));
+	CHECK(n_on_length[SWIM_POS_WRIST] == SWIM_MAX_LENGTHS);
+	n_lines = 0;
+	CHECK(swim_report(collect, NULL, 50, 0) == SWIM_MAX_LENGTHS + 3);
+	if (n_lines == SWIM_MAX_LENGTHS + 3) {
+		const char *end = lines[n_lines - 1], *tail = ", truncated";
+
+		CHECK(strncmp(end, "swim end 200 lengths, ", 22) == 0);
+		CHECK(strlen(end) > strlen(tail) &&
+		      strcmp(end + strlen(end) - strlen(tail), tail) == 0);
+	}
+}
+
 int main(void)
 {
 	butter_low_matches_scipy();
@@ -572,6 +967,13 @@ int main(void)
 	wrist_turn_is_final_about_16_s_after_push();
 	mirror_gives_same_events();
 	head_turn_from_heading();
+	wrist_feature_at_firm_peaks();
+	lengths_match_python_reference();
+	lengths_past_the_build_limits();
+	report_lines_exact();
+	no_swimming_reports_nothing();
+	position_wrist_and_head();
+	truncates_at_max_lengths();
 	if (failures) {
 		printf("%d swim test failures\n", failures);
 		return 1;

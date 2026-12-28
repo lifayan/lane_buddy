@@ -47,6 +47,7 @@ struct method_state {
 	int n;
 	bool have;      /* s, n0 and x are set */
 	float s, n0, x; /* the newest decided pause (wrist) or final event (head) */
+	float pending;  /* s of the first decided pause or event not yet final; INFINITY if none */
 };
 
 static struct {
@@ -679,6 +680,7 @@ static void freeze(int method, float upto, float now, bool at_end)
 	struct method_state *m = method == SWIM_POS_WRIST ? &st.wrist : &st.head;
 	int n = find(method, upto, !at_end);
 
+	m->pending = INFINITY;
 	for (int i = 0; i < n && m->n < SWIM_MAX_EVENTS; i++) {
 		const struct run_ev *r = &run[i];
 
@@ -688,6 +690,7 @@ static void freeze(int method, float upto, float now, bool at_end)
 			continue; /* the newest decided pause (by its first gap), or older */
 		}
 		if (!at_end && !is_final(r, upto, method)) {
+			m->pending = r->s;
 			break;
 		}
 		if (r->ev.kind) {
@@ -716,6 +719,7 @@ static void update_anchor(void)
 void swim_events_reset(void)
 {
 	memset(&st, 0, sizeof(st));
+	st.wrist.pending = st.head.pending = -INFINITY; /* nothing decided before the first step */
 }
 
 void swim_events_step(void)
@@ -744,4 +748,11 @@ const struct swim_event *swim_final_events(enum swim_pos method, int *n)
 
 	*n = m ? m->n : 0;
 	return m ? m->fin : NULL;
+}
+
+float swim_events_pending(enum swim_pos method)
+{
+	return method == SWIM_POS_WRIST ? st.wrist.pending
+	       : method == SWIM_POS_HEAD ? st.head.pending
+					 : -INFINITY;
 }

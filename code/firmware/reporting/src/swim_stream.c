@@ -7,12 +7,13 @@
 #include "swim_dsp.h"
 #include "swim_orient.h"
 
-#define RING_MAX (SWIM_BUF_S * SWIM_RATE_HZ)  /* samples in the raw ring */
-#define CHUNK_MAX (SWIM_STEP_S * SWIM_RATE_HZ) /* most samples settled by one chunk */
+#define RING_MAX (SWIM_BUF_S * SWIM_MAX_RATE_HZ)  /* samples in the raw ring */
+#define CHUNK_MAX (SWIM_STEP_S * SWIM_MAX_RATE_HZ) /* most samples settled by one chunk */
 #define YAW_HZ 10
 #define YAW_SLOTS (120 * YAW_HZ)
 #define SPIKE_SECS 600
 #define SPIKE_RAD_S 2.5f
+#define LP_SECS 64 /* seconds of low-passed |gyro| level counts */
 #define ENERGY_SLOTS (60 / SWIM_STEP_S)
 #define CAND_MAX 8 /* peaks one chunk can settle per list: CHUNK_MAX / distance is at most 2 */
 #define WLEN_S 8.0f
@@ -52,11 +53,15 @@ static struct {
 	int32_t spike_s; /* newest second counted, -1 none */
 	uint8_t spikes[SPIKE_SECS], samples[SPIKE_SECS];
 
+	int32_t lp_s; /* newest second of low-passed |gyro| counted, -1 none */
+	uint8_t lp_hi[LP_SECS], lp_lo[LP_SECS], lp_n[LP_SECS];
+
 	float energy[ENERGY_SLOTS][3]; /* band-pass energy settled per chunk, per gyro axis */
 	int energy_i;
 
 	struct list loose, firm, roll, breaths;
 	float firm_q[SWIM_MAX_PEAKS][4]; /* aligned with firm.p's ring */
+	float firm_z[SWIM_MAX_PEAKS];    /* likewise: gz / |g| of the 0.3 Hz low-passed accel */
 	int pend_n; /* firm peaks of this chunk waiting for their q */
 	int32_t pend_i[CAND_MAX];
 	int pend_slot[CAND_MAX];
@@ -103,8 +108,8 @@ void swim_stream_reset(float rate_hz, const float bias[3])
 	if (!(rate_hz >= 1.0f)) {
 		rate_hz = 1.0f;
 	}
-	if (rate_hz > (float)SWIM_RATE_HZ) {
-		rate_hz = (float)SWIM_RATE_HZ;
+	if (rate_hz > (float)SWIM_MAX_RATE_HZ) {
+		rate_hz = (float)SWIM_MAX_RATE_HZ;
 	}
 	s.rate = rate_hz;
 	s.cap = round_n(SWIM_BUF_S);
@@ -131,6 +136,7 @@ void swim_stream_reset(float rate_hz, const float bias[3])
 	s.q[0] = 1;
 	s.yaw_k = -1;
 	s.spike_s = -1;
+	s.lp_s = -1;
 	list_reset(&s.loose);
 	list_reset(&s.firm);
 	list_reset(&s.roll);
@@ -210,6 +216,25 @@ static void commit_all(struct list *l, const int *cand, int m, int32_t w0, int d
 	}
 }
 
+/* Counts the settled sample i of the 1 Hz low-passed |gyro| v into its second. */
+static void count_lp(int32_t i, float v)
+{
+	int32_t sec = (int32_t)floorf((float)i / s.rate);
+
+	while (s.lp_s < sec) {
+		s.lp_s++;
+		s.lp_hi[s.lp_s % LP_SECS] = 0;
+		s.lp_lo[s.lp_s % LP_SECS] = 0;
+		s.lp_n[s.lp_s % LP_SECS] = 0;
+	}
+	if (sec < 0 || sec <= s.lp_s - LP_SECS) {
+		return;
+	}
+	s.lp_n[sec % LP_SECS]++;
+	s.lp_hi[sec % LP_SECS] += v > SWIM_LP_HI_RAD_S;
+	s.lp_lo[sec % LP_SECS] += v > SWIM_LP_LO_RAD_S;
+}
+
 /* The peaks settled in window indices [lo, hi) of the n-sample window at w0. */
 static void chunk_peaks(int32_t w0, int n, int lo, int hi)
 {
@@ -217,6 +242,9 @@ static void chunk_peaks(int32_t w0, int n, int lo, int hi)
 
 	load(CH_GYR_MAG, w0, n);
 	swim_filtfilt(&s.lp1, 1, win, n, work.f);
+	for (int j = lo; j < hi; j++) {
+		count_lp(w0 + j, win[j]);
+	}
 	m = span_peaks(n, 2.0f, 0.8f, s.dist09, lo, hi, cand);
 	commit_all(&s.loose, cand, m, w0, s.dist09);
 	m = span_peaks(n, 4.0f, 2.0f, s.dist09, lo, hi, cand);
@@ -226,6 +254,7 @@ static void chunk_peaks(int32_t w0, int n, int lo, int hi)
 
 		if (slot >= 0) {
 			memset(s.firm_q[slot], 0, sizeof(s.firm_q[slot]));
+			s.firm_z[slot] = NAN;
 			s.pend_i[s.pend_n] = w0 + cand[j];
 			s.pend_slot[s.pend_n++] = slot;
 		}
@@ -299,14 +328,16 @@ static void walk(int32_t i0, int len)
 			g[k] = gyr[k] - b[k];
 		}
 		swim_madgwick(s.q, acc, g, BETA, 1.0f / s.rate);
-		for (int p = 0; p < s.pend_n; p++) {
-			if (s.pend_i[p] == i) {
-				memcpy(s.firm_q[s.pend_slot[p]], s.q, sizeof(s.q));
-			}
-		}
 
 		float gx = grav[0][j], gy = grav[1][j], gz = grav[2][j];
 		float n = sqrtf(gx * gx + gy * gy + gz * gz);
+
+		for (int p = 0; p < s.pend_n; p++) {
+			if (s.pend_i[p] == i) {
+				memcpy(s.firm_q[s.pend_slot[p]], s.q, sizeof(s.q));
+				s.firm_z[s.pend_slot[p]] = n > 0 ? gz / n : NAN;
+			}
+		}
 
 		if (n > 0) {
 			s.yaw += (g[0] * gx + g[1] * gy + g[2] * gz) / n / s.rate * (180.0f / PI_F);
@@ -398,6 +429,11 @@ const float (*swim_wrist_firm_q(void))[4]
 	return (const float(*)[4])s.firm_q;
 }
 
+const float *swim_wrist_firm_z(void)
+{
+	return s.firm_z;
+}
+
 const struct swim_peaks *swim_head_roll(void)
 {
 	return &s.roll.p;
@@ -485,4 +521,30 @@ int swim_spike_count(float a, float b, int *total)
 		*total = tot;
 	}
 	return n;
+}
+
+void swim_gyro_lp_counts(float a, float b, int *hi, int *lo, int *total)
+{
+	int h = 0, l = 0, t = 0;
+
+	for (int32_t sec = s.lp_s - LP_SECS + 1; sec <= s.lp_s; sec++) {
+		if (sec >= 0 && (float)sec >= a && (float)sec < b) {
+			h += s.lp_hi[sec % LP_SECS];
+			l += s.lp_lo[sec % LP_SECS];
+			t += s.lp_n[sec % LP_SECS];
+		}
+	}
+	*hi = h;
+	*lo = l;
+	*total = t;
+}
+
+void swim_stream_bias(float out[3])
+{
+	swim_bias_get(&s.bias, out);
+}
+
+float swim_stream_rate(void)
+{
+	return s.rate;
 }

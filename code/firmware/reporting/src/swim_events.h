@@ -57,4 +57,11 @@ void swim_events_finish(void);
  * SWIM_MAX_EVENTS; NULL and *n = 0 for any other value. */
 const struct swim_event *swim_final_events(enum swim_pos method, int *n);
 
+/* Where the method's next final events can start, after the latest step: the start of the first
+ * pause (wrist: its first gap; head: the event's end, or the scan turn's time) that was decided
+ * but not yet final, INFINITY when every decided one is final (always after finish), -INFINITY
+ * before the first step. An event not yet final either starts there or later, or comes from a
+ * gap whose end (head scan turn: whose time + 12 s) has not yet settled 10 s. */
+float swim_events_pending(enum swim_pos method);
+
 #endif

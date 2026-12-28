@@ -1,0 +1,50 @@
+/* Lengths, sets and stroke type from the final events, by both methods, and the position
+ * decision, following build_lengths and wrist_stroke_feature in code/scripts/swim/swim.py.
+ *
+ * Boundaries are turn and rest events plus every gap of 25 s or more between cycles (wrist: firm
+ * peaks; head: roll peaks), which is a rest. Rests less than 10 s apart are one; a turn or stop
+ * whose [end, next] overlaps a rest is absorbed into it (the rest widens), until none does; the
+ * turns left over less than 10 s apart are one. The first length starts at the first cycle, the
+ * last ends at the last; a length without a cycle is dropped (the set still goes up across it).
+ *
+ * A boundary is final, and with it the length that ends there, once nothing that becomes final
+ * later can merge with it or absorb it: the method's next final event cannot start before its
+ * next + 10 s (swim_events_pending), and a cycle at or after next + 10 s has settled far enough
+ * that every gap before it is decided. Static state, one analysis at a time. */
+#ifndef SWIM_LENGTHS_H
+#define SWIM_LENGTHS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "swim.h"
+#include "swim_events.h"
+
+/* Wrist stroke type: backstroke when the median gz / |g| at the length's firm peaks is below this
+ * (Task 2, measured on 26 and 28 Dec 2026). */
+#define SWIM_WRIST_BACK_THRESHOLD (-0.185f)
+
+/* Forgets every length and the position; call with swim_stream_reset and swim_events_reset. */
+void swim_lengths_reset(void (*on_length)(int method, const struct swim_length *l));
+
+/* Call after swim_events_step (at_end false) or swim_events_finish (at_end true). now: the time
+ * of the newest sample fed, stamped into final_at. Updates the position, then appends each
+ * method's lengths that are final, calling on_length for each. */
+void swim_lengths_step(float now, bool at_end);
+
+enum swim_pos swim_lengths_position(void);
+int swim_lengths_get(enum swim_pos method, const struct swim_length **out);
+bool swim_lengths_truncated(enum swim_pos method);
+
+/* build_lengths over a whole recording at once: ev the events (oldest first), cyc the cycle times
+ * (ascending). Writes at most max lengths to out and returns their count; *truncated tells if
+ * there were more. stroke is unknown, breaths -1 and final_at 0 (no stream behind them). */
+int swim_build_lengths(const struct swim_event *ev, int nev, const float *cyc, int ncyc,
+		       struct swim_length *out, int max, bool *truncated);
+
+/* The report lines of swim_report for the given position and lengths (in swim_report.c). */
+int swim_report_lines(enum swim_pos pos, const struct swim_length *l, int n, bool truncated,
+		      float pool_m, uint32_t dropped, void (*emit)(const char *line, void *ctx),
+		      void *ctx);
+
+#endif
