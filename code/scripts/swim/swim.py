@@ -114,7 +114,7 @@ def find_events(wrist, head, turn_deg=100, stop_s=5.0, rest_s=60.0):
     - A turn with no pause in the strokes (a quick open turn) is found by scanning the heading
       while swimming: 7..2 s before vs 2..7 s after, more than 120 degrees.
     Tested on 26 and 28 Dec 2026: 21 of 22 filmed wall turns and 3 of 3 mid-length stops. The
-    miss was a change from front crawl to backstroke during a rest at the wall.
+    miss was a change from freestyle to backstroke during a rest at the wall.
     """
     g = lowpass(np.linalg.norm(wrist[:, 4:7], axis=1), 1.0)
     loose, _ = find_peaks(g, distance=int(0.9 * FS), prominence=0.8, height=2.0)
@@ -224,18 +224,41 @@ def wrist_stroke_feature(wrist, a, b):
     return float(np.median(grav[:, 2] / np.linalg.norm(grav, axis=1)))
 
 
-def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3):
+TURN_REST_S = 15.0  # a wall turn whose pause lasts this long is a rest (a new set)
+FIRM_REST_S = 25.0  # firm cycles this far apart are a rest (as in build_lengths)
+
+
+def pause_kind(gap, dy, firm_gap, around, turn_deg=100, stop_s=5.0, rest_s=60.0,
+               turn_rest_s=TURN_REST_S):
+    """The kind of a wrist pause, or None: gap = its length (s), dy = the twist (degrees),
+    firm_gap = the longest gap between firm cycles inside it, around = how far apart the firm
+    cycles either side of it are.
+
+    A rest when it lasts rest_s or more, when the firm cycles around it are FIRM_REST_S or more
+    apart, or when it is a turn (more than turn_deg) lasting turn_rest_s or more, like a
+    watch's auto rest (filmed wall turns took 1.6 to 9.7 s, wall rests 27.5 and 34 s). Else a
+    turn above turn_deg, else a stop when a firm gap is stop_s or more.
+    """
+    turn = abs(dy) > turn_deg
+    if gap >= rest_s or around >= FIRM_REST_S or (turn and gap >= turn_rest_s):
+        return "rest"
+    if turn:
+        return "turn"
+    return "stop" if firm_gap >= stop_s else None
+
+
+def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3, turn_rest_s=TURN_REST_S):
     """Wall turns, stops and rests from the wrist board alone: list of (end, next, kind, yaw).
 
     The arm swings through a large arc every stroke, so a heading averaged over time means
     nothing. Instead the wrist's full orientation (6-axis Madgwick) is sampled at the same
     point of the stroke, the peak of each firm arm cycle: the last k cycles before a pause
     against the first k after it, as a rotation about the vertical (circular mean). More than
-    turn_deg is a turn. Otherwise a pause of rest_s or more is a rest, and one holding a gap of
-    stop_s or more between firm cycles is a stop.
-    Tested on 26 and 28 Dec 2026: 21 of 22 filmed wall turns and 2 of 3 mid-length stops
-    (the head board: 21 and 3). Misses: a change from backstroke to front crawl at the wall,
-    and a stand-up 7 s before a turn, merged into it.
+    turn_deg is a turn; pause_kind says when a pause is a rest or a stop instead.
+    Tested on 26 and 28 Dec 2026 (rest rule then 60 s only): 21 of 22 filmed wall turns and 2 of
+    3 mid-length stops (the head board: 21 and 3). Misses: a change from backstroke to
+    freestyle at the wall (a rest of 34 s, a rest by the firm-gap rule now), and a stand-up 7 s
+    before a turn, merged into it.
     """
     t = wrist[:, 0]
     q = madgwick(wrist[:, 1:4].tolist(), (wrist[:, 4:7] - gyro_bias(wrist)).tolist())
@@ -269,7 +292,8 @@ def find_events_wrist(wrist, turn_deg=100, stop_s=5.0, rest_s=60.0, k=3):
         z = np.mean([np.exp(1j * math.radians(twist_deg(q[i], q[j]))) for i in before for j in after])
         dy = math.degrees(np.angle(z))
         firm_gap = max([b - a for a, b in zip(pf, pf[1:]) if a >= e - 0.01 and b <= n + 0.01] or [0])
-        kind = "rest" if n - e >= rest_s else "turn" if abs(dy) > turn_deg else "stop" if firm_gap >= stop_s else None
+        around = t[after[0]] - t[before[-1]]
+        kind = pause_kind(n - e, dy, firm_gap, around, turn_deg, stop_s, rest_s, turn_rest_s)
         if kind:
             out.append((float(e), float(n), kind, int(round(dy))))
     return out
@@ -462,7 +486,7 @@ def plot(folder):
             ax.set_ylabel(f"{role} |gyro| rad/s")
             ax.set_title(f"{who}, {clip}, {role} board ({role} board seconds)", loc="left", fontsize=10)
             ax.grid(alpha=0.25)
-    axs[0, 0].legend(handles=[Patch(color=col["free"], alpha=0.3, label="front crawl"),
+    axs[0, 0].legend(handles=[Patch(color=col["free"], alpha=0.3, label="freestyle"),
                               Patch(color=col["back"], alpha=0.3, label="backstroke")] +
                      [Line2D([], [], color=c, label=n) for n, c in
                       (("push off", evc["push"]), ("wall touch", evc["touch"]), ("stop", evc["stop"]))],

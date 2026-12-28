@@ -11,6 +11,12 @@
 #define SCAN_DEG 120.0f
 #define STOP_S 5.0f
 #define REST_S 60.0f
+/* A wall turn (twist over TURN_DEG) whose pause lasts this long is a rest, a new set, as a
+ * watch's auto rest; the filmed wall turns took 1.6 to 9.7 s, the wall rests 27.5 and 34 s. */
+#ifndef SWIM_TURN_REST_S
+#define SWIM_TURN_REST_S 15.0f
+#endif
+#define FIRM_REST_S 25.0f /* firm cycles this far apart around a pause: a rest (build_lengths') */
 #define GAP_S 2.0f      /* a loose gap this long is a pause */
 #define K_CYCLES 3      /* wrist: firm cycles each side of a pause */
 #define MERGE_S 10.0f   /* pauses (turns) this close are one */
@@ -230,10 +236,15 @@ static int wrist_pause(int n, const struct pk *loose, const struct pk *firm, flo
 			firm_gap = g;
 		}
 	}
-	uint8_t kind = nx - e >= REST_S	       ? SWIM_REST
-		       : fabsf(dy) > TURN_DEG  ? SWIM_TURN
-		       : firm_gap >= STOP_S    ? SWIM_STOP
-					       : 0;
+	/* how far apart the firm cycles either side of the pause are */
+	float around = at(firm, lower(firm, nx - TOL)) - at(firm, upper(firm, e + TOL) - 1);
+	bool turn = fabsf(dy) > TURN_DEG;
+	uint8_t kind = nx - e >= REST_S || around >= FIRM_REST_S ||
+				       (turn && nx - e >= SWIM_TURN_REST_S)
+			       ? SWIM_REST
+		       : turn		    ? SWIM_TURN
+		       : firm_gap >= STOP_S ? SWIM_STOP
+					    : 0;
 	n = push_run(n, e, nx, kind, dy, s, x, false, wait);
 	run[n - 1].n0 = n0;
 	return n;

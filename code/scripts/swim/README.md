@@ -40,14 +40,15 @@ wall touch and mid-pool stop, with the clip time and both board times.
 ```sh
 python3 swim.py detect <folder>    # bouts, stroke type, wall turns and stops; checks labels
 python3 swim.py plot   <folder>    # labels over both boards -> labels_overlay.png
-python3 test_swim.py               # checks the length builder
+python3 test_swim.py               # checks the length builder and the pause kinds
+python3 replay_check.py            # the board's analysis on the filmed swims (see below)
 ```
 
 What `detect` does:
 - **Arm cycles:** peaks of the wrist |gyro|, low-passed at 1 Hz.
 - **Bouts:** split where a gap between cycles is more than 2.8 s and more than 1.5× the
   neighbouring periods.
-- **Stroke type:** head |gyro| 95th percentile above 2.5 rad/s means front crawl (breathing
+- **Stroke type:** head |gyro| 95th percentile above 2.5 rad/s means freestyle (breathing
   spikes); a flat head means backstroke.
 - **Heading:** head yaw about gravity, with the gyro bias removed (the bias comes from the
   stillest 10 s of the recording).
@@ -61,7 +62,10 @@ What `detect` does:
   filter, sampled at the same point of the stroke (the last 3 arm-cycle peaks before a pause
   against the first 3 after it), as a rotation about the vertical. A heading averaged over time
   is useless on the wrist: the arm swings through a large arc every stroke. Same thresholds as
-  the head; a pause of 60 s or more is a rest whatever the angle.
+  the head, but more rests (`pause_kind`): a pause is a rest when it lasts 60 s or more, when the
+  firm arm cycles either side of it are 25 s or more apart, or when it is a turn lasting 15 s or
+  more (`TURN_REST_S`, like a watch's auto rest: the filmed wall turns took 1.6 to 9.7 s, the
+  wall rests 27.5 and 34 s).
 - **Lengths and sets** (`build_lengths`, from the wrist events):
   - Rests are the rest events and any gap of 25 s or more between firm arm cycles. Rests that
     overlap or are less than 10 s apart are one.
@@ -83,7 +87,7 @@ What `detect` does:
 once; from the wrist alone, 21 of 22 turns and 2 of 3 stops (turns 143–178°, mid-length stops
 within 3°). Wall turns
 measured 102–179°, stops under 66°. Known gaps:
-- a change from front crawl to backstroke during a rest at the wall was called a stop (the
+- a change from freestyle to backstroke during a rest at the wall was called a stop (the
   heading doesn't follow a flip from front to back);
 - turning away from the wall before the first push-off counts as a turn;
 - a swim that ends at the side a few metres after a turn shows as that turn, not a stop.
@@ -131,3 +135,27 @@ The board must be worn face out; a board turned over changes the sign.
 
 Needs `numpy scipy matplotlib pillow`. On macOS, use a venv built from `/usr/bin/python3`; the
 Nordic toolchain's Python can't import numpy.
+
+## The board's analysis on the filmed swims
+
+`replay_check.py [--records <dir>]` is the acceptance contract of the on-board analysis
+(`code/firmware/reporting`). It builds `reporting/tools/swim_replay.c` with `cc`, replays every
+board CSV through the C library (as the board would, at the CSV's real rate, samples ÷
+duration_s) at 104 Hz and again at 52 Hz (every second row), and checks the result against
+`labels.csv`. Each board's recordings run in date order, each seeded with the previous one's
+final gyro bias, as the board stores it. The records default to `records/records` of the main
+checkout. It prints a table per recording, the checks side by side for both rates, and ends with
+`CONTRACT PASS`, or `CONTRACT FAIL: <reasons>` and exit code 1.
+
+What blocks (wrist only and freestyle only for now; both rates):
+- position `wrist` on every wrist recording (20, 26, 28 Dec and 28 Dec mirrored);
+- at least 21 of the 22 filmed wall touches inside a final wrist turn or rest (±8 s), and 2 of the
+  3 mid-length stops inside a final stop;
+- 28 Dec mirrored (the other arm) gives the same events;
+- each of the 8 labelled 28 Dec full big-pool lengths has a full length within 3 s at both ends,
+  with cycles within 2 of `swim.py`'s firm peaks;
+- every labelled freestyle push → touch is `freestyle`.
+
+The head board's checks (position, touches, stops, lengths, stroke type), wrist backstroke, the
+set numbers and how long after the next push each turn became final are printed, not judged.
+Results: `code/firmware/reporting/README.md`, "Status".

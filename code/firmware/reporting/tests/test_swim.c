@@ -254,6 +254,40 @@ static void bias_finds_the_still_window(void)
 		NEAR(out[k], still[k], 1e-3f);
 }
 
+/* The seed stays until a window is truly still (|gyro| std below SWIM_BIAS_STILL_STD); only a
+ * stiller window replaces that one. */
+static void bias_keeps_the_seed_until_truly_still(void)
+{
+	struct swim_bias b;
+	const float seed[3] = {0.04f, -0.07f, 0.005f};
+	float out[3];
+
+	swim_bias_init(&b, seed);
+	for (int i = 0; i < 60 * SWIM_RATE_HZ; i++) { /* quiet but not still: std 0.02 */
+		float g[3] = {0.3f + 0.02f * gauss(), 0.02f * gauss(), 0.02f * gauss()};
+
+		swim_bias_add(&b, g, FS);
+	}
+	swim_bias_get(&b, out);
+	for (int k = 0; k < 3; k++)
+		CHECK(out[k] == seed[k]);
+	for (int i = 0; i < 15 * SWIM_RATE_HZ; i++) { /* still: std 0.005 */
+		float g[3] = {0.036f + 0.005f * gauss(), -0.066f, 0.004f};
+
+		swim_bias_add(&b, g, FS);
+	}
+	swim_bias_get(&b, out);
+	NEAR(out[0], 0.036f, 2e-3f);
+	NEAR(out[1], -0.066f, 1e-4f);
+	for (int i = 0; i < 15 * SWIM_RATE_HZ; i++) { /* still but less so: std 0.008 */
+		float g[3] = {0.5f + 0.008f * gauss(), 0, 0};
+
+		swim_bias_add(&b, g, FS);
+	}
+	swim_bias_get(&b, out);
+	NEAR(out[1], -0.066f, 1e-4f);
+}
+
 static const float zero3[3] = {0, 0, 0};
 
 /* a wrist: gravity on z, |gyro| a 0.7 Hz raised cosine from 0 to 8 rad/s about x */
@@ -371,7 +405,11 @@ static void spikes_are_counted_per_second(void)
 /* A swimmer simulated through the stream: the true orientation q (sensor to world) turns by a
  * body rate (the stroke) plus a world rate (turning about the vertical); acc is gravity in the
  * sensor frame, gyr the total body rate. */
-enum seg_kind { SEG_STILL, SEG_SWIM, SEG_TURN, SEG_WEAK }; /* WEAK: strokes scaled by .turn */
+/* WEAK: strokes scaled by .turn; HUMP: a slow turn about the vertical, a raised cosine over the
+ * segment peaking at .turn rad/s; GENTLE: the head's slow roll whatever the board (a wrist board
+ * fidgeting before the swim); BREATHE: the head's roll plus a breath every cycle, a full 5 rad/s
+ * sine about y over 0.5 s (no net turn) */
+enum seg_kind { SEG_STILL, SEG_SWIM, SEG_TURN, SEG_WEAK, SEG_HUMP, SEG_GENTLE, SEG_BREATHE };
 struct seg {
 	enum seg_kind kind;
 	float dur;  /* s; swim segments of whole 0.7 Hz cycles (30 s = 21 cycles) */
@@ -470,6 +508,13 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 				body[0] = segs[k].turn * stroke_rate(head, tau);
 			} else if (segs[k].kind == SEG_TURN) {
 				world[2] = segs[k].turn * (PI / 180) / segs[k].dur;
+			} else if (segs[k].kind == SEG_GENTLE) {
+				body[0] = stroke_rate(1, tau);
+			} else if (segs[k].kind == SEG_BREATHE) {
+				body[0] = stroke_rate(1, tau);
+				body[1] = tau < 0.5f ? 5.0f * sinf(2 * PI * tau / 0.5f) : 0.0f;
+			} else if (segs[k].kind == SEG_HUMP) {
+				world[2] = segs[k].turn * 0.5f * (1 - cosf(2 * PI * (float)i / (float)n));
 			}
 			to_sensor(q, world, wb);
 			for (int j = 0; j < 3; j++)
@@ -586,6 +631,36 @@ static void mirror_gives_same_events(void)
 		NEAR(ev[i].next, ev_plain[i].next, 1e-3f);
 		CHECK(abs(ev[i].yaw + ev_plain[i].yaw) <= 2);
 	}
+}
+
+/* A wall turn of 15 s or more is a rest (a new set); so is a pause without a turn whose firm
+ * cycles are 25 s or more apart; a 4 s turn stays a turn. */
+static void wrist_long_pauses_are_rests_at(float rate)
+{
+	static const struct seg swim[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 20, 175}, {SEG_SWIM, 30, 0},
+		{SEG_TURN, 4, 175}, {SEG_SWIM, 30, 0}, {SEG_TURN, 27, 0},   {SEG_SWIM, 30, 0},
+		{SEG_TURN, 12, 175}, {SEG_SWIM, 30, 0}, {SEG_STILL, 25, 0},
+	};
+	int n;
+
+	run_model(rate, 0, 0, swim, NSEG(swim));
+	const struct swim_event *ev = swim_final_events(SWIM_POS_WRIST, &n);
+
+	CHECK(n == 4);
+	if (n == 4) {
+		CHECK(ev[0].kind == SWIM_REST && abs(ev[0].yaw) > 170);
+		NEAR(ev[0].next - ev[0].end, 20 + 1 / 0.7f, 0.2f);
+		CHECK(ev[1].kind == SWIM_TURN && abs(ev[1].yaw) > 170);
+		CHECK(ev[2].kind == SWIM_REST && abs(ev[2].yaw) < 10);
+		CHECK(ev[3].kind == SWIM_TURN && abs(ev[3].yaw) > 170); /* 13.4 s: under 15 s */
+	}
+}
+
+static void wrist_long_pauses_are_rests(void)
+{
+	wrist_long_pauses_are_rests_at(52.0f);
+	wrist_long_pauses_are_rests_at(FS);
 }
 
 static void head_turn_from_heading(void)
@@ -923,8 +998,10 @@ static void position_wrist_and_head(void)
 	CHECK(swim_position() == SWIM_POS_WRIST);
 	CHECK(swim_lengths(SWIM_POS_WRIST, &l) == 3);
 
+	/* a flat head (no breathing): both methods still build lengths, but the position needs
+	 * the |gyro| peaks of swimming and stays unknown */
 	run_model(FS, 1, 0, head_long, NSEG(head_long));
-	CHECK(swim_position() == SWIM_POS_HEAD);
+	CHECK(swim_position() == SWIM_POS_UNKNOWN);
 	n = swim_lengths(SWIM_POS_HEAD, &l);
 	CHECK(n == 2 && n_on_length[SWIM_POS_HEAD] == 2);
 	if (n == 2) {
@@ -932,10 +1009,46 @@ static void position_wrist_and_head(void)
 		for (int i = 0; i < 2; i++)
 			CHECK(l[i].stroke == SWIM_STROKE_BACK && l[i].breaths == 0);
 	}
+
+	/* freestyle on the head: a breath every cycle */
+	static const struct seg head_free[] = {
+		{SEG_STILL, 15, 0}, {SEG_BREATHE, 90, 0}, {SEG_TURN, 4, 180},
+		{SEG_BREATHE, 90, 0}, {SEG_STILL, 25, 0},
+	};
+	for (int r = 0; r < 2; r++) {
+		run_model(r ? 52.0f : FS, 1, 0, head_free, NSEG(head_free));
+		CHECK(swim_position() == SWIM_POS_HEAD);
+		n = swim_lengths(SWIM_POS_HEAD, &l);
+		CHECK(n == 2);
+		for (int i = 0; i < n; i++) {
+			CHECK(l[i].stroke == SWIM_STROKE_FREE && l[i].breaths > l[i].cycles / 3);
+		}
+	}
 	n_lines = 0;
 	swim_report(collect, NULL, 25, 0);
 	LINE(0, "swim position head");
-	CHECK(n_lines == 5 && strstr(lines[2], ", breaths 0") != NULL);
+	CHECK(n_lines == 5 && strstr(lines[2], ", breaths ") != NULL);
+
+	/* a wrist board moved gently for two minutes before the swim (roll-like cycles, weak
+	 * |gyro|) is never taken for the head */
+	static const struct seg wrist_late[] = {
+		{SEG_STILL, 10, 0}, {SEG_GENTLE, 120, 0}, {SEG_SWIM, 60, 0}, {SEG_STILL, 25, 0},
+	};
+	run_model(FS, 0, 0, wrist_late, NSEG(wrist_late));
+	CHECK(swim_position() == SWIM_POS_WRIST);
+
+	/* a slow head turn before the swim is a breath peak (|gyro| 3.5 rad/s) but too slow for a
+	 * roll cycle: the first length counts breaths from its first cycle on */
+	static const struct seg head_hump[] = {
+		{SEG_STILL, 5, 0}, {SEG_HUMP, 30, 3.5f}, {SEG_STILL, 10, 0},
+		{SEG_SWIM, 90, 0}, {SEG_STILL, 25, 0},
+	};
+	run_model(FS, 1, 0, head_hump, NSEG(head_hump));
+	const struct swim_peaks *br = swim_head_breaths();
+
+	CHECK(br->n == 1 && br->t[br->first] < 40);
+	n = swim_lengths(SWIM_POS_HEAD, &l);
+	CHECK(n == 1 && l[0].start > 44 && l[0].breaths == 0);
 	via_swim = 0;
 }
 
@@ -1223,6 +1336,7 @@ int main(void)
 	madgwick_tracks_a_known_yaw();
 	twist_ignores_tilt();
 	bias_finds_the_still_window();
+	bias_keeps_the_seed_until_truly_still();
 	stream_settles_peaks_with_fixed_delay();
 	short_recording_finishes_safely();
 	head_yaw_turns_180();
@@ -1230,6 +1344,7 @@ int main(void)
 	wrist_turn_stop_rest();
 	wrist_turn_is_final_about_16_s_after_push();
 	mirror_gives_same_events();
+	wrist_long_pauses_are_rests();
 	head_turn_from_heading();
 	wrist_feature_at_firm_peaks();
 	lengths_match_python_reference();

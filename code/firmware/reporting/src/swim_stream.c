@@ -54,7 +54,7 @@ static struct {
 	uint8_t spikes[SPIKE_SECS], samples[SPIKE_SECS];
 
 	int32_t lp_s; /* newest second of low-passed |gyro| counted, -1 none */
-	uint8_t lp_hi[LP_SECS], lp_lo[LP_SECS], lp_n[LP_SECS];
+	uint8_t lp_above[LP_SECS], lp_n[LP_SECS];
 
 	float energy[ENERGY_SLOTS][3]; /* band-pass energy settled per chunk, per gyro axis */
 	int energy_i;
@@ -223,16 +223,14 @@ static void count_lp(int32_t i, float v)
 
 	while (s.lp_s < sec) {
 		s.lp_s++;
-		s.lp_hi[s.lp_s % LP_SECS] = 0;
-		s.lp_lo[s.lp_s % LP_SECS] = 0;
+		s.lp_above[s.lp_s % LP_SECS] = 0;
 		s.lp_n[s.lp_s % LP_SECS] = 0;
 	}
 	if (sec < 0 || sec <= s.lp_s - LP_SECS) {
 		return;
 	}
 	s.lp_n[sec % LP_SECS]++;
-	s.lp_hi[sec % LP_SECS] += v > SWIM_LP_HI_RAD_S;
-	s.lp_lo[sec % LP_SECS] += v > SWIM_LP_LO_RAD_S;
+	s.lp_above[sec % LP_SECS] += v > SWIM_LP_RAD_S;
 }
 
 /* The peaks settled in window indices [lo, hi) of the n-sample window at w0. */
@@ -523,19 +521,17 @@ int swim_spike_count(float a, float b, int *total)
 	return n;
 }
 
-void swim_gyro_lp_counts(float a, float b, int *hi, int *lo, int *total)
+void swim_gyro_lp_counts(float a, float b, int *above, int *total)
 {
-	int h = 0, l = 0, t = 0;
+	int n = 0, t = 0;
 
 	for (int32_t sec = s.lp_s - LP_SECS + 1; sec <= s.lp_s; sec++) {
 		if (sec >= 0 && (float)sec >= a && (float)sec < b) {
-			h += s.lp_hi[sec % LP_SECS];
-			l += s.lp_lo[sec % LP_SECS];
+			n += s.lp_above[sec % LP_SECS];
 			t += s.lp_n[sec % LP_SECS];
 		}
 	}
-	*hi = h;
-	*lo = l;
+	*above = n;
 	*total = t;
 }
 

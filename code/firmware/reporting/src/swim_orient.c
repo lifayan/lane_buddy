@@ -88,7 +88,7 @@ void swim_bias_add(struct swim_bias *b, const float gyr[3], float rate)
 		if (w->n == len) {
 			float sd = sqrtf(w->m2 > 0 ? w->m2 / (float)len : 0);
 
-			if (!b->have || sd < b->best_std) {
+			if (sd < SWIM_BIAS_STILL_STD && (!b->have || sd < b->best_std)) {
 				b->have = 1;
 				b->best_std = sd;
 				for (int k = 0; k < 3; k++) {

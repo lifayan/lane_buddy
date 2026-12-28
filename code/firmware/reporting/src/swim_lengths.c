@@ -14,8 +14,14 @@
 #define ITEM_MAX 48       /* boundary items built at once */
 #define GAP_MAX 16        /* long cycle gaps waiting for their boundary */
 #define BLOCK_S 10.0f
-#define WRIST_BLOCKS 3
-#define HEAD_BLOCKS 6
+/* position: per BLOCK_S block in which the wrist peaks show swimming, the share of samples whose
+ * low-passed |gyro| is above SWIM_LP_RAD_S. Filmed swims 26 and 28 Dec 2026: wrist blocks have a
+ * median 0.87 to 1.0, the head's 0.34 to 0.47; no head file has two such blocks above 0.7 in a
+ * row, no wrist file more than two below 0.5 before its first three in a row above 0.7. */
+#define WRIST_PCT 70      /* a wrist block: more than this % above */
+#define WRIST_RUN 3       /* wrist after this many wrist blocks in a row */
+#define HEAD_PCT 50       /* a head block: fewer than this % above */
+#define HEAD_BLOCKS 8     /* head after this many head blocks (not wrist yet) */
 #define B_START 8 /* boundary kinds beside SWIM_TURN and SWIM_REST */
 #define B_END 9
 
@@ -47,7 +53,8 @@ struct builder {
 	bool truncated;
 	uint8_t prev_kind;
 	float prev_next;
-	uint32_t cyc_before, br_before; /* cycles before prev_next - TOL, breaths before prev_next */
+	uint32_t cyc_before, br_before; /* cycles before prev_next - TOL; breaths before prev_next
+					 * (before the first cycle at the start) */
 	uint16_t set;
 	bool rested;
 	int kept; /* lengths built, also past max */
@@ -77,7 +84,7 @@ static struct {
 	void (*on_length)(int method, const struct swim_length *l);
 	enum swim_pos pos;
 	int32_t block;
-	int wrist_blocks, head_blocks;
+	int wrist_run, head_blocks;
 } L;
 
 /* scratch for one build */
@@ -379,8 +386,8 @@ static float reach_back(int ni, int nb, float u)
 			}
 		}
 		for (int i = 0; i < nb; i++) {
-			if (bounds[i].kind == SWIM_REST && bounds[i].n + MERGE_S > u &&
-			    bounds[i].e < u) {
+			if (bounds[i].kind == SWIM_REST &&
+			    (double)u - (double)bounds[i].n < (double)MERGE_S && bounds[i].e < u) {
 				u = bounds[i].e;
 				moved = true;
 			}
@@ -446,7 +453,8 @@ static void advance(struct builder *b, const struct ctx *c, bool at_end, float u
 		float known = horizon;
 
 		if (!at_end) {
-			known = fminf(known, newest_settled(c, upto - c->lag));
+			/* TOL clear of it: an event can end up to TOL before the cycle opening its gap */
+			known = fminf(known, newest_settled(c, upto - c->lag) - TOL);
 		}
 		float u = reach_back(ni, nb, fminf(known, cap));
 		/* nothing at or after u merges with a boundary MERGE_S or more before it (Python's
@@ -584,25 +592,24 @@ static bool swimming(const struct swim_peaks *p, float a, float b)
 	return c >= 4;
 }
 
-/* Position: per settled 10 s block, wrist-swim when it holds wrist strokes (loose peaks) and the
- * 90th percentile of the low-passed |gyro| is above SWIM_LP_HI_RAD_S; head-swim when it holds
- * head roll cycles and that percentile is below SWIM_LP_LO_RAD_S. Wrist after WRIST_BLOCKS
- * wrist-swim blocks; head after HEAD_BLOCKS head-swim blocks and no wrist-swim block. */
+/* Position: per settled 10 s block in which the wrist loose peaks show swimming (a swimmer's
+ * arm, or the head's breathing turns), wrist after WRIST_RUN blocks in a row with more than
+ * WRIST_PCT % of the low-passed |gyro| above SWIM_LP_RAD_S, head after HEAD_BLOCKS blocks with
+ * less than HEAD_PCT %. Blocks without those peaks (standing, a flat head) never count. */
 static void position_step(float upto)
 {
 	while (L.pos == SWIM_POS_UNKNOWN && (float)(L.block + 1) * BLOCK_S <= upto) {
 		float a = (float)L.block * BLOCK_S, b = a + BLOCK_S;
-		int hi, lo, total;
+		int above, total;
 
-		swim_gyro_lp_counts(a, b, &hi, &lo, &total);
-		if (total > 0 && hi * 10 > total && swimming(swim_wrist_loose(), a, b)) {
-			L.wrist_blocks++;
-		} else if (total > 0 && lo * 10 < total && swimming(swim_head_roll(), a, b)) {
-			L.head_blocks++;
-		}
-		if (L.wrist_blocks >= WRIST_BLOCKS) {
+		swim_gyro_lp_counts(a, b, &above, &total);
+		bool swim = total > 0 && swimming(swim_wrist_loose(), a, b);
+
+		L.wrist_run = swim && above * 100 > total * WRIST_PCT ? L.wrist_run + 1 : 0;
+		L.head_blocks += swim && above * 100 < total * HEAD_PCT;
+		if (L.wrist_run >= WRIST_RUN) {
 			L.pos = SWIM_POS_WRIST;
-		} else if (L.head_blocks >= HEAD_BLOCKS && L.wrist_blocks == 0) {
+		} else if (L.head_blocks >= HEAD_BLOCKS) {
 			L.pos = SWIM_POS_HEAD;
 		}
 		L.block++;
@@ -620,10 +627,16 @@ void swim_lengths_reset(void (*on_length)(int method, const struct swim_length *
 void swim_lengths_step(float now, bool at_end)
 {
 	float upto = swim_stream_settled_s();
+	bool head_had = L.b[1].cyc.have;
 
 	observe(&L.b[0].cyc, swim_wrist_firm(), &L.b[0]);
 	observe(&L.b[1].cyc, swim_head_roll(), &L.b[1]);
 	observe(&L.br, swim_head_breaths(), NULL);
+	if (!head_had && L.b[1].cyc.have) { /* the first length counts breaths from its first cycle */
+		const struct cycles br = {NULL, 0, swim_head_breaths(), L.br.total};
+
+		L.b[1].br_before = count_to(&br, L.b[1].cyc.first, false);
+	}
 	position_step(upto);
 
 	for (int k = 0; k < 2; k++) {

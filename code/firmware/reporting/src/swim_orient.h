@@ -6,6 +6,9 @@
 
 /* Length of a bias window; windows start every half of it. */
 #define SWIM_BIAS_WIN_S 10.0f
+/* A window replaces the bias only when its |gyro| standard deviation is below this (rad/s): the
+ * board lying still. Still windows on the filmed swims measure 0.0065 to 0.0084. */
+#define SWIM_BIAS_STILL_STD 0.01f
 
 /* One step of swim.py's madgwick: q = (w, x, y, z), sensor to world, updated in place. acc in
  * any unit (only its direction is used), gyr in rad/s with the bias removed, dt in seconds.
@@ -22,9 +25,11 @@ struct swim_bias_win {
 	float mean, m2; /* of |gyro| */
 };
 
-/* Gyro bias as swim.py's gyro_bias, but from the samples so far: windows of SWIM_BIAS_WIN_S,
- * half overlapping; the mean gyro of the window with the lowest |gyro| standard deviation
- * (ddof 0) completed so far, the earlier one on a tie; the start value until one completes. */
+/* Gyro bias from the samples so far: windows of SWIM_BIAS_WIN_S, half overlapping. The start
+ * value (the bias stored from the board's last recording, or 0) stays until a window completes
+ * with a |gyro| standard deviation (ddof 0) below SWIM_BIAS_STILL_STD; then the mean gyro of the
+ * stillest such window so far, the earlier one on a tie. (swim.py's gyro_bias takes the stillest
+ * window of the whole recording, still or not.) */
 struct swim_bias {
 	int count; /* samples added */
 	struct swim_bias_win win[2];

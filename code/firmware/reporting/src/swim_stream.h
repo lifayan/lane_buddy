@@ -21,7 +21,8 @@ struct swim_peaks {
 	int first;
 };
 
-/* Starts a new stream; bias (rad/s) is used until the first 10 s gyro window completes. */
+/* Starts a new stream; bias (rad/s) is used until a still 10 s gyro window completes (see
+ * struct swim_bias). */
 void swim_stream_reset(float rate_hz, const float bias[3]);
 
 /* Appends one sample: acc in m/s^2, gyr in rad/s, stored as int16 at acc x 100, gyr x 1000
@@ -60,13 +61,12 @@ float swim_head_yaw_median(float a, float b);
  * [a, b); *total (if not NULL) gets the number of settled samples in those seconds. */
 int swim_spike_count(float a, float b, int *total);
 
-/* Levels of the 1 Hz low-passed |gyro| (the wrist peaks' signal) for the position test. */
-#define SWIM_LP_HI_RAD_S 3.0f
-#define SWIM_LP_LO_RAD_S 2.0f
+/* Level of the 1 Hz low-passed |gyro| (the wrist peaks' signal) for the position test. */
+#define SWIM_LP_RAD_S 2.0f
 
-/* Settled samples in the seconds (kept 64) whose start lies in [a, b): *total of them, *hi above
- * SWIM_LP_HI_RAD_S and *lo above SWIM_LP_LO_RAD_S in the low-passed |gyro|. */
-void swim_gyro_lp_counts(float a, float b, int *hi, int *lo, int *total);
+/* Settled samples in the seconds (kept 64) whose start lies in [a, b): *total of them, *above
+ * SWIM_LP_RAD_S in the low-passed |gyro|. */
+void swim_gyro_lp_counts(float a, float b, int *above, int *total);
 
 /* The gyro bias in use (rad/s). */
 void swim_stream_bias(float out[3]);

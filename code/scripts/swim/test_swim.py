@@ -2,7 +2,7 @@
 """Tests for swim.py: python3 test_swim.py (or python3 -m pytest)."""
 import numpy as np
 
-from swim import build_lengths, wrist_stroke_feature
+from swim import build_lengths, pause_kind, wrist_stroke_feature
 
 
 def strokes():
@@ -94,6 +94,17 @@ def test_wrist_stroke_feature_is_the_same_on_either_arm():
     assert 0.8 < f <= 1.0
     assert abs(wrist_stroke_feature(mirrored, 2, 18) - f) < 1e-9
     assert np.isnan(wrist_stroke_feature(w, 30, 40))          # no strokes
+
+
+def test_pause_kinds():
+    assert pause_kind(4.0, 175, 4.0, 5.4) == "turn"
+    assert pause_kind(14.9, -170, 14.9, 16.3) == "turn"
+    assert pause_kind(15.0, 170, 15.0, 16.4) == "rest"       # a wall turn of 15 s: a rest
+    assert pause_kind(20.0, 30, 20.0, 21.4) == "stop"        # no turn: a stop under 25 s
+    assert pause_kind(23.0, 30, 23.0, 25.0) == "rest"        # firm cycles 25 s apart
+    assert pause_kind(60.0, 0, 0.0, 0.0) == "rest"
+    assert pause_kind(3.0, 30, 3.0, 4.4) is None
+    assert pause_kind(20.0, 170, 20.0, 21.4, turn_rest_s=30) == "turn"
 
 
 def test_no_strokes():
