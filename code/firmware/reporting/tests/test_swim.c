@@ -5,6 +5,8 @@
 
 #include "swim.h"
 #include "swim_dsp.h"
+#include "swim_orient.h"
+#include "swim_stream.h"
 
 static int failures;
 
@@ -195,6 +197,172 @@ static void peaks_follow_scipy_details(void)
 	CHECK(pk[0] == 1 && pk[1] == 3);
 }
 
+static const float identity[4] = {1, 0, 0, 0};
+
+/* gravity on z, 0.5 rad/s about z for 2 s: 1 rad of twist */
+static void madgwick_tracks_a_known_yaw(void)
+{
+	float q[4] = {1, 0, 0, 0};
+	const float acc[3] = {0, 0, 9.8f}, gyr[3] = {0, 0, 0.5f};
+
+	for (int i = 0; i < 2 * SWIM_RATE_HZ; i++)
+		swim_madgwick(q, acc, gyr, 0.03f, 1 / FS);
+	NEAR(swim_twist_deg(identity, q), 57.3f, 2.0f);
+}
+
+static void twist_ignores_tilt(void)
+{
+	const float q[4] = {cosf(PI / 4), sinf(PI / 4), 0, 0};
+
+	NEAR(swim_twist_deg(identity, q), 0.0f, 1.0f);
+}
+
+/* deterministic N(0, 1) by Box-Muller on a small LCG */
+static unsigned rng = 12345;
+static float gauss(void)
+{
+	rng = rng * 1103515245u + 12345u;
+	float u1 = ((rng >> 8) + 1.0f) / 16777217.0f;
+	rng = rng * 1103515245u + 12345u;
+	float u2 = (rng >> 8) / 16777216.0f;
+
+	return sqrtf(-2 * logf(u1)) * cosf(2 * PI * u2);
+}
+
+static void bias_finds_the_still_window(void)
+{
+	struct swim_bias b;
+	const float start[3] = {1, 1, 1}, still[3] = {0.01f, -0.02f, 0.03f};
+	float out[3];
+
+	swim_bias_init(&b, start);
+	swim_bias_get(&b, out);
+	CHECK(out[0] == 1 && out[1] == 1 && out[2] == 1);
+	for (int i = 0; i < 30 * SWIM_RATE_HZ; i++) {
+		float g[3] = {0.5f * gauss(), 0.5f * gauss(), 0.5f * gauss()};
+
+		swim_bias_add(&b, g, FS);
+	}
+	for (int i = 0; i < 15 * SWIM_RATE_HZ; i++)
+		swim_bias_add(&b, still, FS);
+	swim_bias_get(&b, out);
+	for (int k = 0; k < 3; k++)
+		NEAR(out[k], still[k], 1e-3f);
+}
+
+static const float zero3[3] = {0, 0, 0};
+
+/* a wrist: gravity on z, |gyro| a 0.7 Hz raised cosine from 0 to 8 rad/s about x */
+static void push_wrist(float rate, int n)
+{
+	for (int i = 0; i < n; i++) {
+		float t = (float)i / rate;
+		const float acc[3] = {0, 0, 9.8f};
+		const float gyr[3] = {4 - 4 * cosf(2 * PI * 0.7f * t), 0, 0};
+
+		swim_stream_push(acc, gyr);
+	}
+}
+
+/* firm peaks one period apart (to a sample), none past the settle line, each with a unit q */
+static void check_firm(float rate, int want_n)
+{
+	const struct swim_peaks *p = swim_wrist_firm();
+
+	CHECK(p->n == want_n);
+	for (int j = 0; j < p->n; j++) {
+		int i = (p->first + j) % SWIM_MAX_PEAKS;
+		const float *q = p->q[i];
+
+		CHECK(p->t[i] <= swim_stream_settled_s());
+		NEAR(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3], 1.0f, 1e-3f);
+		if (j == 0) {
+			NEAR(p->t[i], 0.5f / 0.7f, 1.0f / rate);
+		} else {
+			int h = (p->first + j - 1) % SWIM_MAX_PEAKS;
+
+			NEAR(p->t[i] - p->t[h], 1 / 0.7f, 1.0f / rate + 1e-4f);
+		}
+	}
+}
+
+static void stream_settles_peaks_at(float rate)
+{
+	swim_stream_reset(rate, zero3);
+	push_wrist(rate, (int)(60 * rate));
+	NEAR(swim_stream_settled_s(), 54.0f, 1e-4f);
+	check_firm(rate, 38); /* peaks at (k + 0.5) / 0.7 s up to 54 s */
+	CHECK(swim_wrist_loose()->n == 38);
+	swim_stream_finish();
+	NEAR(swim_stream_settled_s(), 60.0f, 1e-4f);
+	check_firm(rate, 42);
+}
+
+static void stream_settles_peaks_with_fixed_delay(void)
+{
+	stream_settles_peaks_at(FS);
+	stream_settles_peaks_at(52.0f);
+}
+
+static void short_recording_finishes_safely(void)
+{
+	const float acc[3] = {0, 0, 9.8f};
+
+	swim_stream_reset(FS, zero3);
+	for (int i = 0; i < 5 * SWIM_RATE_HZ; i++)
+		swim_stream_push(acc, zero3);
+	swim_stream_finish();
+	NEAR(swim_stream_settled_s(), 5.0f, 1e-4f);
+	CHECK(swim_wrist_loose()->n == 0);
+	CHECK(swim_wrist_firm()->n == 0);
+	CHECK(swim_head_roll()->n == 0);
+	CHECK(swim_head_breaths()->n == 0);
+
+	swim_stream_reset(FS, zero3); /* nothing pushed at all */
+	swim_stream_finish();
+	NEAR(swim_stream_settled_s(), 0.0f, 0.0f);
+	CHECK(isnan(swim_head_yaw_median(0, 10)));
+}
+
+/* gravity on x (board on the back of the head), 180 degrees about x between 20 s and 23 s */
+static void head_yaw_turns_180(void)
+{
+	const float acc[3] = {9.8f, 0, 0};
+	int total;
+
+	swim_stream_reset(FS, zero3);
+	for (int i = 0; i < 40 * SWIM_RATE_HZ; i++) {
+		float t = (float)i / FS;
+		const float gyr[3] = {t >= 20 && t < 23 ? PI / 3 : 0, 0, 0};
+
+		swim_stream_push(acc, gyr);
+	}
+	float d = swim_head_yaw_median(25, 30) - swim_head_yaw_median(10, 15);
+
+	NEAR(fabsf(d), 180.0f, 10.0f);
+	CHECK(isnan(swim_head_yaw_median(100, 110)));
+	CHECK(swim_spike_count(0, 34, &total) == 0);
+	CHECK(total == 34 * SWIM_RATE_HZ);
+}
+
+static void spikes_are_counted_per_second(void)
+{
+	const float acc[3] = {0, 0, 9.8f};
+	int total;
+
+	swim_stream_reset(FS, zero3);
+	for (int i = 0; i < 20 * SWIM_RATE_HZ; i++) {
+		float t = (float)i / FS;
+		const float gyr[3] = {0, t >= 3 && t < 5 ? 3.0f : 0, 0};
+
+		swim_stream_push(acc, gyr);
+	}
+	CHECK(swim_spike_count(0, 14, &total) == 2 * SWIM_RATE_HZ);
+	CHECK(total == 14 * SWIM_RATE_HZ);
+	CHECK(swim_spike_count(4, 10, &total) == SWIM_RATE_HZ);
+	CHECK(total == 6 * SWIM_RATE_HZ);
+}
+
 int main(void)
 {
 	butter_low_matches_scipy();
@@ -204,6 +372,13 @@ int main(void)
 	filtfilt_takes_short_input();
 	peaks_respect_height_prominence_distance();
 	peaks_follow_scipy_details();
+	madgwick_tracks_a_known_yaw();
+	twist_ignores_tilt();
+	bias_finds_the_still_window();
+	stream_settles_peaks_with_fixed_delay();
+	short_recording_finishes_safely();
+	head_yaw_turns_180();
+	spikes_are_counted_per_second();
 	if (failures) {
 		printf("%d swim test failures\n", failures);
 		return 1;
