@@ -71,7 +71,8 @@ export class BoardLink {
   }
 
   /** Sends text and resolves to the reply lines up to the one isDone accepts. Rejects when no
-   *  line arrives for quietMs, or on disconnect. Commands run one after another. */
+   *  line arrives for quietMs, or on disconnect. quietMs may be a function of the lines so far.
+   *  Commands run one after another. */
   command(text, isDone = isRecReply, quietMs = 5000) {
     const run = () =>
       new Promise((resolve, reject) => {
@@ -88,7 +89,8 @@ export class BoardLink {
         };
         const arm = () => {
           clearTimeout(w.timer);
-          w.timer = setTimeout(() => finish(new Error(`no reply to '${text}'`)), quietMs);
+          const quiet = typeof quietMs === 'function' ? quietMs(w.lines) : quietMs;
+          w.timer = setTimeout(() => finish(new Error(`no reply to '${text}'`)), quiet);
         };
         w.push = (line) => {
           w.lines.push(line);

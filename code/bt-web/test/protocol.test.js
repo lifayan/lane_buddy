@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { crc32, parseDataLine, parseStatus, parseError, parseLiveLine, decodeSamples, parseBattery } from '../js/protocol.js';
+import { crc32, parseDataLine, parseStatus, parseError, parseLiveLine, decodeSamples, parseBattery, parseSwimLine } from '../js/protocol.js';
 import { cleanLine } from '../js/ble.js';
 
 const cases = JSON.parse(readFileSync(new URL('./protocol-cases.json', import.meta.url), 'utf8'));
@@ -60,6 +60,10 @@ for (const c of cases.decode) {
 
 for (const c of cases.battery) {
   test(`battery: ${c.line}`, () => run(c, parseBattery, (got, want) => assert.deepEqual(got, want)));
+}
+
+for (const c of cases.swim) {
+  test(`swim: ${c.line}`, () => assert.deepEqual(parseSwimLine(c.line), c.want));
 }
 
 for (const c of cases.clean) {

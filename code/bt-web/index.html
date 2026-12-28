@@ -123,6 +123,22 @@
           </div>
           <p class="transfer-text quiet" aria-live="polite"></p>
         </div>
+        <div class="report">
+          <div class="row">
+            <h3>Report</h3>
+            <label class="pick">Pool <input class="pool" inputmode="decimal" size="5" autocomplete="off" disabled> m</label>
+            <p class="position quiet">Position: –</p>
+            <button class="refresh" disabled>Refresh</button>
+          </div>
+          <p class="report-note quiet" aria-live="polite"></p>
+          <p class="report-error" role="alert" hidden></p>
+          <div class="report-scroll" hidden>
+            <table class="report-table">
+              <thead><tr></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
         <p class="error" role="alert" hidden></p>
       </section>
     </template>

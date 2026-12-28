@@ -121,3 +121,35 @@ export function parseBattery(line) {
     note: v ? v[2] ?? '' : m[2],
   };
 }
+
+/* The swim report's lines, formatted in firmware/reporting/src/swim_report.c. */
+const SWIM_POSITION = /^swim position (wrist|head|\?)$/;
+const SWIM_POOL = /^swim pool (?:unset|(\d+(?:\.\d)?) m)$/;
+const SWIM_LEN = /^swim len (\d+): set (\d+), (\d+\.\d) s, (\d+\.\d) s, (\d+) strokes, (full|part), stops (\d+), stroke (freestyle|backstroke|\?)(?:, breaths (\d+))?(?:, (\d+(?:\.\d)?) m)?$/;
+const SWIM_END = /^swim end (\d+) lengths, (\d+) full, (?:(\d+(?:\.\d)?) m, )?dropped (\d+)(, truncated)?$/;
+const optional = (s) => (s === undefined ? null : Number(s));
+
+/** One line of `swim report` or the reply to `swim pool`, by kind: 'position', 'pool', 'len' or
+ *  'end'. null for any other line. What the board leaves out (pool, breaths, metres) is null. */
+export function parseSwimLine(line) {
+  let m = SWIM_POSITION.exec(line);
+  if (m) return { kind: 'position', position: m[1] };
+  m = SWIM_POOL.exec(line);
+  if (m) return { kind: 'pool', metres: optional(m[1]) };
+  m = SWIM_LEN.exec(line);
+  if (m) {
+    return {
+      kind: 'len', n: Number(m[1]), set: Number(m[2]), start: Number(m[3]), secs: Number(m[4]),
+      strokes: Number(m[5]), full: m[6] === 'full', stops: Number(m[7]), stroke: m[8],
+      breaths: optional(m[9]), metres: optional(m[10]),
+    };
+  }
+  m = SWIM_END.exec(line);
+  if (m) {
+    return {
+      kind: 'end', lengths: Number(m[1]), full: Number(m[2]), metres: optional(m[3]),
+      dropped: Number(m[4]), truncated: m[5] !== undefined,
+    };
+  }
+  return null;
+}

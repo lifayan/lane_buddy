@@ -471,5 +471,29 @@ button.play { min-width: 7.5rem; }
 }
 
 .log .who { color: #8fb3bf; font-weight: 400; }
+
+/* ---------- swim report ---------- */
+.report { border-top: 2px solid var(--edge); padding-top: 1rem; }
+.report h3 { margin: 0; font-size: 1.125rem; font-weight: 600; }
+.report .refresh { margin-left: auto; }
+.pool {
+  font: inherit;
+  color: var(--floor);
+  width: 5rem;
+  padding: 0.3rem 0.5rem;
+  border: 2px solid var(--edge);
+  border-radius: var(--radius-small);
+}
+.report-note { margin-top: 0.5rem; font-size: 0.875rem; }
+.report-note:empty { display: none; }
+.report-error { margin-top: 0.5rem; color: var(--buoy); font-weight: 600; }
+.report-scroll { margin-top: 0.5rem; overflow-x: auto; }
+.report-table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; white-space: nowrap; }
+.report-table th, .report-table td {
+  padding: 0.3rem 0.5rem;
+  text-align: right;
+  border-bottom: 1px solid var(--edge);
+}
+.report-table th { color: var(--muted); font-weight: 600; }
 .target select { font-size: 0.875rem; }
 .target[hidden] { display: none; }

@@ -1,10 +1,11 @@
-// One connected board: its link, recording status, live charts, battery and download, shown as a
-// card built from <template id="board-card">. The page (app.js) holds one BoardSession per board.
+// One connected board: its link, recording status, live charts, battery, download and swim
+// report, shown as a card built from <template id="board-card">. The page (app.js) holds one BoardSession per board.
 import { BoardLink } from './ble.js';
 import { parseStatus, parseError, parseLiveLine, parseBattery, decodeSamples, SAMPLE_SIZE } from './protocol.js';
 import { LiveStore, LivePanel } from './chart.js';
 import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
+import { readSwimReport, swimPool } from './swim.js';
 
 const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
@@ -51,6 +52,8 @@ export class BoardSession {
     this.batteryBusy = false;
     this.connecting = false;
     this.linkText = '';
+    this.swimBusy = false;  // a swim report is being collected
+    this.report = null;     // the last complete swim report
     this.buildCard();
     link.onLine((line) => this.onLine(line));
     link.onDisconnect(() => this.onDisconnect());
@@ -96,6 +99,9 @@ export class BoardSession {
       copy: q('.copy'), download: q('.download'), del: q('.delete'),
       transfer: q('.transfer'), fill: q('.rope-fill'), rope: q('.rope'), transferText: q('.transfer-text'),
       error: q('.error'),
+      pool: q('.pool'), position: q('.position'), refresh: q('.refresh'), reportNote: q('.report-note'),
+      reportError: q('.report-error'), reportScroll: q('.report-scroll'),
+      reportHead: q('.report-table thead tr'), reportBody: q('.report-table tbody'),
     };
     this.ui.name.textContent = this.name;
     this.ui.label.value = localStorage.getItem(labelKey(this.name)) ?? '';
@@ -125,6 +131,8 @@ export class BoardSession {
     this.ui.del.addEventListener('click', () => this.action(() => this.del()));
     this.ui.download.addEventListener('click', () => this.action(() => this.download()));
     this.ui.batteryCheck.addEventListener('click', () => this.readBattery());
+    this.ui.pool.addEventListener('change', () => this.setPool());
+    this.ui.refresh.addEventListener('click', () => this.readReport());
   }
 
   drawCharts() {
@@ -164,6 +172,8 @@ export class BoardSession {
     ui.stop.disabled = !on || this.busy || !recording;
     ui.download.disabled = !on || this.busy || !hasCopy;
     ui.del.disabled = !on || this.busy || recording || !s || s.state === 'idle';
+    ui.pool.disabled = !on || this.swimBusy;
+    ui.refresh.disabled = !on || this.swimBusy;
 
     if (this.connecting) ui.link.textContent = 'Connecting…';
     else if (!on) ui.link.textContent = 'Disconnected. Turn the board on and press Reconnect.';
@@ -240,6 +250,7 @@ export class BoardSession {
       this.showError(e.message);
     }
     this.startBattery();
+    this.readPool();
     return true;
   }
 
@@ -262,6 +273,11 @@ export class BoardSession {
   }
 
   onLine(line) {
+    const recompute = this.swimBusy && /^swim: recomputing (\d+) samples$/.exec(line);
+    if (recompute) {
+      this.ui.reportNote.textContent =
+        `The board is working through ${num(Number(recompute[1]))} recorded samples. This can take a while.`;
+    }
     if (this.batteryBusy && (line === '$ test battery' || parseBattery(line))) return; // shown on the card
     if (line.startsWith('rec live ') || line === '$ rec live' || line.startsWith('$ rec live ')) return;
     if (this.liveRunning && line === 'rec: error, not recording') return; // the loop's last poll
@@ -382,6 +398,94 @@ export class BoardSession {
     clearInterval(this.batteryTimer);
     this.readBattery();
     this.batteryTimer = setInterval(() => this.readBattery(), BATTERY_EVERY_MS);
+  }
+
+  /* ---------- swim report ---------- */
+
+  showReportError(msg) {
+    this.ui.reportError.textContent = msg;
+    this.ui.reportError.hidden = !msg;
+  }
+
+  /** Puts the board's pool length in the field, unless someone is typing there. */
+  showPool(metres) {
+    if (document.activeElement !== this.ui.pool) this.ui.pool.value = metres ?? '';
+  }
+
+  async readPool() {
+    try {
+      this.showPool(await swimPool(this.link));
+    } catch {
+      // firmware without the swim commands, or a lost link: Refresh says which
+    }
+  }
+
+  async setPool() {
+    this.showReportError('');
+    try {
+      const metres = await swimPool(this.link, this.ui.pool.value);
+      this.ui.pool.value = metres ?? '';
+      this.ui.reportNote.textContent = `Pool length ${metres === null ? 'cleared' : 'saved'}. Refresh to update distances.`;
+    } catch (e) {
+      this.showReportError(`Could not set the pool length: ${e.message}.`);
+    }
+  }
+
+  /** Reads `swim report` into the table. On any failure the previous table stays. */
+  async readReport() {
+    if (!this.connected || this.swimBusy) return;
+    this.swimBusy = true;
+    this.showReportError('');
+    this.ui.reportNote.textContent = 'Reading the report…';
+    this.render();
+    try {
+      this.report = await readSwimReport(this.link);
+      this.showReport();
+    } catch (e) {
+      this.showReportError(`No new report: ${e.message}.`);
+      this.ui.reportNote.textContent = this.report ? 'The table shows the previous report.' : '';
+    } finally {
+      this.swimBusy = false;
+      this.render();
+    }
+  }
+
+  showReport() {
+    const { ui } = this;
+    const { position, pool, lengths, end } = this.report;
+    this.showPool(pool);
+    ui.position.textContent = position === '?' ? 'Position not detected yet' : `Position: ${position}`;
+
+    let note = `${end.lengths} ${end.lengths === 1 ? 'length' : 'lengths'}, ${end.full} full`;
+    if (end.metres !== null) note += `, ${num(end.metres)} m`;
+    note += `, read at ${new Date().toLocaleTimeString()}.`;
+    if (end.dropped) note += ` ${num(end.dropped)} samples dropped.`;
+    if (end.truncated) note += ' The report is truncated: some lengths may be missing or wrong.';
+    ui.reportNote.textContent = note;
+
+    const columns = [
+      ['Length', (l) => l.n],
+      ['Set', (l) => l.set],
+      ['Stroke', (l) => l.stroke],
+      ['Time', (l) => `${l.secs.toFixed(1)} s`],
+      ['Strokes', (l) => l.strokes],
+      ['Full/part', (l) => (l.full ? 'full' : 'part')],
+      ['Stops', (l) => l.stops],
+      ...(position === 'head' ? [['Breaths', (l) => l.breaths ?? '–']] : []),
+      ['Distance', (l) => (l.metres === null ? '–' : `${l.metres} m`)],
+    ];
+    const cell = (tag, text) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      return el;
+    };
+    ui.reportHead.replaceChildren(...columns.map(([title]) => cell('th', title)));
+    ui.reportBody.replaceChildren(...lengths.map((l) => {
+      const row = document.createElement('tr');
+      row.append(...columns.map(([, value]) => cell('td', value(l))));
+      return row;
+    }));
+    ui.reportScroll.hidden = lengths.length === 0;
   }
 
   /* ---------- actions ---------- */
