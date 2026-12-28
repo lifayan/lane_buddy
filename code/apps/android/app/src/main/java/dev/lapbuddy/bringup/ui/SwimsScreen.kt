@@ -134,7 +134,7 @@ private fun SwimSection(hub: BoardHub, s: BoardSession) {
             if (swim.note.isNotEmpty()) Text(swim.note, style = MaterialTheme.typography.bodySmall)
             swim.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             swim.report?.let { report ->
-                Text(swimSummary(report.end, DateFormat.getTimeInstance().format(Date(swim.readAt))))
+                Text(swimSummary(report.end, DateFormat.getTimeInstance().format(Date(swim.readAt)), report.position))
                 if (report.lengths.isNotEmpty()) SwimTable(report)
             }
         }

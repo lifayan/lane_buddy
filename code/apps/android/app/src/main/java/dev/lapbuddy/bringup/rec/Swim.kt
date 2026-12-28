@@ -155,13 +155,15 @@ fun positionText(report: SwimReport?): String = when (report?.position) {
     else -> "Position: ${report.position}"
 }
 
-/** The totals and warnings above the table; [readAt] is the time of day it was read. */
-fun swimSummary(end: SwimLine.End, readAt: String): String {
+/** The totals and warnings above the table; [readAt] is the time of day it was read. A head
+ *  [position] adds that head counting is not tuned yet. */
+fun swimSummary(end: SwimLine.End, readAt: String, position: String? = null): String {
     var text = "${end.lengths} ${if (end.lengths == 1) "length" else "lengths"}, ${end.full} full"
     end.metres?.let { text += ", ${metresText(it, grouped = true)} m" }
     text += ", read at $readAt."
     if (end.dropped > 0) text += " ${String.format(Locale.US, "%,d", end.dropped)} samples dropped."
     if (end.truncated) text += " The report is truncated: some lengths may be missing or wrong."
+    if (position == "head") text += " Head position: experimental, counts may be off."
     return text
 }
 

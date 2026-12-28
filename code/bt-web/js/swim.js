@@ -21,6 +21,10 @@ async function ask(shell, text, kind, quiet) {
  *  its first line and its last and can take minutes; a lost link ends the wait by itself. */
 export const swimQuiet = (lines) => (RECOMPUTING.test(lines.at(-1) ?? '') ? 600000 : 10000);
 
+/** The warning a report of this position carries: head counting is not tuned yet. */
+export const positionNote = (position) =>
+  position === 'head' ? 'Head position: experimental, counts may be off.' : '';
+
 /** {position, pool, lengths, end} from `swim report`, parsed by parseSwimLine. Rejects on a
  *  `swim: error` line, on silence before `swim end`, and when lines are missing. */
 export async function readSwimReport(shell) {

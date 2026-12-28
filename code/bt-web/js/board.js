@@ -5,7 +5,7 @@ import { parseStatus, parseError, parseLiveLine, parseBattery, parseLabel, parse
 import { LiveStore, LivePanel } from './chart.js';
 import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
-import { readSwimReport, swimPool } from './swim.js';
+import { readSwimReport, swimPool, positionNote } from './swim.js';
 
 const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
@@ -545,6 +545,7 @@ export class BoardSession {
     summary += `, read at ${new Date().toLocaleTimeString()}.`;
     if (end.dropped) summary += ` ${num(end.dropped)} samples dropped.`;
     if (end.truncated) summary += ' The report is truncated: some lengths may be missing or wrong.';
+    if (positionNote(position)) summary += ` ${positionNote(position)}`;
     ui.reportSummary.textContent = summary;
     ui.reportNote.textContent = '';
 

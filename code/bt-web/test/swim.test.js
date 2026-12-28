@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readSwimReport, swimPool, swimQuiet } from '../js/swim.js';
+import { readSwimReport, swimPool, swimQuiet, positionNote } from '../js/swim.js';
 
 /** A shell that answers each command with the given lines, as BoardLink.command would: the
  *  lines up to the first one isDone accepts, else it rejects. */
@@ -76,4 +76,10 @@ test('the wait is long only while the board recomputes', () => {
   assert.ok(swimQuiet([]) <= 15000);
   assert.ok(swimQuiet(['swim: recomputing 374000 samples']) >= 300000);
   assert.ok(swimQuiet(['swim: recomputing 374000 samples', 'swim: recomputed in 90.0 s']) <= 15000);
+});
+
+test('a head report says head counting is experimental; others say nothing', () => {
+  assert.equal(positionNote('head'), 'Head position: experimental, counts may be off.');
+  assert.equal(positionNote('wrist'), '');
+  assert.equal(positionNote('?'), '');
 });

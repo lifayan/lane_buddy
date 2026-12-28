@@ -120,6 +120,17 @@ class SwimTest {
     }
 
     @Test
+    fun a_head_summary_says_head_counting_is_experimental() {
+        val end = SwimLine.End(2, 1, null, 0, false)
+        assertEquals(
+            "2 lengths, 1 full, read at 1:00. Head position: experimental, counts may be off.",
+            swimSummary(end, "1:00", "head"),
+        )
+        assertEquals("2 lengths, 1 full, read at 1:00.", swimSummary(end, "1:00", "wrist"))
+        assertEquals("2 lengths, 1 full, read at 1:00.", swimSummary(end, "1:00", "?"))
+    }
+
+    @Test
     fun the_table_shows_breaths_for_a_head_board_only() {
         val wrist = swimColumns("wrist").map { it.title }
         assertEquals(listOf("Length", "Set", "Stroke", "Time", "Strokes", "Full/part", "Stops", "Distance"), wrist)
