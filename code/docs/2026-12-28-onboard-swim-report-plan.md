@@ -488,3 +488,41 @@ Manual, with Ryan's XIAO-7D74 over Bluetooth (`smpmgr` upgrade, as in
 - [ ] **Step 4: Run** `npm test`. Expected: all pass. Then `python3 serve.py`, connect 7D74,
   Refresh: the table shows the same lengths as the shell.
 - [ ] **Step 5: Commit**: "bt-web: show the board's swim report".
+
+### Task 11: Board label kept on the board
+
+Spec: `code/docs/2026-12-28-board-label-design.md` (approved). Runs after Task 10; Task 9 (on the
+board) then checks it too.
+
+**Files:**
+- Create: `code/firmware/recording/bringup/src/logic/label_text.c/.h`,
+  `code/firmware/recording/bringup/src/label.c`
+- Modify: `recording/bringup/tests/host/test_logic.c`, `code/bt-web/js/protocol.js`,
+  `js/board.js`, `test/protocol-cases.json`, `test/protocol.test.js`, `README.md`;
+  `code/apps/android/app/src/main/java/dev/lapbuddy/bringup/rec/Protocol.kt`, `rec/BoardHub.kt`,
+  `rec/Labels.kt`, `ui/BoardCard.kt`, `app/src/test/.../rec/ProtocolTest.kt`
+
+**Interfaces:**
+- `int label_text_clean(char *out, size_t len, const char *in);` (logic, host-tested): trims
+  spaces, rejects control characters (< 0x20, 0x7F) and more than 40 bytes; bytes ≥ 0x80 pass
+  (UTF-8). Returns the length, or −1 with nothing written.
+- Shell (`label.c`, settings key `board/label`): `label` → `label: <text>` or `label: none`;
+  `label set <text…>` (the rest of the line, words joined by single spaces) → the same reply;
+  `label clear` → `label: none`; invalid → `label: error, <reason>`.
+- Web: `parseLabel(line) -> {label: string|null} | null` (null for non-label lines; `none` → null
+  label). App: `Protocol.parseLabel(line): LabelReply?` with the same cases.
+
+- [ ] **Step 1: Write failing tests:** `label_text_clean` cases in `test_logic.c` (trims; 40 bytes
+  pass, 41 fail; a tab fails; `左手腕` passes with its 9 bytes); the `"label"` section in
+  `protocol-cases.json` (`label: left wrist`, `label: none`, `label: error, too long`, `rec info`
+  → null) with the loop in `protocol.test.js` and in `ProtocolTest.kt`.
+- [ ] **Step 2: Run** `recording/bringup/tests/host/run.sh`, `cd code/bt-web && npm test`, and
+  `cd code/apps/android && ./gradlew testDebugUnitTest`. Expected: failures for the missing code.
+- [ ] **Step 3: Implement** `label_text_clean`, `label.c`, `parseLabel` (both), then the page: on
+  connect send `label`, fill the box; on blur or Enter send `label set`/`label clear`; if the
+  board answers `label: none` and `localStorage` has `board-label:<name>`, write it to the board
+  once and remove the local key; the CSV `# label` comes from the board's reply. The app does the
+  same with `PrefsLabels`.
+- [ ] **Step 4: Run** all three test commands and `code/scripts/build.sh`; expected: all pass, no
+  warning. Build the APK (`./gradlew assembleDebug`); expected: success.
+- [ ] **Step 5: Commit**: "board label kept on the board, shown by the page and the app".
