@@ -54,6 +54,7 @@ export class BoardSession {
     this.linkText = '';
     this.swimBusy = false;  // a swim report is being collected
     this.report = null;     // the last complete swim report
+    this.boardPool = null;  // the pool length the board last gave, in metres
     this.buildCard();
     link.onLine((line) => this.onLine(line));
     link.onDisconnect(() => this.onDisconnect());
@@ -100,6 +101,7 @@ export class BoardSession {
       transfer: q('.transfer'), fill: q('.rope-fill'), rope: q('.rope'), transferText: q('.transfer-text'),
       error: q('.error'),
       pool: q('.pool'), position: q('.position'), refresh: q('.refresh'), reportNote: q('.report-note'),
+      reportSummary: q('.report-summary'),
       reportError: q('.report-error'), reportScroll: q('.report-scroll'),
       reportHead: q('.report-table thead tr'), reportBody: q('.report-table tbody'),
     };
@@ -409,6 +411,7 @@ export class BoardSession {
 
   /** Puts the board's pool length in the field, unless someone is typing there. */
   showPool(metres) {
+    this.boardPool = metres;
     if (document.activeElement !== this.ui.pool) this.ui.pool.value = metres ?? '';
   }
 
@@ -422,11 +425,14 @@ export class BoardSession {
 
   async setPool() {
     this.showReportError('');
+    this.ui.reportNote.textContent = '';
     try {
       const metres = await swimPool(this.link, this.ui.pool.value);
+      this.boardPool = metres;
       this.ui.pool.value = metres ?? '';
       this.ui.reportNote.textContent = `Pool length ${metres === null ? 'cleared' : 'saved'}. Refresh to update distances.`;
     } catch (e) {
+      this.ui.pool.value = this.boardPool ?? ''; // not the value that was refused
       this.showReportError(`Could not set the pool length: ${e.message}.`);
     }
   }
@@ -450,18 +456,21 @@ export class BoardSession {
     }
   }
 
+  /** Shows this.report. The only writer of the summary, so a table that is kept keeps its
+   *  totals and warnings; status messages go to the note. */
   showReport() {
     const { ui } = this;
     const { position, pool, lengths, end } = this.report;
     this.showPool(pool);
     ui.position.textContent = position === '?' ? 'Position not detected yet' : `Position: ${position}`;
 
-    let note = `${end.lengths} ${end.lengths === 1 ? 'length' : 'lengths'}, ${end.full} full`;
-    if (end.metres !== null) note += `, ${num(end.metres)} m`;
-    note += `, read at ${new Date().toLocaleTimeString()}.`;
-    if (end.dropped) note += ` ${num(end.dropped)} samples dropped.`;
-    if (end.truncated) note += ' The report is truncated: some lengths may be missing or wrong.';
-    ui.reportNote.textContent = note;
+    let summary = `${end.lengths} ${end.lengths === 1 ? 'length' : 'lengths'}, ${end.full} full`;
+    if (end.metres !== null) summary += `, ${num(end.metres)} m`;
+    summary += `, read at ${new Date().toLocaleTimeString()}.`;
+    if (end.dropped) summary += ` ${num(end.dropped)} samples dropped.`;
+    if (end.truncated) summary += ' The report is truncated: some lengths may be missing or wrong.';
+    ui.reportSummary.textContent = summary;
+    ui.reportNote.textContent = '';
 
     const columns = [
       ['Length', (l) => l.n],
