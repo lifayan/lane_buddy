@@ -9,10 +9,10 @@
  * recording's own rate (its samples over its duration, else the stored factor).
  *
  * Locks: swim_lock covers every library call and the state below it; report_lock serialises
- * reports (and the recompute buffer). The order is rec's rec_lock, then swim_lock (rec_start
- * and rec_erase call in holding rec_lock), and report_lock, then rec_lock or swim_lock: the
- * recompute reads the flash without swim_lock held, and gives up when a start or reset has
- * moved the epoch on meanwhile.
+ * reports (and the recompute buffer); nothing is printed while swim_lock is held. The order is
+ * rec's rec_lock, then swim_lock (rec_start and rec_erase call in holding rec_lock), and
+ * report_lock, then rec_lock or swim_lock: the recompute reads the flash without swim_lock
+ * held, and gives up when a start or reset has moved the epoch on meanwhile.
  */
 #include "swim_run.h"
 
@@ -45,12 +45,16 @@ static K_SEM_DEFINE(wake, 0, 1);
 
 static atomic_t live;	  /* the library holds the recording's analysis: from start to settled */
 static atomic_t stop_req; /* the recording has ended, swim_an has not settled it yet */
+static atomic_t stop_epoch; /* the epoch of the analysis that stop_req is for */
+/* Goes up on every start and reset (written under swim_lock): a recompute in progress gives up,
+ * and swim_an never settles or feeds a newer analysis with what it took for an older one.
+ */
+static atomic_t epoch;
 static atomic_t drops;	  /* samples the queue had no room for */
 /* Sampling thread only, from start until stop: samples offered, uptime of the first and last. */
 static uint32_t offered, t_first, t_last;
 
 /* Under swim_lock. */
-static uint32_t epoch; /* goes up on every start and reset: a recompute in progress gives up */
 static uint16_t nominal_hz;
 static bool recomputed;	       /* the analysis is a recompute of the flash */
 static uint32_t flash_dropped; /* the recomputed recording's own dropped count */
@@ -63,6 +67,16 @@ static float bias[3];	      /* rad/s */
 static uint8_t chunk[CHUNK_BYTES]; /* under report_lock */
 
 /* ---- settings ---- */
+
+static bool bias_ok(const float b[3])
+{
+	for (int k = 0; k < 3; k++) {
+		if (!(fabsf(b[k]) < BIAS_MAX)) { /* also false for NaN */
+			return false;
+		}
+	}
+	return true;
+}
 
 static int swim_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
@@ -84,8 +98,7 @@ static int swim_settings_set(const char *name, size_t len, settings_read_cb read
 		return 0;
 	}
 	if (settings_name_steq(name, "bias", &next) && next == NULL) {
-		if (len == sizeof(v) && read_cb(cb_arg, v, sizeof(v)) == sizeof(v) &&
-		    fabsf(v[0]) < BIAS_MAX && fabsf(v[1]) < BIAS_MAX && fabsf(v[2]) < BIAS_MAX) {
+		if (len == sizeof(v) && read_cb(cb_arg, v, sizeof(v)) == sizeof(v) && bias_ok(v)) {
 			memcpy(bias, v, sizeof(bias));
 		}
 		return 0;
@@ -129,23 +142,28 @@ static void reset_locked(float rate_hz, void (*cb)(int, const struct swim_length
 
 	memcpy(c.bias, bias, sizeof(c.bias));
 	swim_reset(&c);
-	epoch++;
+	atomic_inc(&epoch);
 	recomputed = false;
 	flash_dropped = 0;
 	memset(lengths_seen, 0, sizeof(lengths_seen));
 }
 
-/* The recording has ended and swim_an has fed every sample of it. */
-static void settle(void)
+/* The recording of analysis ep has ended and swim_an has fed every sample of it. Nothing to do
+ * when a start or reset has replaced that analysis (after a settle wait timed out).
+ */
+static void settle(atomic_val_t ep)
 {
 	float b[3], f = 0.0f;
-	bool done = false;
+	bool done = false, good_bias = false;
 
 	(void)k_mutex_lock(&swim_lock, K_FOREVER);
-	if (atomic_get(&live)) {
+	if (atomic_get(&live) && atomic_get(&epoch) == ep) {
 		swim_finish();
 		swim_get_bias(b);
-		memcpy(bias, b, sizeof(bias));
+		good_bias = bias_ok(b);
+		if (good_bias) {
+			memcpy(bias, b, sizeof(bias));
+		}
 		if (offered > 1) {
 			f = swim_clock_factor(offered - 1, t_last - t_first, nominal_hz);
 		}
@@ -158,12 +176,16 @@ static void settle(void)
 	(void)k_mutex_unlock(&swim_lock);
 	if (done) {
 		/* The library's bias equals the seed when no still window qualified. */
-		save("swim/bias", b, sizeof(b));
+		if (good_bias) {
+			save("swim/bias", b, sizeof(b));
+		}
 		if (f > 0.0f) {
 			save("swim/clock", &f, sizeof(f));
 		}
 	}
-	atomic_set(&stop_req, 0);
+	if (atomic_get(&stop_epoch) == ep) {
+		atomic_set(&stop_req, 0);
+	}
 }
 
 static void analysis(void *p1, void *p2, void *p3)
@@ -176,20 +198,26 @@ static void analysis(void *p1, void *p2, void *p3)
 	ARG_UNUSED(p3);
 
 	for (;;) {
-		/* Read before the queue: once stop_req is seen, every sample is already queued. */
+		/* Read before the queue: once stop_req is seen, every sample is already queued. A
+		 * start or reset purges the queue before it moves the epoch on, so a sample taken
+		 * from the queue after ep was read belongs to analysis ep or to a newer one; only
+		 * the first is fed (a newer one's is lost, only after a settle wait timed out).
+		 */
 		bool stop = atomic_get(&stop_req) != 0;
+		atomic_val_t sep = atomic_get(&stop_epoch);
+		atomic_val_t ep = atomic_get(&epoch);
 
 		if (k_msgq_get(&swim_q, s, K_NO_WAIT) == 0) {
 			rec_decode_sample(s, a, g);
 			(void)k_mutex_lock(&swim_lock, K_FOREVER);
-			if (atomic_get(&live)) {
+			if (atomic_get(&live) && atomic_get(&epoch) == ep) {
 				swim_feed(a, g);
 			}
 			(void)k_mutex_unlock(&swim_lock);
 			continue;
 		}
 		if (stop) {
-			settle();
+			settle(sep);
 			continue;
 		}
 		(void)k_sem_take(&wake, K_FOREVER);
@@ -201,18 +229,18 @@ static void analysis(void *p1, void *p2, void *p3)
  */
 K_THREAD_DEFINE(swim_an, 2048, analysis, NULL, NULL, NULL, K_PRIO_PREEMPT(14), 0, 0);
 
-void swim_run_wait(void)
+bool swim_run_wait(void)
 {
 	for (int i = 0; i < SETTLE_WAIT_MS / 10 && atomic_get(&stop_req); i++) {
 		k_msleep(10);
 	}
+	return !atomic_get(&stop_req);
 }
 
 /* Waits for a stopped recording to settle; past the wait, its analysis is given up. */
 static void settle_first(void)
 {
-	swim_run_wait();
-	if (atomic_get(&stop_req)) {
+	if (!swim_run_wait()) {
 		printk("swim: the last analysis did not settle, dropping it\n");
 	}
 	k_msgq_purge(&swim_q);
@@ -251,6 +279,7 @@ void swim_run_offer(const uint8_t s[REC_SAMPLE_SIZE])
 
 void swim_run_stop(void)
 {
+	atomic_set(&stop_epoch, atomic_get(&epoch));
 	atomic_set(&stop_req, 1);
 	k_sem_give(&wake);
 }
@@ -273,11 +302,6 @@ static int reply_error(const struct shell *sh, const char *reason)
 	return -EINVAL;
 }
 
-static void emit(const char *line, void *ctx)
-{
-	shell_print((const struct shell *)ctx, "%s", line);
-}
-
 /* Under report_lock, when the caller found no analysis in RAM and no recording running: the
  * stored recording st through the library. On failure the analysis is left empty. A start or
  * reset meanwhile owns the library from then on: the recompute gives up without touching it.
@@ -287,7 +311,8 @@ static int recompute(const struct shell *sh, const struct rec_status *st)
 	const uint32_t total = st->samples * REC_SAMPLE_SIZE;
 	float f = swim_clock_factor(st->samples + st->dropped, st->duration_ms, st->rate_hz);
 	float a[3], g[3];
-	uint32_t mine, off = 0, ms;
+	atomic_val_t mine;
+	uint32_t off = 0, ms;
 	int64_t t0;
 	int n = 0;
 
@@ -303,7 +328,7 @@ static int recompute(const struct shell *sh, const struct rec_status *st)
 	reset_locked((float)st->rate_hz * (f > 0.0f ? f : clock_f), NULL);
 	recomputed = true;
 	flash_dropped = st->dropped;
-	mine = epoch;
+	mine = atomic_get(&epoch);
 	(void)k_mutex_unlock(&swim_lock);
 
 	shell_print(sh, "swim: recomputing %u samples", (unsigned int)st->samples);
@@ -314,7 +339,7 @@ static int recompute(const struct shell *sh, const struct rec_status *st)
 			break;
 		}
 		(void)k_mutex_lock(&swim_lock, K_FOREVER);
-		if (epoch != mine) {
+		if (atomic_get(&epoch) != mine) {
 			(void)k_mutex_unlock(&swim_lock);
 			return reply_error(sh, "busy: recording");
 		}
@@ -327,7 +352,7 @@ static int recompute(const struct shell *sh, const struct rec_status *st)
 	}
 
 	(void)k_mutex_lock(&swim_lock, K_FOREVER);
-	if (epoch != mine) {
+	if (atomic_get(&epoch) != mine) {
 		(void)k_mutex_unlock(&swim_lock);
 		return reply_error(sh, "busy: recording");
 	}
@@ -344,6 +369,40 @@ static int recompute(const struct shell *sh, const struct rec_status *st)
 	return 0;
 }
 
+/* The report one line at a time: each line is formatted under swim_lock and printed without
+ * it, so a slow link never holds up swim_an (or a start, erase or pool change). The view, pool
+ * and dropped count are taken once at the start, so the lines are those swim_report would give
+ * at that moment; a start or reset midway ends the report with an error line instead.
+ */
+static int print_report(const struct shell *sh)
+{
+	struct swim_report_view v;
+	char line[SWIM_REPORT_LINE_MAX];
+	atomic_val_t mine;
+	uint32_t dropped;
+	float pool;
+	int count;
+
+	(void)k_mutex_lock(&swim_lock, K_FOREVER);
+	count = swim_report_begin(&v);
+	pool = pool_m;
+	dropped = recomputed ? flash_dropped : (uint32_t)atomic_get(&drops);
+	mine = atomic_get(&epoch);
+	(void)k_mutex_unlock(&swim_lock);
+
+	for (int i = 0; i < count; i++) {
+		(void)k_mutex_lock(&swim_lock, K_FOREVER);
+		if (atomic_get(&epoch) != mine) {
+			(void)k_mutex_unlock(&swim_lock);
+			return reply_error(sh, "analysis restarted, run swim report again");
+		}
+		(void)swim_report_line(&v, i, line, sizeof(line), pool, dropped);
+		(void)k_mutex_unlock(&swim_lock);
+		shell_print(sh, "%s", line);
+	}
+	return 0;
+}
+
 int swim_run_report(const struct shell *sh)
 {
 	struct rec_status st;
@@ -351,7 +410,7 @@ int swim_run_report(const struct shell *sh)
 	int err = 0;
 
 	(void)k_mutex_lock(&report_lock, K_FOREVER);
-	swim_run_wait();
+	(void)swim_run_wait();
 	rec_get_status(&st);
 	(void)k_mutex_lock(&swim_lock, K_FOREVER);
 	empty = !atomic_get(&live) && swim_samples() == 0;
@@ -361,11 +420,7 @@ int swim_run_report(const struct shell *sh)
 		err = recompute(sh, &st);
 	}
 	if (err == 0) {
-		/* Held while printing: during a recording swim_an waits, the queue holds ~5 s. */
-		(void)k_mutex_lock(&swim_lock, K_FOREVER);
-		(void)swim_report(emit, (void *)sh, pool_m,
-				  recomputed ? flash_dropped : (uint32_t)atomic_get(&drops));
-		(void)k_mutex_unlock(&swim_lock);
+		err = print_report(sh);
 	}
 	(void)k_mutex_unlock(&report_lock);
 	return err;

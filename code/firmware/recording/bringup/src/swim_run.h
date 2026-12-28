@@ -6,6 +6,7 @@
 #ifndef SWIM_RUN_H
 #define SWIM_RUN_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <zephyr/shell/shell.h>
@@ -28,9 +29,9 @@ void swim_run_offer(const uint8_t s[REC_SAMPLE_SIZE]);
 void swim_run_stop(void);
 
 /* Waits (up to a few seconds) until a stopped recording's analysis has settled and stored its
- * values: before power-off.
+ * values: before power-off. False when it had not settled by then.
  */
-void swim_run_wait(void);
+bool swim_run_wait(void);
 
 /* The recording is gone (erased, or a start failed): forget the analysis. */
 void swim_run_reset(void);

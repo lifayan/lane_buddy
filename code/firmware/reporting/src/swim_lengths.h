@@ -44,6 +44,12 @@ bool swim_lengths_truncated(enum swim_pos method);
 int swim_build_lengths(const struct swim_event *ev, int nev, const float *cyc, int ncyc,
 		       struct swim_length *out, int max, bool *truncated);
 
+/* The line count of the report for this position and length count (in swim_report.c). */
+int swim_report_count(enum swim_pos pos, int n);
+/* Line i of that report into line (cap bytes, cut at cap - 1); its length, or -1 when i is out of
+ * range. */
+int swim_report_format(enum swim_pos pos, const struct swim_length *l, int n, bool truncated,
+		       float pool_m, uint32_t dropped, int i, char *line, int cap);
 /* The report lines of swim_report for the given position and lengths (in swim_report.c). */
 int swim_report_lines(enum swim_pos pos, const struct swim_length *l, int n, bool truncated,
 		      float pool_m, uint32_t dropped, void (*emit)(const char *line, void *ctx),

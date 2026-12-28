@@ -80,4 +80,20 @@ void swim_get_bias(float out[3]);
 int swim_report(void (*emit)(const char *line, void *ctx), void *ctx, float pool_m,
 		uint32_t dropped);
 
+/* The same report, one line at a time, so a caller can print each line without holding its lock
+ * on the analysis. swim_report_begin fixes what the report covers (the position, the final lengths
+ * so far, truncation) and returns the line count; swim_report_line writes line i (0 .. count - 1)
+ * of that report, exactly as swim_report emits it, into buf (size bytes; SWIM_REPORT_LINE_MAX
+ * always fits) and returns its length, or -1 when i is out of range. Final lengths never change,
+ * so a view stays valid while more samples are fed, until the next swim_reset. */
+#define SWIM_REPORT_LINE_MAX 160
+struct swim_report_view {
+	enum swim_pos pos;
+	int n;
+	bool truncated;
+};
+int swim_report_begin(struct swim_report_view *v);
+int swim_report_line(const struct swim_report_view *v, int i, char *buf, int size, float pool_m,
+		     uint32_t dropped);
+
 #endif

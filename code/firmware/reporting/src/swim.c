@@ -84,3 +84,22 @@ int swim_report(void (*emit)(const char *line, void *ctx), void *ctx, float pool
 
 	return swim_report_lines(pos, l, n, swim_truncated(pos), pool_m, dropped, emit, ctx);
 }
+
+int swim_report_begin(struct swim_report_view *v)
+{
+	const struct swim_length *l;
+
+	v->pos = swim_position();
+	v->n = swim_lengths(v->pos, &l);
+	v->truncated = swim_truncated(v->pos);
+	return swim_report_count(v->pos, v->n);
+}
+
+int swim_report_line(const struct swim_report_view *v, int i, char *buf, int size, float pool_m,
+		     uint32_t dropped)
+{
+	const struct swim_length *l = NULL;
+
+	(void)swim_lengths(v->pos, &l);
+	return swim_report_format(v->pos, l, v->n, v->truncated, pool_m, dropped, i, buf, size);
+}

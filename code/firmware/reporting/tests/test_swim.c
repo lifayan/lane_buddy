@@ -864,6 +864,26 @@ static void collect(const char *line, void *ctx)
 
 #define LINE(i, s) CHECK(n_lines > (i) && strcmp(lines[i], s) == 0)
 
+/* swim_report_begin / swim_report_line give swim_report's lines, one at a time. */
+static void line_by_line_equals_report(float pool_m, uint32_t dropped)
+{
+	struct swim_report_view v;
+	char buf[160];
+	int count;
+
+	n_lines = 0;
+	CHECK(swim_report(collect, NULL, pool_m, dropped) == n_lines);
+	count = swim_report_begin(&v);
+	CHECK(count == n_lines);
+	for (int i = 0; i < count && i < n_lines; i++) {
+		int len = swim_report_line(&v, i, buf, (int)sizeof(buf), pool_m, dropped);
+
+		CHECK(len == (int)strlen(buf) && strcmp(buf, lines[i]) == 0);
+	}
+	CHECK(swim_report_line(&v, -1, buf, (int)sizeof(buf), pool_m, dropped) < 0);
+	CHECK(swim_report_line(&v, count, buf, (int)sizeof(buf), pool_m, dropped) < 0);
+}
+
 static void report_lines_exact(void)
 {
 	const struct swim_length L[2] = {
@@ -951,6 +971,8 @@ static void no_swimming_reports_nothing(void)
 	LINE(0, "swim position ?");
 	LINE(1, "swim pool unset");
 	LINE(2, "swim end 0 lengths, 0 full, dropped 0");
+	line_by_line_equals_report(0, 0);
+	line_by_line_equals_report(50, 7);
 }
 
 static void position_wrist_and_head(void)
@@ -1028,6 +1050,8 @@ static void position_wrist_and_head(void)
 	swim_report(collect, NULL, 25, 0);
 	LINE(0, "swim position head");
 	CHECK(n_lines == 5 && strstr(lines[2], ", breaths ") != NULL);
+	line_by_line_equals_report(25, 0);
+	line_by_line_equals_report(0, 12);
 
 	/* a wrist board moved gently for two minutes before the swim (roll-like cycles, weak
 	 * |gyro|) is never taken for the head */
@@ -1083,6 +1107,8 @@ static void truncates_at_max_lengths(void)
 		CHECK(strlen(end) > strlen(tail) &&
 		      strcmp(end + strlen(end) - strlen(tail), tail) == 0);
 	}
+	line_by_line_equals_report(50, 0);
+	line_by_line_equals_report(33.3f, 4);
 }
 
 /* A stop that is one firm gap right before a gap of 25 s or more: build_lengths absorbs the stop

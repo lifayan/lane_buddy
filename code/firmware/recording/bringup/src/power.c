@@ -106,7 +106,12 @@ static void power_off(void)
 	if (rec_is_recording()) {
 		err = rec_stop();
 		printk("power: recording %s\n", err == 0 ? "saved" : "saved with a flash error");
-		swim_run_wait(); /* the swim analysis stores its bias and clock factor */
+	}
+	/* A recording that ended just before (this one, a shell's rec stop, a full partition):
+	 * the swim analysis stores its bias and clock factor first.
+	 */
+	if (!swim_run_wait()) {
+		printk("power: swim analysis not settled, its bias and clock are not stored\n");
 	}
 	conn = ble_link_conn();
 	if (conn != NULL) {
