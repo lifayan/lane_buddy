@@ -64,6 +64,14 @@ void rec_encode_sample(uint8_t out[REC_SAMPLE_SIZE], const float accel[3], const
 	}
 }
 
+void rec_decode_sample(const uint8_t in[REC_SAMPLE_SIZE], float accel[3], float gyro[3])
+{
+	for (int i = 0; i < 3; i++) {
+		accel[i] = (float)(int16_t)get_u16(in + 2 * i) / 100.0f;
+		gyro[i] = (float)(int16_t)get_u16(in + 6 + 2 * i) / 1000.0f;
+	}
+}
+
 bool rec_sample_is_erased(const uint8_t s[REC_SAMPLE_SIZE])
 {
 	for (int i = 0; i < REC_SAMPLE_SIZE; i++) {

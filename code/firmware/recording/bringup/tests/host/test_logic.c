@@ -7,6 +7,7 @@
 #include "imu_math.h"
 #include "ble_name.h"
 #include "rec_format.h"
+#include "swim_cfg.h"
 
 static int failures;
 
@@ -155,6 +156,23 @@ static void sample_nan_encodes_zero(void)
 	EXPECT_TRUE(s[10] == 0xD0 && s[11] == 0x07); /* 2000 */
 }
 
+static void sample_decode_inverts_encode(void)
+{
+	const float a[3] = {9.81f, -0.5f, 0.0f}, g[3] = {1.234f, -2.0f, 0.001f};
+	float a2[3], g2[3];
+	uint8_t s[12];
+
+	rec_encode_sample(s, a, g);
+	rec_decode_sample(s, a2, g2);
+	for (int i = 0; i < 3; i++) {
+		EXPECT_TRUE(fabsf(a2[i] - a[i]) < 0.005f);
+		EXPECT_TRUE(fabsf(g2[i] - g[i]) < 0.0005f);
+	}
+	s[0] = 0x00, s[1] = 0x80; /* -32768: the sign comes back */
+	rec_decode_sample(s, a2, g2);
+	EXPECT_TRUE(fabsf(a2[0] + 327.68f) < 0.005f);
+}
+
 static void header_round_trip_and_corruption(void)
 {
 	const struct rec_header h = {.rate_hz = 104, .samples = 6240, .start_ms = 1000, .stop_ms = 61000};
@@ -276,6 +294,55 @@ static void status_shows_dropped(void)
 	EXPECT_STR(b, "rec: stored, 100 samples, 52 Hz, 1.9 s, downloaded yes, dropped 3");
 }
 
+static void pool_parses_5_to_100_one_decimal(void)
+{
+	float m = -1;
+
+	EXPECT_TRUE(swim_pool_parse("50", &m) && m == 50.0f);
+	EXPECT_TRUE(swim_pool_parse("25.0", &m) && m == 25.0f);
+	EXPECT_TRUE(swim_pool_parse("33.3", &m) && fabsf(m - 33.3f) < 1e-4f);
+	EXPECT_TRUE(swim_pool_parse("5", &m) && m == 5.0f);
+	EXPECT_TRUE(swim_pool_parse("100", &m) && m == 100.0f);
+	m = -1;
+	EXPECT_TRUE(!swim_pool_parse("4.9", &m));
+	EXPECT_TRUE(!swim_pool_parse("100.1", &m));
+	EXPECT_TRUE(!swim_pool_parse("33.33", &m));
+	EXPECT_TRUE(!swim_pool_parse("25.", &m));
+	EXPECT_TRUE(!swim_pool_parse(".5", &m));
+	EXPECT_TRUE(!swim_pool_parse("-25", &m));
+	EXPECT_TRUE(!swim_pool_parse("25m", &m));
+	EXPECT_TRUE(!swim_pool_parse("", &m));
+	EXPECT_TRUE(!swim_pool_parse("0050000000000000000025", &m));
+	EXPECT_TRUE(m == -1); /* untouched on failure */
+}
+
+static void pool_line_matches_the_report(void)
+{
+	char b[40];
+
+	swim_pool_format(b, sizeof b, 50.0f);
+	EXPECT_STR(b, "swim pool 50 m");
+	swim_pool_format(b, sizeof b, 33.3f);
+	EXPECT_STR(b, "swim pool 33.3 m");
+	swim_pool_format(b, sizeof b, 0.0f);
+	EXPECT_STR(b, "swim pool unset");
+}
+
+static void clock_factor_from_a_long_recording_only(void)
+{
+	/* 7D74: 106.33 Hz real at 104 nominal over 10 min */
+	float f = swim_clock_factor(63798, 600000, 104);
+
+	EXPECT_TRUE(fabsf(f - 1.0224f) < 0.0005f);
+	EXPECT_TRUE(swim_clock_factor(6240, 59999, 104) == 0.0f);  /* under 60 s */
+	EXPECT_TRUE(swim_clock_factor(3120, 60000, 52) == 1.0f);
+	EXPECT_TRUE(swim_clock_factor(5000, 60000, 104) == 0.0f);  /* 0.80: implausible */
+	EXPECT_TRUE(swim_clock_factor(7000, 60000, 104) == 0.0f);  /* 1.12 */
+	EXPECT_TRUE(swim_clock_factor(6240, 60000, 0) == 0.0f);
+	EXPECT_TRUE(swim_clock_valid(1.0f) && swim_clock_valid(0.9f) && swim_clock_valid(1.1f));
+	EXPECT_TRUE(!swim_clock_valid(0.0f) && !swim_clock_valid(1.2f) && !swim_clock_valid(NAN));
+}
+
 int main(void)
 {
 	line_pads_name_to_8();
@@ -289,6 +356,10 @@ int main(void)
 	crc32_check_value();
 	sample_encodes_units_and_clamps();
 	sample_nan_encodes_zero();
+	sample_decode_inverts_encode();
+	pool_parses_5_to_100_one_decimal();
+	pool_line_matches_the_report();
+	clock_factor_from_a_long_recording_only();
 	header_round_trip_and_corruption();
 	partial_header_gives_rate();
 	downloaded_mark_survives_in_header();

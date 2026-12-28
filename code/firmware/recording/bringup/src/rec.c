@@ -1,6 +1,7 @@
 /* Motion recorder. imu0's data-ready interrupt wakes a sampling thread, which reads accel and
  * gyro and appends a 12-byte sample to a RAM ring of two 4 KB halves; a writer thread copies
- * each full half to the recording partition, so I2C reads never wait on a flash write.
+ * each full half to the recording partition, so I2C reads never wait on a flash write. The
+ * sampling thread also offers each sample to the swim analysis (swim_run.c), which never waits.
  *
  * Partition layout: a 64-byte header, then the samples. Start erases the first blocks and
  * writes the header's magic, version and rate; stop writes the rest of it (count, start and
@@ -12,7 +13,8 @@
  * Locks: rec_lock serialises the API calls (two shells may call them); imu_dev_lock() guards
  * the sensor and the "accepting" flag, so a sample is never appended after the writer has
  * taken the final count; st_lock guards the stored status, which the writer updates when a
- * recording stops by itself.
+ * recording stops by itself. rec_start and rec_erase call into swim_run holding rec_lock, so
+ * swim_run never takes rec_lock while holding its own lock.
  */
 #include "rec.h"
 
@@ -28,6 +30,7 @@
 #include <zephyr/sys/util.h>
 
 #include "imu_dev.h"
+#include "swim_run.h"
 
 #define REC_NODE DT_CHOSEN(zephyr_rec_partition)
 
@@ -130,6 +133,7 @@ static void sampler(void *p1, void *p2, void *p3)
 		imu_dev_lock();
 		if (accepting) {
 			if (read_sample(s)) {
+				swim_run_offer(s); /* never waits: a full queue counts a drop */
 				append(s);
 			} else {
 				atomic_inc(&dropped);
@@ -319,6 +323,10 @@ static void finish(void)
 	(void)sensor_trigger_set(imu, &trig, NULL);
 	imu_dev_unlock();
 	stop_ms = k_uptime_get_32();
+	/* Every way a recording ends comes here (rec_stop from a shell or power-off, a full
+	 * partition, a failed flash write): the swim analysis settles the samples it has.
+	 */
+	swim_run_stop();
 
 	drain();
 	/* The last part-filled half, padded to the write block with the erased value. tail
@@ -455,6 +463,8 @@ static int start_locked(uint16_t hz, bool force)
 	write_failed = false;
 	max_samples = capacity();
 	rate_hz = hz;
+	/* Before the first sample can arrive; it may wait for the last recording's analysis. */
+	swim_run_start(hz);
 
 	imu_dev_lock();
 	err = imu_dev_set_rate(imu, hz);
@@ -471,7 +481,11 @@ static int start_locked(uint16_t hz, bool force)
 		}
 	}
 	imu_dev_unlock();
-	return err != 0 ? -EIO : 0;
+	if (err != 0) {
+		swim_run_reset();
+		return -EIO;
+	}
+	return 0;
 }
 
 int rec_start(uint16_t hz, bool force)
@@ -521,6 +535,7 @@ int rec_erase(void)
 			now = flash_status(); /* report what is really there */
 		}
 		set_status(&now);
+		swim_run_reset();
 	}
 	(void)k_mutex_unlock(&rec_lock);
 	return err;
@@ -545,7 +560,7 @@ static void mark_downloaded(void)
 	}
 }
 
-int rec_read(uint32_t offset, uint8_t *buf, size_t len)
+static int read_data(uint32_t offset, uint8_t *buf, size_t len, bool mark)
 {
 	k_spinlock_key_t key;
 	uint32_t total;
@@ -568,7 +583,7 @@ int rec_read(uint32_t offset, uint8_t *buf, size_t len)
 		ret = -EIO;
 		goto out;
 	}
-	if (offset + len == total) {
+	if (mark && offset + len == total) {
 		mark_downloaded();
 		key = k_spin_lock(&st_lock);
 		st.downloaded = true;
@@ -578,6 +593,16 @@ int rec_read(uint32_t offset, uint8_t *buf, size_t len)
 out:
 	(void)k_mutex_unlock(&rec_lock);
 	return ret;
+}
+
+int rec_read(uint32_t offset, uint8_t *buf, size_t len)
+{
+	return read_data(offset, buf, len, true);
+}
+
+int rec_scan(uint32_t offset, uint8_t *buf, size_t len)
+{
+	return read_data(offset, buf, len, false);
 }
 
 int rec_live(uint32_t from, uint8_t *buf, size_t max_n, uint32_t *first)
@@ -678,6 +703,14 @@ int rec_erase(void)
 }
 
 int rec_read(uint32_t offset, uint8_t *buf, size_t len)
+{
+	ARG_UNUSED(offset);
+	ARG_UNUSED(buf);
+	ARG_UNUSED(len);
+	return -ENODEV;
+}
+
+int rec_scan(uint32_t offset, uint8_t *buf, size_t len)
 {
 	ARG_UNUSED(offset);
 	ARG_UNUSED(buf);

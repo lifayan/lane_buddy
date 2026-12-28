@@ -36,6 +36,9 @@ uint32_t rec_crc32(const uint8_t *p, size_t n);
 /* Six little-endian int16: accel in 0.01 m/s^2, gyro in 0.001 rad/s, rounded and clamped. */
 void rec_encode_sample(uint8_t out[REC_SAMPLE_SIZE], const float accel[3], const float gyro[3]);
 
+/* The inverse of rec_encode_sample: accel in m/s^2 (/ 100), gyro in rad/s (/ 1000). */
+void rec_decode_sample(const uint8_t in[REC_SAMPLE_SIZE], float accel[3], float gyro[3]);
+
 /* True when all 12 bytes are 0xFF (unwritten flash). */
 bool rec_sample_is_erased(const uint8_t s[REC_SAMPLE_SIZE]);
 

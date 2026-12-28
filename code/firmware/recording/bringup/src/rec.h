@@ -37,6 +37,11 @@ int rec_erase(void);
  */
 int rec_read(uint32_t offset, uint8_t *buf, size_t len);
 
+/* As rec_read, but never marks the recording downloaded: for the board's own use (the swim
+ * report's recompute), which must not let an undownloaded recording be overwritten.
+ */
+int rec_scan(uint32_t offset, uint8_t *buf, size_t len);
+
 /* While recording: copies the samples from index `from` up to the newest, at most max_n of
  * them (the newest max_n when from is further back), into buf (max_n * REC_SAMPLE_SIZE bytes).
  * Sets *first to the index of the first one copied and returns the count (0 when none is new

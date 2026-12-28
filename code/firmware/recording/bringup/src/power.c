@@ -36,6 +36,7 @@
 #include "heartbeat.h"
 #include "imu_dev.h"
 #include "rec.h"
+#include "swim_run.h"
 
 #if DT_NODE_EXISTS(DT_ALIAS(sw0))
 
@@ -105,6 +106,7 @@ static void power_off(void)
 	if (rec_is_recording()) {
 		err = rec_stop();
 		printk("power: recording %s\n", err == 0 ? "saved" : "saved with a flash error");
+		swim_run_wait(); /* the swim analysis stores its bias and clock factor */
 	}
 	conn = ble_link_conn();
 	if (conn != NULL) {
