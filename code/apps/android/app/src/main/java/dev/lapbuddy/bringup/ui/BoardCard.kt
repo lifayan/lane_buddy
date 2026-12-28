@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -17,6 +19,8 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,9 +29,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.lapbuddy.bringup.ble.ConnState
 import dev.lapbuddy.bringup.rec.BoardHub
@@ -38,6 +45,7 @@ import dev.lapbuddy.bringup.rec.batteryText
 import dev.lapbuddy.bringup.rec.elapsedText
 import dev.lapbuddy.bringup.rec.powerOffQuestion
 import dev.lapbuddy.bringup.rec.statusText
+import kotlinx.coroutines.delay
 
 val RECORDING_RED = Color(0xFFC62828)
 
@@ -47,11 +55,46 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
     val card by s.card.collectAsState()
     val rssi by s.rssi.collectAsState()
     val rate by hub.rate.collectAsState()
-    var label by remember(s.name) { mutableStateOf(hub.labels.get(s.name)) }
+    val label = s.label // recomposed through card
+    var typed by remember(s) { mutableStateOf<String?>(null) } // the box's text while being edited
+    var sent by remember(s) { mutableStateOf<String?>(null) }
+    var focused by remember(s) { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    /* Writes the typed text once; the box keeps it until the board has answered. */
+    fun commit() {
+        val v = typed ?: return
+        if (v == sent) {
+            if (!focused) {
+                typed = null
+                sent = null
+            }
+            return
+        }
+        sent = v
+        hub.launch {
+            val stored = s.setLabel(v)
+            if (typed == v && !focused) typed = null
+            if (!stored || typed == null) sent = null
+        }
+    }
+    // saved on Done, on leaving the box, on leaving the screen, and after a pause in typing
+    LaunchedEffect(s, typed) {
+        if (typed != null) {
+            delay(LABEL_PAUSE_MS)
+            commit()
+        }
+    }
+    DisposableEffect(s) { onDispose { commit() } }
     val on = card.conn == ConnState.CONNECTED
+    LaunchedEffect(on) {
+        if (!on) { // text that can no longer be written is not left looking saved
+            typed = null
+            sent = null
+        }
+    }
     val st = card.status
     val recording = on && st?.state == RecState.RECORDING
-    val title = if (label.isBlank()) s.name else "${s.name} (${label.trim()})"
+    val title = if (label.isBlank()) s.name else "${s.name} ($label)"
 
     OutlinedCard(
         Modifier.fillMaxWidth().alpha(if (on || card.conn == ConnState.CONNECTING) 1f else 0.6f),
@@ -62,15 +105,19 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
                 Text(s.name, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(12.dp))
                 OutlinedTextField(
-                    value = label,
-                    onValueChange = {
-                        label = it
-                        hub.labels.set(s.name, it)
-                    },
+                    value = typed ?: label,
+                    onValueChange = { typed = it },
+                    enabled = on, // the label is written to the board
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
                     placeholder = { Text("Label, e.g. left wrist") },
                     textStyle = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).onFocusChanged {
+                        val left = focused && !it.isFocused
+                        focused = it.isFocused
+                        if (left) commit()
+                    },
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -124,6 +171,8 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
         }
     }
 }
+
+private const val LABEL_PAUSE_MS = 1_500L
 
 private suspend fun start(s: BoardSession, title: String, asker: Asker) {
     var r = s.action { s.start() }

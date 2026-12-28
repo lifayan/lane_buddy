@@ -8,6 +8,7 @@
 #include "ble_name.h"
 #include "rec_format.h"
 #include "swim_cfg.h"
+#include "label_text.h"
 
 static int failures;
 
@@ -343,8 +344,40 @@ static void clock_factor_from_a_long_recording_only(void)
 	EXPECT_TRUE(!swim_clock_valid(0.0f) && !swim_clock_valid(1.2f) && !swim_clock_valid(NAN));
 }
 
+static void label_is_trimmed_and_kept_byte_for_byte(void)
+{
+	char b[LABEL_MAX + 1];
+
+	EXPECT_TRUE(label_text_clean(b, sizeof b, "  left wrist  ") == 10);
+	EXPECT_STR(b, "left wrist");
+	EXPECT_TRUE(label_text_clean(b, sizeof b, "左手腕") == 9);
+	EXPECT_STR(b, "左手腕");
+	EXPECT_TRUE(label_text_clean(b, sizeof b, "   ") == 0);
+	EXPECT_STR(b, "");
+}
+
+static void label_takes_40_bytes_and_no_control_characters(void)
+{
+	char b[LABEL_MAX + 1] = "kept";
+	char in[64];
+
+	memset(in, 'a', 41);
+	in[41] = '\0';
+	EXPECT_TRUE(label_text_clean(b, sizeof b, in) == -1);
+	EXPECT_TRUE(label_text_clean(b, sizeof b, "a\tb") == -1);
+	EXPECT_TRUE(label_text_clean(b, sizeof b, "\ta") == -1);
+	EXPECT_TRUE(label_text_clean(b, sizeof b, "a\x7f") == -1);
+	EXPECT_TRUE(label_text_clean(b, 4, "abcd") == -1); /* no room for the NUL */
+	EXPECT_STR(b, "kept");
+	in[40] = '\0';
+	EXPECT_TRUE(label_text_clean(b, sizeof b, in) == 40);
+	EXPECT_STR(b, in);
+}
+
 int main(void)
 {
+	label_is_trimmed_and_kept_byte_for_byte();
+	label_takes_40_bytes_and_no_control_characters();
 	line_pads_name_to_8();
 	line_truncates_safely();
 	tags();

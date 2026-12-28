@@ -40,6 +40,7 @@ class BoardHub(
             return it
         }
         val s = newSession(name, address)
+        s.labels = labels
         _sessions.value = _sessions.value + s
         s.open()
         return s
@@ -51,7 +52,7 @@ class BoardHub(
     }
 
     /** "XIAO-F89D (Alice)", or the name alone without a label. */
-    fun title(s: BoardSession): String = labels.get(s.name).let { if (it.isBlank()) s.name else "${s.name} ($it)" }
+    fun title(s: BoardSession): String = s.label.let { if (it.isBlank()) s.name else "${s.name} ($it)" }
 
     /** Runs a board action for as long as the app lives, so leaving a screen or turning the phone
      *  does not cut it off halfway (a start sent but never refreshed). */

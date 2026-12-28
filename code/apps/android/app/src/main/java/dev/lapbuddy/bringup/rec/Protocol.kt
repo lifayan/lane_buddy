@@ -28,6 +28,9 @@ class LiveChunk(val first: Int, val count: Int, val samples: FloatArray)
 /** The battery check's reading; [volts] null when the board could not measure. */
 data class Battery(val volts: Double?, val ok: Boolean, val note: String)
 
+/** A `label:` reply; [label] is null for `label: none`. */
+data class LabelReply(val label: String?)
+
 class CrcMismatch(at: Int) : Exception("CRC mismatch in line at $at")
 
 object Protocol {
@@ -78,6 +81,38 @@ object Protocol {
 
     /** `rec: error, <reason>` → reason, else null. */
     fun parseError(line: String): String? = ERROR.find(line.trim())?.groupValues?.get(1)
+
+    /* The board's `label` command (firmware/recording/bringup/src/label.c). */
+    private const val LABEL_MAX_BYTES = 40
+    private val LABEL = Regex("^label: (.+)$")
+    private val LABEL_ERROR = Regex("^label: error, (.*)$")
+    private const val LABEL_SAFE = " _.,()+=/-"
+
+    /** A `label: <text>` or `label: none` reply; null for any other line, including an error and
+     *  the reply of firmware without the command. */
+    fun parseLabel(line: String): LabelReply? {
+        val v = LABEL.find(line)?.groupValues?.get(1) ?: return null
+        if (v.startsWith("error, ") || v == "command not found") return null
+        return LabelReply(if (v == "none") null else v)
+    }
+
+    /** `label: error, <reason>` → reason, else null. */
+    fun parseLabelError(line: String): String? = LABEL_ERROR.find(line)?.groupValues?.get(1)
+
+    /** The command that stores this label (or clears it, for blank text), null when it is more
+     *  than the board takes. As labelCommand in protocol.js: the board's shell drops bytes
+     *  >= 0x80 and eats quotes, backslashes and wildcards, so those go as \xHH escapes. */
+    fun labelCommand(text: String): String? {
+        val bytes = text.trim().toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty()) return "label clear"
+        if (bytes.size > LABEL_MAX_BYTES) return null
+        val out = bytes.joinToString("") { b ->
+            val c = (b.toInt() and 0xFF).toChar()
+            if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in LABEL_SAFE) c.toString()
+            else "\\x%02x".format(b.toInt() and 0xFF)
+        }
+        return "label set \"" + (if (out.startsWith("-")) " " else "") + out + "\""
+    }
 
     private val LIVE = Regex("rec live (\\d+) ([A-Za-z0-9+/=]*) ([0-9a-f]{8})$")
 

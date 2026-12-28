@@ -25,6 +25,10 @@ data class CardState(
     val conn: ConnState = ConnState.DISCONNECTED,
     val status: RecStatus? = null,
     val battery: Battery? = null,
+    /** The label the board last gave ("" for none), null until it has; [BoardSession.label] shows it. */
+    val boardLabel: String? = null,
+    /** Bumps when the phone's copy of the label changes, so the card redraws. */
+    val labelEdits: Int = 0,
     val busy: Boolean = false,
     val error: String? = null,
     val linkText: String? = null,
@@ -80,6 +84,12 @@ class BoardSession(
     private var pollJob: Job? = null
     private var liveJob: Job? = null
     private var visible = true
+
+    /** The phone's labels, set by the hub: for boards it can't reach and firmware without `label`. */
+    var labels: Labels? = null
+
+    /** The board's label (a body position or a swimmer), "" if none. */
+    val label: String get() = _card.value.boardLabel ?: labels?.get(name) ?: ""
 
     val connected: Boolean get() = _card.value.conn == ConnState.CONNECTED
     val recording: Boolean get() = connected && _card.value.status?.state == RecState.RECORDING
@@ -140,6 +150,7 @@ class BoardSession(
             } catch (e: Exception) {
                 showError(e.message)
             }
+            readLabel()
             readBattery()
             l.send("test") // the reply's check list fills the Console tab's chips
             conn?.launch {
@@ -258,6 +269,62 @@ class BoardSession(
         }
     }
 
+    /* ---------- label ---------- */
+
+    /** Sends a `label` command; returns the board's answer, or null for firmware without it.
+     *  Throws with the board's reason. */
+    private suspend fun sendLabel(l: BoardLink, command: String): LabelReply? {
+        val lines = l.command(command, ::isLabelDone, LABEL_QUIET_MS)
+        lines.firstNotNullOfOrNull(Protocol::parseLabelError)?.let { throw Exception(it) }
+        return lines.firstNotNullOfOrNull(Protocol::parseLabel)
+    }
+
+    private fun isLabelDone(line: String) =
+        Protocol.parseLabel(line) != null || Protocol.parseLabelError(line) != null || line == UNKNOWN_LABEL
+
+    /** Takes the board's label as this card's, and forgets the phone's own copy. */
+    private fun adoptLabel(reply: LabelReply) {
+        _card.update { it.copy(boardLabel = reply.label ?: "") }
+        labels?.set(name, "")
+    }
+
+    /** Reads the board's label. A board without one gets the label this phone holds, once. */
+    private suspend fun readLabel() {
+        val l = link ?: return
+        val reply = try {
+            sendLabel(l, "label")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return // a slow reply or a lost link: the card keeps what it has
+        } ?: return
+        val local = labels?.get(name).orEmpty()
+        if (reply.label == null && local.isNotBlank()) setLabel(local) else adoptLabel(reply)
+    }
+
+    /** Writes a label to the board ("" clears it); false if it was not stored, and the card says why. */
+    suspend fun setLabel(text: String): Boolean {
+        val l = link
+        if (l == null || !connected) return false
+        return try {
+            val command = Protocol.labelCommand(text) ?: throw Exception("too long")
+            val reply = sendLabel(l, command)
+            if (reply != null) {
+                adoptLabel(reply)
+            } else { // firmware without the command: the phone keeps it, as before
+                labels?.set(name, text)
+                _card.update { it.copy(boardLabel = null, labelEdits = it.labelEdits + 1) }
+            }
+            _card.update { if (it.error?.startsWith(LABEL_FAILED) == true) it.copy(error = null) else it }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showError("$LABEL_FAILED: ${e.message}.")
+            false
+        }
+    }
+
     /* ---------- actions ---------- */
 
     fun showError(msg: String?) = _card.update { it.copy(error = msg) }
@@ -348,6 +415,9 @@ class BoardSession(
     private companion object {
         const val LIVE_QUIET_MS = 3_000L
         const val BATTERY_QUIET_MS = 3_000L
+        const val LABEL_QUIET_MS = 3_000L
+        const val LABEL_FAILED = "Could not set the label"
+        const val UNKNOWN_LABEL = "label: command not found"
         val LIVE_LINE = Regex("rec live \\d+ ")
     }
 }

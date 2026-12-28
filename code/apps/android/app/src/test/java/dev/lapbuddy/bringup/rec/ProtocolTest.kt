@@ -133,6 +133,29 @@ class ProtocolTest {
     }
 
     @Test
+    fun label() {
+        for (c in section("label")) {
+            val line = c.getString("line")
+            val want = if (c.isNull("want")) null else LabelReply(c.getJSONObject("want").optNullable("label") as String?)
+            assertEquals(line, want, Protocol.parseLabel(line))
+        }
+    }
+
+    @Test
+    fun labelError() {
+        for (c in section("labelError")) {
+            assertEquals(c.getString("line"), c.optNullable("want"), Protocol.parseLabelError(c.getString("line")))
+        }
+    }
+
+    @Test
+    fun labelCommand() {
+        for (c in section("labelCommand")) {
+            assertEquals(c.getString("text"), c.optNullable("want"), Protocol.labelCommand(c.getString("text")))
+        }
+    }
+
+    @Test
     fun clean() {
         for (c in section("clean")) {
             assertEquals(c.getString("raw"), c.getString("want"), Protocol.cleanLine(c.getString("raw")))

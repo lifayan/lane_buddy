@@ -98,5 +98,30 @@
       "want": null },
     { "line": "swim len 1: set 1, 180.7 s, 65.7 s, 74 strokes, full, stops 0, stroke freesty",
       "want": null }
+  ],
+  "label": [
+    {"line": "label: left wrist", "want": {"label": "left wrist"}},
+    {"line": "label: 左手腕", "want": {"label": "左手腕"}},
+    {"line": "label: none", "want": {"label": null}},
+    {"line": "label: error, too long", "want": null},
+    {"line": "label: command not found", "want": null},
+    {"line": "$ label", "want": null},
+    {"line": "rec info", "want": null}
+  ],
+  "labelError": [
+    {"line": "label: error, too long", "want": "too long"},
+    {"line": "label: left wrist", "want": null},
+    {"line": "rec: error, not recording", "want": null}
+  ],
+  "labelCommand": [
+    {"text": "left wrist", "want": "label set \"left wrist\""},
+    {"text": "  head ", "want": "label set \"head\""},
+    {"text": "  ", "want": "label clear"},
+    {"text": "左手腕", "want": "label set \"\\xe5\\xb7\\xa6\\xe6\\x89\\x8b\\xe8\\x85\\x95\""},
+    {"text": "Ann \"A\" \\ *?:'", "want": "label set \"Ann \\x22A\\x22 \\x5c \\x2a\\x3f\\x3a\\x27\""},
+    {"text": "-h", "want": "label set \" -h\""},
+    {"text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "want": "label set \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""},
+    {"text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "want": null},
+    {"text": "左左左左左左左左左左左左左左", "want": null}
   ]
 }

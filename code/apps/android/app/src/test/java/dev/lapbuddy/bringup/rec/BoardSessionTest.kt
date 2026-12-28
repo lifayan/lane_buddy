@@ -22,6 +22,7 @@ class BoardSessionTest {
      *  The battery check answers unless a test says otherwise. */
     private fun board(replies: MutableMap<String, List<String>>) = FakeTransport(connected = false).apply {
         replies.putIfAbsent("test battery", listOf("[PASS] battery  3.90 V"))
+        replies.putIfAbsent("label", listOf("label: none"))
         answer = { replies[it] ?: emptyList() }
     }
 
@@ -29,10 +30,12 @@ class BoardSessionTest {
         t: FakeTransport,
         pollMs: Long = 60_000,
         replyMs: Long = 5_000,
+        labels: Labels = MemoryLabels(),
         block: suspend CoroutineScope.(BoardSession) -> Unit,
     ) = runBlocking {
         val scope = CoroutineScope(coroutineContext + Job())
         val s = BoardSession("XIAO-F89D", "AA:BB", { t }, scope, { 104 }, pollMs = pollMs, batteryMs = 60_000, replyMs = replyMs)
+        s.labels = labels
         try {
             s.open()
             t.state.value = ConnState.CONNECTED
@@ -50,7 +53,7 @@ class BoardSessionTest {
     fun connect_reads_status_then_battery() {
         val t = board(mutableMapOf("rec info" to listOf(idle), "test battery" to listOf("[PASS] battery  4.10 V"), "test" to listOf("checks: imu ble")))
         withSession(t) { s ->
-            assertEquals(listOf("rec info", "test battery", "test"), t.sent())
+            assertEquals(listOf("rec info", "label", "test battery", "test"), t.sent())
             assertEquals(RecState.IDLE, s.card.value.status!!.state)
             assertEquals(4.1, s.card.value.battery!!.volts!!, 1e-9)
             assertEquals(ConnState.CONNECTED, s.card.value.conn)
@@ -177,9 +180,79 @@ class BoardSessionTest {
         val t = board(mutableMapOf("test" to listOf("checks: imu ble")))
         withSession(t, replyMs = 200) { s ->
             delay(400)
-            assertEquals(listOf("rec info", "test battery", "test"), t.sent())
+            assertEquals(listOf("rec info", "label", "test battery", "test"), t.sent())
             assertEquals("no reply to 'rec info'", s.card.value.error)
             assertEquals(3.9, s.card.value.battery!!.volts!!, 1e-9)
+        }
+    }
+
+    private fun phoneLabels(label: String) = MemoryLabels().apply { set("XIAO-F89D", label) }
+
+    @Test
+    fun the_boards_label_wins_over_the_phones() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "label" to listOf("label: head")))
+        val phone = phoneLabels("Alice")
+        withSession(t, labels = phone) { s ->
+            assertEquals("head", s.label)
+            assertEquals("", phone.get("XIAO-F89D"))
+            assertFalse(t.sent().any { it.startsWith("label set") })
+        }
+    }
+
+    @Test
+    fun a_phone_label_moves_to_an_unlabelled_board_once() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "label set \"Alice\"" to listOf("label: Alice")))
+        val phone = phoneLabels("Alice")
+        withSession(t, labels = phone) { s ->
+            assertEquals(1, t.sent().count { it == "label set \"Alice\"" })
+            assertEquals("Alice", s.label)
+            assertEquals("", phone.get("XIAO-F89D"))
+        }
+    }
+
+    @Test
+    fun a_refused_move_keeps_the_phone_label() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "label set \"Alice\"" to listOf("label: error, settings write failed")))
+        val phone = phoneLabels("Alice")
+        withSession(t, labels = phone) { s ->
+            assertEquals("Alice", s.label)
+            assertEquals("Alice", phone.get("XIAO-F89D"))
+            assertEquals("Could not set the label: settings write failed.", s.card.value.error)
+        }
+    }
+
+    @Test
+    fun setting_and_clearing_go_to_the_board() {
+        val replies = mutableMapOf(
+            "rec info" to listOf(idle),
+            "label set \"head\"" to listOf("label: head"),
+            "label clear" to listOf("label: none"),
+        )
+        val t = board(replies)
+        val phone = MemoryLabels()
+        withSession(t, labels = phone) { s ->
+            s.setLabel(" head ")
+            assertEquals("head", s.label)
+            s.setLabel("")
+            assertEquals("", s.label)
+            assertEquals("", phone.get("XIAO-F89D"))
+            s.setLabel("a".repeat(41))
+            assertEquals("Could not set the label: too long.", s.card.value.error)
+            assertEquals("label clear", t.sent().last())
+        }
+    }
+
+    @Test
+    fun firmware_without_labels_keeps_them_on_the_phone() {
+        val notFound = listOf("label: command not found")
+        val t = board(mutableMapOf("rec info" to listOf(idle), "label" to notFound, "label set \"head\"" to notFound))
+        val phone = phoneLabels("Alice")
+        withSession(t, labels = phone) { s ->
+            assertEquals("Alice", s.label)
+            s.setLabel("head")
+            assertEquals("head", s.label)
+            assertEquals("head", phone.get("XIAO-F89D"))
+            assertNull(s.card.value.error)
         }
     }
 

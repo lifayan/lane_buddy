@@ -2,14 +2,15 @@ package dev.lapbuddy.bringup.rec
 
 import android.content.Context
 
-/** The label a person gives a board (a body position or a swimmer), by board name. "" if none. */
+/** The label a person gives a board (a body position or a swimmer), by board name. "" if none.
+ *  The board keeps its own (`label`); these serve boards the phone can't reach or that can't. */
 interface Labels {
     fun get(name: String): String
     /** A blank label removes it. */
     fun set(name: String, label: String)
 }
 
-/** Labels kept on this phone. Separate from the web page's, which live in the browser. */
+/** Labels kept on this phone. */
 class PrefsLabels(context: Context) : Labels {
     private val prefs = context.applicationContext.getSharedPreferences("labels", Context.MODE_PRIVATE)
 

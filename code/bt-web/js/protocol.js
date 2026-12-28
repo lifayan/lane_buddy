@@ -153,3 +153,36 @@ export function parseSwimLine(line) {
   }
   return null;
 }
+
+/* The board's `label` command (firmware/recording/bringup/src/label.c). */
+export const LABEL_MAX_BYTES = 40;
+
+/** {label} for a `label: <text>` reply line, label null for `label: none`; null for any other
+ *  line, including an error and the reply of firmware without the command. */
+export function parseLabel(line) {
+  const m = /^label: (.+)$/.exec(line);
+  if (!m || m[1].startsWith('error, ') || m[1] === 'command not found') return null;
+  return { label: m[1] === 'none' ? null : m[1] };
+}
+
+/** `label: error, <reason>` → reason, else null. */
+export function parseLabelError(line) {
+  const m = /^label: error, (.*)$/.exec(line);
+  return m ? m[1] : null;
+}
+
+/** The command that stores this label (or clears it, for blank text), null when it is more than
+ *  the board takes. The board's shell drops bytes >= 0x80 and eats quotes, backslashes and
+ *  wildcards, so those go as its own \xHH escapes inside quotes (':' too, so the echo never
+ *  reads as a reply). */
+export function labelCommand(text) {
+  const bytes = new TextEncoder().encode(text.trim());
+  if (bytes.length === 0) return 'label clear';
+  if (bytes.length > LABEL_MAX_BYTES) return null;
+  let out = '';
+  for (const b of bytes) {
+    const c = String.fromCharCode(b);
+    out += /[A-Za-z0-9 _.,()+=\/-]/.test(c) ? c : `\\x${b.toString(16).padStart(2, '0')}`;
+  }
+  return `label set "${out.startsWith('-') ? ' ' : ''}${out}"`; // "-h" alone would ask for help
+}

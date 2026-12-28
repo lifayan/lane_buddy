@@ -1,7 +1,7 @@
 // One connected board: its link, recording status, live charts, battery, download and swim
 // report, shown as a card built from <template id="board-card">. The page (app.js) holds one BoardSession per board.
 import { BoardLink } from './ble.js';
-import { parseStatus, parseError, parseLiveLine, parseBattery, decodeSamples, SAMPLE_SIZE } from './protocol.js';
+import { parseStatus, parseError, parseLiveLine, parseBattery, parseLabel, parseLabelError, labelCommand, decodeSamples, SAMPLE_SIZE } from './protocol.js';
 import { LiveStore, LivePanel } from './chart.js';
 import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
@@ -11,6 +11,9 @@ const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isLiveDone = (line) => /rec live \d+ /.test(line) || parseError(line) !== null;
+const LABEL_FAILED = 'Could not set the label';
+const isUnknownLabel = (line) => line === 'label: command not found'; // firmware without it
+const isLabelDone = (line) => parseLabel(line) !== null || parseLabelError(line) !== null || isUnknownLabel(line);
 
 /* ---------- formatting ---------- */
 
@@ -35,7 +38,8 @@ function durationOf(s) {
  * with USB in, the reading is the charger's voltage, battery or not). */
 const percentOf = (v) => Math.max(0, Math.min(100, Math.round(((v - 3.3) / (4.2 - 3.3)) * 100)));
 
-/** The label a person gave this board (a body position or a swimmer), kept in this browser. */
+/** Where this browser kept a board's label before the board did; still used for firmware without
+ *  the `label` command. */
 const labelKey = (name) => `board-label:${name}`;
 
 export class BoardSession {
@@ -55,6 +59,8 @@ export class BoardSession {
     this.swimBusy = false;  // a swim report is being collected
     this.report = null;     // the last complete swim report
     this.boardPool = null;  // the pool length the board last gave, in metres
+    this.boardLabel = null; // the label the board last gave ('' for none), null until it has
+    this.labelTyped = false; // the box holds text not yet sent
     this.buildCard();
     link.onLine((line) => this.onLine(line));
     link.onDisconnect(() => this.onDisconnect());
@@ -76,8 +82,9 @@ export class BoardSession {
     return this.connected && this.status?.state === 'recording';
   }
 
+  /** The board's label (a body position or a swimmer). */
   get label() {
-    return this.ui.label.value.trim();
+    return this.boardLabel ?? localStorage.getItem(labelKey(this.name)) ?? '';
   }
 
   /** The board's name with its label, for the log and messages: "XIAO-F89D (left wrist)". */
@@ -106,12 +113,9 @@ export class BoardSession {
       reportHead: q('.report-table thead tr'), reportBody: q('.report-table tbody'),
     };
     this.ui.name.textContent = this.name;
-    this.ui.label.value = localStorage.getItem(labelKey(this.name)) ?? '';
-    this.ui.label.addEventListener('input', () => {
-      if (this.label) localStorage.setItem(labelKey(this.name), this.label);
-      else localStorage.removeItem(labelKey(this.name));
-      this.host.changed();
-    });
+    this.showLabel();
+    this.ui.label.addEventListener('input', () => (this.labelTyped = true));
+    this.ui.label.addEventListener('change', () => this.saveLabel()); // on Enter or leaving the box
     q('.accel-chart').setAttribute('aria-label', `${this.name}: acceleration x, y and z over the last 10 seconds`);
     q('.gyro-chart').setAttribute('aria-label', `${this.name}: rotation rate x, y and z over the last 10 seconds`);
 
@@ -169,6 +173,7 @@ export class BoardSession {
     ui.connect.classList.toggle('primary', !on && !this.connecting);
     ui.remove.hidden = on || this.connecting;
     ui.off.hidden = !on;
+    ui.label.disabled = !on; // the label is written to the board
     ui.off.disabled = this.busy;
     ui.start.disabled = !on || this.busy || recording;
     ui.stop.disabled = !on || this.busy || !recording;
@@ -252,6 +257,7 @@ export class BoardSession {
       this.showError(e.message);
     }
     this.startBattery();
+    this.readLabel();
     this.readPool();
     return true;
   }
@@ -358,6 +364,76 @@ export class BoardSession {
       // link lost or a bad line: the status poll or the disconnect handler takes over
     } finally {
       this.liveRunning = false;
+    }
+  }
+
+  /* ---------- label ---------- */
+
+  showLabel() {
+    if (!this.labelTyped) this.ui.label.value = this.label;
+  }
+
+  /** Sends a `label` command; resolves to the label the board answers with ('' for none), or
+   *  null for firmware without the command. Throws with the board's reason. */
+  async sendLabel(command) {
+    const lines = await this.link.command(command, isLabelDone, 3000);
+    const err = lines.map(parseLabelError).find((e) => e !== null);
+    if (err !== undefined) throw new Error(err);
+    const reply = lines.map(parseLabel).find(Boolean);
+    return reply ? reply.label ?? '' : null;
+  }
+
+  /** Takes the board's label as this card's, and forgets the browser's own copy. */
+  adoptLabel(label) {
+    this.boardLabel = label;
+    localStorage.removeItem(labelKey(this.name));
+    this.showLabel();
+    this.update();
+  }
+
+  /** Reads the board's label. A board without one gets the label this browser holds, once. */
+  async readLabel() {
+    let label;
+    try {
+      label = await this.sendLabel('label');
+    } catch {
+      return; // a slow reply or a lost link: the card keeps what it has
+    }
+    if (label === null) return;
+    const local = localStorage.getItem(labelKey(this.name));
+    if (label === '' && local) {
+      await this.writeLabel(local);
+    } else {
+      this.adoptLabel(label);
+    }
+  }
+
+  /** Writes a label to the board ('' clears it); on failure the card says why. */
+  async writeLabel(text) {
+    const command = labelCommand(text);
+    try {
+      if (command === null) throw new Error('too long');
+      const label = await this.sendLabel(command);
+      if (label !== null) {
+        this.adoptLabel(label);
+      } else { // firmware without the command: this browser keeps it, as before
+        if (text.trim()) localStorage.setItem(labelKey(this.name), text.trim());
+        else localStorage.removeItem(labelKey(this.name));
+        this.showLabel();
+        this.update();
+      }
+      if (this.ui.error.textContent.startsWith(LABEL_FAILED)) this.showError('');
+    } catch (e) {
+      this.showError(`${LABEL_FAILED}: ${e.message}.`);
+    }
+  }
+
+  async saveLabel() {
+    const text = this.ui.label.value;
+    await this.writeLabel(text); // labelTyped keeps the text in the box until the board answers
+    if (this.ui.label.value === text) {
+      this.labelTyped = false;
+      this.showLabel();
     }
   }
 
@@ -578,6 +654,7 @@ export class BoardSession {
     if (!s || !(s.state === 'stored' || s.state === 'incomplete') || s.samples === 0) {
       throw new Error('There is no recording on the board to download.');
     }
+    await this.readLabel(); // the CSV carries the board's label as it is now
     const total = s.samples * SAMPLE_SIZE;
     const t0 = performance.now();
     this.quietData = 0;
