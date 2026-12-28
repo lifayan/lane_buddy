@@ -7,6 +7,7 @@ app="$code/firmware/recording/bringup"
 . "$code/scripts/env.sh"
 
 "$app/tests/host/run.sh"
+"$code/firmware/reporting/tests/run.sh"
 
 TARGETS="xiao_nrf54l15/nrf54l15/cpuapp"
 # Phase 2: TARGETS="$TARGETS swim/nrf54l15/cpuapp"
