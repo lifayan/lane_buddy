@@ -8,6 +8,7 @@ import dev.lapbuddy.bringup.shell.Summary
 import dev.lapbuddy.bringup.ui.BoardLog
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -77,6 +78,8 @@ class BoardSession(
     private val _log = MutableStateFlow(BoardLogView())
     val log: StateFlow<BoardLogView> = _log.asStateFlow()
     val live = LiveBuffer()
+    private val swimCard = BoardSwim()
+    val swim: StateFlow<SwimState> = swimCard.state
 
     private val filter = ConsoleFilter()
     private var link: BoardLink? = null
@@ -106,6 +109,7 @@ class BoardSession(
         c.launch { l.rssi.collect { _rssi.value = it } }
         c.launch {
             l.lines.collect { line ->
+                swimCard.onLine(line)
                 if (filter.show(line)) {
                     boardLog.line(line)
                     publishLog()
@@ -153,6 +157,7 @@ class BoardSession(
             readLabel()
             readBattery()
             l.send("test") // the reply's check list fills the Console tab's chips
+            swimCard.readPool(swimShell(l))
             conn?.launch {
                 while (isActive) {
                     delay(batteryMs)
@@ -324,6 +329,24 @@ class BoardSession(
             false
         }
     }
+
+    /* ---------- swim report ---------- */
+
+    private fun swimShell(l: BoardLink) = SwimShell { text, isDone, quiet -> l.command(text, isDone, quietFor = quiet) }
+
+    /** Runs [block] on this connection, so it ends with it; started at once, so commands keep the
+     *  order they were asked in. Null when not connected. */
+    private fun onSwim(block: suspend (SwimShell) -> Unit): Job? {
+        val l = link ?: return null
+        if (!connected) return null
+        return conn?.launch(start = CoroutineStart.UNDISPATCHED) { block(swimShell(l)) }
+    }
+
+    /** Reads `swim report` into [swim]; null if not connected or one is already being read. */
+    fun readSwimReport(): Job? = if (swim.value.busy) null else onSwim { swimCard.refresh(it) }
+
+    /** Stores the pool length on the board ("" forgets it). */
+    fun setPool(text: String): Job? = onSwim { swimCard.setPool(it, text) }
 
     /* ---------- actions ---------- */
 

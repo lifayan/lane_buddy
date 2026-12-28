@@ -31,6 +31,27 @@ data class Battery(val volts: Double?, val ok: Boolean, val note: String)
 /** A `label:` reply; [label] is null for `label: none`. */
 data class LabelReply(val label: String?)
 
+/** One line of `swim report` or the reply to `swim pool`. What the board leaves out (pool,
+ *  breaths, metres) is null. */
+sealed class SwimLine {
+    data class Position(val position: String) : SwimLine()
+    data class Pool(val metres: Double?) : SwimLine()
+    data class Length(
+        val n: Int,
+        val set: Int,
+        val start: Double,
+        val secs: Double,
+        val strokes: Int,
+        val full: Boolean,
+        val stops: Int,
+        /** "freestyle", "backstroke" or "?". */
+        val stroke: String,
+        val breaths: Int?,
+        val metres: Double?,
+    ) : SwimLine()
+    data class End(val lengths: Int, val full: Int, val metres: Double?, val dropped: Long, val truncated: Boolean) : SwimLine()
+}
+
 class CrcMismatch(at: Int) : Exception("CRC mismatch in line at $at")
 
 object Protocol {
@@ -148,6 +169,32 @@ object Protocol {
             ok = m.groupValues[1] == "PASS",
             note = if (v != null) v.groupValues[2] else m.groupValues[2],
         )
+    }
+
+    /* The swim report's lines, formatted in firmware/reporting/src/swim_report.c. */
+    private val SWIM_POSITION = Regex("^swim position (wrist|head|\\?)$")
+    private val SWIM_POOL = Regex("^swim pool (?:unset|(\\d+(?:\\.\\d)?) m)$")
+    private val SWIM_LEN = Regex(
+        "^swim len (\\d+): set (\\d+), (\\d+\\.\\d) s, (\\d+\\.\\d) s, (\\d+) strokes, (full|part), " +
+            "stops (\\d+), stroke (freestyle|backstroke|\\?)(?:, breaths (\\d+))?(?:, (\\d+(?:\\.\\d)?) m)?$",
+    )
+    private val SWIM_END = Regex("^swim end (\\d+) lengths, (\\d+) full, (?:(\\d+(?:\\.\\d)?) m, )?dropped (\\d+)(, truncated)?$")
+
+    /** A swim report or pool line, null for any other line. As parseSwimLine in protocol.js. */
+    fun parseSwimLine(line: String): SwimLine? {
+        SWIM_POSITION.find(line)?.let { return SwimLine.Position(it.groupValues[1]) }
+        SWIM_POOL.find(line)?.let { return SwimLine.Pool(it.groups[1]?.value?.toDouble()) }
+        SWIM_LEN.find(line)?.let { m ->
+            val g = m.groupValues
+            return SwimLine.Length(
+                n = g[1].toInt(), set = g[2].toInt(), start = g[3].toDouble(), secs = g[4].toDouble(),
+                strokes = g[5].toInt(), full = g[6] == "full", stops = g[7].toInt(), stroke = g[8],
+                breaths = m.groups[9]?.value?.toInt(), metres = m.groups[10]?.value?.toDouble(),
+            )
+        }
+        val m = SWIM_END.find(line) ?: return null
+        val g = m.groupValues
+        return SwimLine.End(g[1].toInt(), g[2].toInt(), m.groups[3]?.value?.toDouble(), g[4].toLong(), m.groups[5] != null)
     }
 
     private val ANSI = Regex("\u001B\\[[0-9;]*[A-Za-z]")

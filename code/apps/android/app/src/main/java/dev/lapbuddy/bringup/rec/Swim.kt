@@ -1,0 +1,182 @@
+package dev.lapbuddy.bringup.rec
+
+import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+// The board's `swim` shell commands: the report, collected up to its `swim end` line, and the pool
+// length. The same rules and wording as code/bt-web/js/swim.js and the report card in board.js.
+// Line formats are in Protocol.parseSwimLine.
+
+/** One command at a time to a board's shell, as BoardLink.command; [quietMs] is how long the
+ *  board may stay silent after the lines so far. */
+fun interface SwimShell {
+    suspend fun command(text: String, isDone: (String) -> Boolean, quietMs: (List<String>) -> Long): List<String>
+}
+
+/** A complete `swim report`. */
+data class SwimReport(val position: String, val pool: Double?, val lengths: List<SwimLine.Length>, val end: SwimLine.End)
+
+/* "swim: error, <reason>", or the shell's own reply from firmware without the command. */
+private val FAILED = Regex("^swim: (?:error, (.*)|(command not found))$")
+private val RECOMPUTING = Regex("^swim: recomputing ([0-9]+) samples$")
+private val NUMBER = Regex("^[0-9]+(\\.[0-9]+)?$")
+private const val QUIET_MS = 5_000L
+
+/** How long the report may stay silent. A recompute from the flash prints nothing between its
+ *  first line and its last and can take minutes; a lost link ends the wait by itself. */
+fun swimQuiet(lines: List<String>): Long =
+    if (RECOMPUTING.matches(lines.lastOrNull() ?: "")) 600_000 else 10_000
+
+/* The reply lines, or the board's error thrown. */
+private suspend fun ask(
+    shell: SwimShell,
+    text: String,
+    isLast: (SwimLine?) -> Boolean,
+    quiet: (List<String>) -> Long = { QUIET_MS },
+): List<String> {
+    val lines = shell.command(text, { isLast(Protocol.parseSwimLine(it)) || FAILED.matches(it) }, quiet)
+    FAILED.find(lines.last())?.let { throw Exception(it.groups[1]?.value ?: it.groups[2]!!.value) }
+    return lines
+}
+
+/** `swim report`. Throws on a `swim: error` line, on silence before `swim end`, and when lines are
+ *  missing. */
+suspend fun readSwimReport(shell: SwimShell): SwimReport {
+    val got = ask(shell, "swim report", { it is SwimLine.End }, ::swimQuiet).mapNotNull(Protocol::parseSwimLine)
+    val position = got.filterIsInstance<SwimLine.Position>().firstOrNull()
+    val pool = got.filterIsInstance<SwimLine.Pool>().firstOrNull()
+    val lengths = got.filterIsInstance<SwimLine.Length>()
+    val end = got.last() as SwimLine.End
+    if (position == null || pool == null || lengths.size != end.lengths || lengths.withIndex().any { (i, l) -> l.n != i + 1 }) {
+        throw Exception("the report arrived incomplete, refresh again")
+    }
+    return SwimReport(position.position, pool.metres, lengths, end)
+}
+
+/** Asks the board's pool length, or with [text] sets it first ("" forgets it). Returns the metres
+ *  the board holds, null when unset. */
+suspend fun swimPool(shell: SwimShell, text: String? = null): Double? {
+    var command = "swim pool"
+    if (text != null) {
+        val value = text.trim()
+        if (value.isNotEmpty() && !NUMBER.matches(value)) throw Exception("the pool length must be a number of metres")
+        command += " " + value.ifEmpty { "off" }
+    }
+    val lines = ask(shell, command, { it is SwimLine.Pool })
+    return (Protocol.parseSwimLine(lines.last()) as SwimLine.Pool).metres
+}
+
+/** What one board's report section shows. */
+data class SwimState(
+    /** A report is being collected. */
+    val busy: Boolean = false,
+    /** The last complete report; a failed refresh keeps it. */
+    val report: SwimReport? = null,
+    /** When [report] was read, in ms since the epoch. */
+    val readAt: Long = 0,
+    /** The pool length the board last gave, in metres. */
+    val pool: Double? = null,
+    val note: String = "",
+    val error: String? = null,
+)
+
+/** One board's report and pool length, kept for as long as its session. */
+class BoardSwim(private val now: () -> Long = System::currentTimeMillis) {
+    private val _state = MutableStateFlow(SwimState())
+    val state: StateFlow<SwimState> = _state.asStateFlow()
+
+    /** Every line from the board: a recompute is noted while the report is being collected. */
+    fun onLine(line: String) {
+        if (!_state.value.busy) return
+        val n = RECOMPUTING.find(line)?.groupValues?.get(1)?.toLongOrNull() ?: return
+        _state.update {
+            it.copy(note = "The board is working through ${String.format(Locale.US, "%,d", n)} recorded samples. This can take a while.")
+        }
+    }
+
+    /** Reads `swim report`. On any failure the previous report stays. */
+    suspend fun refresh(shell: SwimShell) {
+        _state.update { it.copy(busy = true, note = "Reading the report…", error = null) }
+        try {
+            val report = readSwimReport(shell)
+            _state.update { it.copy(report = report, readAt = now(), pool = report.pool, note = "") }
+        } catch (e: CancellationException) {
+            _state.update { it.copy(note = previous(it)) }
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(error = "No new report: ${e.message}.", note = previous(it)) }
+        } finally {
+            _state.update { it.copy(busy = false) }
+        }
+    }
+
+    private fun previous(s: SwimState) = if (s.report != null) "The table shows the previous report." else ""
+
+    /** Reads the pool length; firmware without the command or a lost link changes nothing
+     *  (Refresh says which). */
+    suspend fun readPool(shell: SwimShell) {
+        try {
+            val metres = swimPool(shell)
+            _state.update { it.copy(pool = metres) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Stores the pool length ("" forgets it). A refused value leaves [SwimState.pool] as it was. */
+    suspend fun setPool(shell: SwimShell, text: String) {
+        _state.update { it.copy(note = "", error = null) }
+        try {
+            val metres = swimPool(shell, text)
+            val done = if (metres == null) "cleared" else "saved"
+            _state.update { it.copy(pool = metres, note = "Pool length $done. Refresh to update distances.") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(error = "Could not set the pool length: ${e.message}.") }
+        }
+    }
+}
+
+/* ---------- what the section says ---------- */
+
+/** 50.0 → "50", 6666.6 → "6,666.6"; without [grouped], as in the pool field and the table. */
+fun metresText(m: Double, grouped: Boolean = false): String =
+    String.format(Locale.US, if (grouped) "%,.1f" else "%.1f", m).removeSuffix(".0")
+
+fun positionText(report: SwimReport?): String = when (report?.position) {
+    null -> "Position: –"
+    "?" -> "Position not detected yet"
+    else -> "Position: ${report.position}"
+}
+
+/** The totals and warnings above the table; [readAt] is the time of day it was read. */
+fun swimSummary(end: SwimLine.End, readAt: String): String {
+    var text = "${end.lengths} ${if (end.lengths == 1) "length" else "lengths"}, ${end.full} full"
+    end.metres?.let { text += ", ${metresText(it, grouped = true)} m" }
+    text += ", read at $readAt."
+    if (end.dropped > 0) text += " ${String.format(Locale.US, "%,d", end.dropped)} samples dropped."
+    if (end.truncated) text += " The report is truncated: some lengths may be missing or wrong."
+    return text
+}
+
+/** A column of the table; [width] is in dp. */
+class SwimColumn(val title: String, val width: Int, val value: (SwimLine.Length) -> String)
+
+/** The table's columns; breaths are counted by a head board only. */
+fun swimColumns(position: String): List<SwimColumn> = listOfNotNull(
+    SwimColumn("Length", 60) { "${it.n}" },
+    SwimColumn("Set", 40) { "${it.set}" },
+    SwimColumn("Stroke", 96) { it.stroke },
+    SwimColumn("Time", 68) { String.format(Locale.US, "%.1f s", it.secs) },
+    SwimColumn("Strokes", 64) { "${it.strokes}" },
+    SwimColumn("Full/part", 72) { if (it.full) "full" else "part" },
+    SwimColumn("Stops", 48) { "${it.stops}" },
+    if (position == "head") SwimColumn("Breaths", 68) { it.breaths?.toString() ?: "–" } else null,
+    SwimColumn("Distance", 72) { l -> l.metres?.let { "${metresText(it)} m" } ?: "–" },
+)

@@ -117,12 +117,14 @@ class BoardLink(private val transport: Transport, scope: CoroutineScope) {
 
     /**
      * Sends [text] and returns the reply lines up to and including the one [isDone] accepts.
-     * Throws [NoReply] when no line arrives for [quietMs], [LinkClosed] when the link is or goes down.
+     * Throws [NoReply] when no line arrives for [quietMs] (or for [quietFor] of the lines so far,
+     * if given), [LinkClosed] when the link is or goes down.
      */
     suspend fun command(
         text: String,
         isDone: (String) -> Boolean = Protocol::isRecReply,
         quietMs: Long = 5_000,
+        quietFor: ((List<String>) -> Long)? = null,
     ): List<String> = queue.withLock {
         if (state.value != ConnState.CONNECTED) throw LinkClosed()
         val ch = Channel<String>(Channel.UNLIMITED)
@@ -133,7 +135,7 @@ class BoardLink(private val transport: Transport, scope: CoroutineScope) {
             }
             val got = mutableListOf<String>()
             do {
-                val r = withTimeoutOrNull(quietMs) { ch.receiveCatching() } ?: throw NoReply(text)
+                val r = withTimeoutOrNull(quietFor?.invoke(got) ?: quietMs) { ch.receiveCatching() } ?: throw NoReply(text)
                 val line = r.getOrNull() ?: throw (r.exceptionOrNull() ?: LinkClosed())
                 got += line
             } while (!isDone(line))

@@ -38,6 +38,7 @@ class BoardHubTest {
             val r = replies.getOrPut(address) { mutableMapOf() }
             r.putIfAbsent("test battery", listOf("[PASS] battery  3.90 V"))
             r.putIfAbsent("label", listOf("label: none"))
+            r.putIfAbsent("swim pool", listOf("swim pool unset"))
             t.answer = { r[it] ?: emptyList() }
             transports[address] = t
         }

@@ -142,6 +142,29 @@ class ProtocolTest {
     }
 
     @Test
+    fun swim() {
+        for (c in section("swim")) {
+            val line = c.getString("line")
+            assertEquals(line, if (c.isNull("want")) null else swimWant(c.getJSONObject("want")), Protocol.parseSwimLine(line))
+        }
+    }
+
+    private fun swimWant(w: JSONObject): SwimLine {
+        fun metres() = if (w.isNull("metres")) null else w.getDouble("metres")
+        return when (val kind = w.getString("kind")) {
+            "position" -> SwimLine.Position(w.getString("position"))
+            "pool" -> SwimLine.Pool(metres())
+            "len" -> SwimLine.Length(
+                w.getInt("n"), w.getInt("set"), w.getDouble("start"), w.getDouble("secs"), w.getInt("strokes"),
+                w.getBoolean("full"), w.getInt("stops"), w.getString("stroke"),
+                if (w.isNull("breaths")) null else w.getInt("breaths"), metres(),
+            )
+            "end" -> SwimLine.End(w.getInt("lengths"), w.getInt("full"), metres(), w.getLong("dropped"), w.getBoolean("truncated"))
+            else -> error("unknown kind $kind")
+        }
+    }
+
+    @Test
     fun labelError() {
         for (c in section("labelError")) {
             assertEquals(c.getString("line"), c.optNullable("want"), Protocol.parseLabelError(c.getString("line")))

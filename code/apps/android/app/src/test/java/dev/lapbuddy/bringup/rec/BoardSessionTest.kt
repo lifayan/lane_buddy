@@ -23,6 +23,7 @@ class BoardSessionTest {
     private fun board(replies: MutableMap<String, List<String>>) = FakeTransport(connected = false).apply {
         replies.putIfAbsent("test battery", listOf("[PASS] battery  3.90 V"))
         replies.putIfAbsent("label", listOf("label: none"))
+        replies.putIfAbsent("swim pool", listOf("swim pool unset"))
         answer = { replies[it] ?: emptyList() }
     }
 
@@ -53,7 +54,7 @@ class BoardSessionTest {
     fun connect_reads_status_then_battery() {
         val t = board(mutableMapOf("rec info" to listOf(idle), "test battery" to listOf("[PASS] battery  4.10 V"), "test" to listOf("checks: imu ble")))
         withSession(t) { s ->
-            assertEquals(listOf("rec info", "label", "test battery", "test"), t.sent())
+            assertEquals(listOf("rec info", "label", "test battery", "test", "swim pool"), t.sent())
             assertEquals(RecState.IDLE, s.card.value.status!!.state)
             assertEquals(4.1, s.card.value.battery!!.volts!!, 1e-9)
             assertEquals(ConnState.CONNECTED, s.card.value.conn)
@@ -180,7 +181,7 @@ class BoardSessionTest {
         val t = board(mutableMapOf("test" to listOf("checks: imu ble")))
         withSession(t, replyMs = 200) { s ->
             delay(400)
-            assertEquals(listOf("rec info", "label", "test battery", "test"), t.sent())
+            assertEquals(listOf("rec info", "label", "test battery", "test", "swim pool"), t.sent())
             assertEquals("no reply to 'rec info'", s.card.value.error)
             assertEquals(3.9, s.card.value.battery!!.volts!!, 1e-9)
         }
@@ -253,6 +254,100 @@ class BoardSessionTest {
             assertEquals("head", s.label)
             assertEquals("head", phone.get("XIAO-F89D"))
             assertNull(s.card.value.error)
+        }
+    }
+
+    private val length1 = "swim len 1: set 1, 180.7 s, 65.7 s, 74 strokes, full, stops 0, stroke freestyle, 50 m"
+    private val report = listOf("swim position wrist", "swim pool 50 m", length1, "swim end 1 lengths, 1 full, 50 m, dropped 0")
+
+    @Test
+    fun connect_reads_the_pool_length() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "swim pool" to listOf("swim pool 25 m")))
+        withSession(t) { s -> assertEquals(25.0, s.swim.value.pool!!, 0.0) }
+    }
+
+    @Test
+    fun a_report_is_read_and_kept_when_the_next_one_fails() {
+        val replies = mutableMapOf("rec info" to listOf(idle), "swim report" to report)
+        val t = board(replies)
+        withSession(t) { s ->
+            s.readSwimReport()!!.join()
+            val first = s.swim.value
+            assertEquals(1, first.report!!.lengths.size)
+            assertEquals(50.0, first.pool!!, 0.0)
+            assertFalse(first.busy)
+            assertEquals("", first.note)
+            replies["swim report"] = listOf("swim position wrist", "swim: error, analysis restarted, run swim report again")
+            s.readSwimReport()!!.join()
+            val after = s.swim.value
+            assertEquals("No new report: analysis restarted, run swim report again.", after.error)
+            assertEquals("The table shows the previous report.", after.note)
+            assertEquals(first.report, after.report)
+            assertEquals(first.readAt, after.readAt)
+        }
+    }
+
+    @Test
+    fun a_recompute_is_waited_for_and_noted() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "swim report" to listOf("swim: recomputing 374000 samples")))
+        withSession(t) { s ->
+            val job = s.readSwimReport()!!
+            delay(100)
+            assertTrue(s.swim.value.busy)
+            assertEquals("The board is working through 374,000 recorded samples. This can take a while.", s.swim.value.note)
+            assertNull(s.readSwimReport()) // one at a time
+            t.board(report.joinToString("") { "$it\r\n" })
+            job.join()
+            assertEquals(1, s.swim.value.report!!.lengths.size)
+            assertEquals("", s.swim.value.note)
+        }
+    }
+
+    @Test
+    fun disconnecting_ends_a_report_in_progress() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "swim report" to listOf("swim: recomputing 374000 samples")))
+        withSession(t) { s ->
+            val job = s.readSwimReport()!!
+            delay(100)
+            s.close()
+            job.join()
+            assertFalse(s.swim.value.busy)
+            assertNull(s.swim.value.report)
+            assertEquals("", s.swim.value.note)
+        }
+    }
+
+    @Test
+    fun a_lost_link_ends_a_report_with_an_error() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "swim report" to listOf("swim: recomputing 374000 samples")))
+        withSession(t) { s ->
+            val job = s.readSwimReport()!!
+            delay(100)
+            t.state.value = ConnState.DISCONNECTED
+            job.join()
+            assertFalse(s.swim.value.busy)
+            assertEquals("No new report: disconnected.", s.swim.value.error)
+            assertEquals("", s.swim.value.note)
+        }
+    }
+
+    @Test
+    fun a_refused_pool_leaves_the_boards_value() {
+        val replies = mutableMapOf(
+            "rec info" to listOf(idle),
+            "swim pool" to listOf("swim pool 25 m"),
+            "swim pool 200" to listOf("swim: error, pool must be 5 to 100 m, or off"),
+            "swim pool off" to listOf("swim pool unset"),
+        )
+        val t = board(replies)
+        withSession(t) { s ->
+            s.setPool("200")!!.join()
+            assertEquals(25.0, s.swim.value.pool!!, 0.0)
+            assertEquals("Could not set the pool length: pool must be 5 to 100 m, or off.", s.swim.value.error)
+            s.setPool("")!!.join()
+            assertNull(s.swim.value.pool)
+            assertNull(s.swim.value.error)
+            assertEquals("Pool length cleared. Refresh to update distances.", s.swim.value.note)
         }
     }
 

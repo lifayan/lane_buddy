@@ -49,7 +49,7 @@ fun AppScreen(hub: BoardHub, ble: LapbuddyBle, asker: Asker, resumeCount: Int) {
             when (tab) {
                 0 -> BoardsScreen(hub, asker, onAddBoard = { adding = true })
                 1 -> ConsoleScreen(hub)
-                else -> SwimsScreen()
+                else -> SwimsScreen(hub)
             }
         }
     }

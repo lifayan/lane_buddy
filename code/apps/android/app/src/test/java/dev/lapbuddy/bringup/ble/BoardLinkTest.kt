@@ -1,5 +1,6 @@
 package dev.lapbuddy.bringup.ble
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -43,6 +44,20 @@ class BoardLinkTest {
             block(BoardLink(t, scope))
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun the_quiet_time_can_follow_the_lines_so_far() {
+        val t = FakeTransport()
+        t.answer = { listOf("wait") }
+        withLink(t) { link ->
+            val reply = async {
+                link.command("slow", { it == "done" }, quietFor = { if (it.lastOrNull() == "wait") 2_000L else 100L })
+            }
+            delay(300) // past the short quiet time
+            t.board("done\r\n")
+            assertEquals(listOf("wait", "done"), reply.await())
         }
     }
 
