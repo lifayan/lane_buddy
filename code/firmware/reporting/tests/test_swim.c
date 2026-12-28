@@ -1076,6 +1076,29 @@ static void position_wrist_and_head(void)
 	via_swim = 0;
 }
 
+/* Short lengths: 26 s of strokes and a 4 s wall pause, so every third 10 s block holds the
+ * pause's gap between peaks and is not swimming, and no three swimming blocks are in a row.
+ * Those blocks never count, for or against: the swimming blocks between them still settle the
+ * wrist (the 28 Dec small pool cut from 1665 s stayed `?`). */
+static void position_wrist_in_a_short_pool(void)
+{
+	struct seg short_pool[2 + 2 * 10];
+	int k = 0;
+
+	short_pool[k++] = (struct seg){SEG_STILL, 6, 0};
+	for (int i = 0; i < 10; i++) {
+		short_pool[k++] = (struct seg){SEG_SWIM, 26, 0};
+		short_pool[k++] = (struct seg){SEG_TURN, 4, 180};
+	}
+	short_pool[k++] = (struct seg){SEG_STILL, 25, 0};
+	via_swim = 1;
+	for (int r = 0; r < 2; r++) {
+		run_model(r ? 52.0f : FS, 0, 0, short_pool, k);
+		CHECK(swim_position() == SWIM_POS_WRIST);
+	}
+	via_swim = 0;
+}
+
 /* SWIM_MAX_LENGTHS + 5 turns, 11 strokes apart */
 static void truncates_at_max_lengths(void)
 {
@@ -1380,6 +1403,7 @@ int main(void)
 	report_lines_exact();
 	no_swimming_reports_nothing();
 	position_wrist_and_head();
+	position_wrist_in_a_short_pool();
 	truncates_at_max_lengths();
 	streaming_equals_one_shot();
 	if (failures) {

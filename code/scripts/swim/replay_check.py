@@ -14,6 +14,8 @@ as the board stores it (F89D: 20 Dec from 0, 26 Dec, 28 Dec; 7D74: 26 Dec from 0
 
 What blocks (wrist only, freestyle only for now; both rates):
   - position: `wrist` on every wrist recording (20, 26, 28 Dec and 28 Dec mirrored);
+  - short lengths: the 28 Dec wrist small-pool part cut from 1640, 1665 and 1690 s to 1850 s
+    (cuts made in a temp dir, seeded like 28 Dec) settles `wrist` whatever the 10 s block grid;
   - touches: a labelled touch is found when a final wrist turn or rest has it in
     [end - 8, next + 8]: at least 21 of the 22 on 26 + 28 Dec;
   - stops: a labelled mid-length stop is found likewise by a final stop: at least 2 of 3;
@@ -51,6 +53,8 @@ LEN_TOL_S = 3.0      # full lengths: start and end within this of the labels
 LEN_TOL_CYC = 2      # and cycles within this of swim.py's firm peaks
 MIRROR_TOL_S = 0.1
 RATES = (104, 52)
+SMALL_POOL_CUTS = (1640.0, 1665.0, 1690.0)  # 28 Dec wrist, small pool: start offsets (CSV t_s)
+SMALL_POOL_END = 1850.0
 
 
 def default_records():
@@ -95,6 +99,35 @@ def replay(exe, csv, rate, mirror=False, bias=(0.0, 0.0, 0.0)):
         else:
             res.update(o)
     return res
+
+
+def cut_csv(src, a, b, out_dir):
+    """A copy of the board CSV src with only the rows a <= t_s < b, in out_dir; its header's
+    samples and duration_s keep the real rate."""
+    head, rows = [], []
+    with open(src) as f:
+        for line in f:
+            if line.startswith("#") or line.startswith("t_s"):
+                head.append(line)
+                continue
+            t = float(line[:line.index(",")])
+            if t >= b:
+                break
+            if t >= a:
+                rows.append(line)
+    meta = dict(l[2:].split(None, 1) for l in head if l.startswith("# "))
+    per = float(meta["duration_s"]) / float(meta["samples"])
+    out = []
+    for l in head:
+        if l.startswith("# samples "):
+            l = f"# samples {len(rows)}\n"
+        elif l.startswith("# duration_s "):
+            l = f"# duration_s {len(rows) * per:.4f}\n"
+        out.append(l)
+    path = os.path.join(out_dir, f"cut_{a:.0f}_{b:.0f}.csv")
+    with open(path, "w") as f:
+        f.writelines(out + rows)
+    return path
 
 
 def shift(res, dt):
@@ -167,11 +200,13 @@ def recordings(root):
     ]
 
 
-def run_rate(exe, recs, rate):
+def run_rate(exe, recs, rate, cuts):
     out = {}
     for key, csv, role, folder, mirror, seed in recs:
         bias = out[seed]["bias"] if seed else (0.0, 0.0, 0.0)
         out[key] = replay(exe, csv, rate, mirror, bias)
+    seed = out["26 Dec wrist"]["bias"]  # as 28 Dec wrist
+    out["cuts"] = {a: replay(exe, path, rate, False, seed)["position"] for a, path in cuts.items()}
     return out
 
 
@@ -189,6 +224,8 @@ def evaluate(res, recs, folders):
             check(f"position {key}", pos == "wrist", pos, True)
         else:
             check(f"position {key}", pos == "head", pos, False)
+    for a, pos in res["cuts"].items():
+        check(f"position 28 Dec small pool {a:.0f}-{SMALL_POOL_END:.0f} s", pos == "wrist", pos, True)
 
     for role in ("wrist", "head"):
         blocks = role == "wrist"
@@ -297,7 +334,9 @@ def main():
             print(f"CONTRACT FAIL: recordings not found under {args.records}: {e}")
             return 1
         folders = {f: swim.load_folder(os.path.join(args.records, f)) for f in ("26_dec_video", "28_dec")}
-        results = {rate: run_rate(exe, recs, rate) for rate in RATES}
+        wrist28 = next(r[1] for r in recs if r[0] == "28 Dec wrist")
+        cuts = {a: cut_csv(wrist28, a, SMALL_POOL_END, tmp) for a in SMALL_POOL_CUTS}
+        results = {rate: run_rate(exe, recs, rate, cuts) for rate in RATES}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

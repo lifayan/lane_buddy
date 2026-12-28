@@ -47,8 +47,9 @@ counted per whole second.
   are 25 s or more apart, or when it is a wall turn lasting 15 s or more (`SWIM_TURN_REST_S`, as a
   watch's auto rest; filmed wall turns took 1.6 to 9.7 s, wall rests 27.5 and 34 s). Same rule in
   `swim.py`'s `pause_kind`.
-- Position: only 10 s blocks in which the wrist peaks show swimming count. Wrist after 3 of them
-  in a row with more than 70% of the 1 Hz low-passed |gyro| above 2 rad/s; head after 8 with less
+- Position: only 10 s blocks in which the wrist peaks show swimming count; the others (standing,
+  a wall pause on a short length) are skipped and do not break a run. Wrist after 3 of them in a
+  row with more than 70% of the 1 Hz low-passed |gyro| above 2 rad/s; head after 8 with less
   than 50%. On the filmed swims the wrist's blocks have a median of 87 to 100% above, the head's
   34 to 47%. A head that never turns to breathe (backstroke) leaves the position unknown.
 
@@ -66,6 +67,9 @@ position 28 Dec wrist                    yes    ok   wrist                      
 position 28 Dec wrist mirrored           yes    ok   wrist                         ok   wrist
 position 26 Dec head                     no     ok   head                          ok   head
 position 28 Dec head                     no     ok   head                          ok   head
+position 28 Dec small pool 1640-1850 s   yes    ok   wrist                         ok   wrist
+position 28 Dec small pool 1665-1850 s   yes    ok   wrist                         ok   wrist
+position 28 Dec small pool 1690-1850 s   yes    ok   wrist                         ok   wrist
 wrist touches                            yes    ok   22/22 (>= 21)                 ok   22/22 (>= 21)
 wrist mid-length stops                   yes    ok   2/3 (>= 2)                    ok   2/3 (>= 2)
 wrist 28 Dec full lengths                yes    ok   8/8                           ok   8/8

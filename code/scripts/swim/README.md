@@ -148,7 +148,9 @@ checkout. It prints a table per recording, the checks side by side for both rate
 `CONTRACT PASS`, or `CONTRACT FAIL: <reasons>` and exit code 1.
 
 What blocks (wrist only and freestyle only for now; both rates):
-- position `wrist` on every wrist recording (20, 26, 28 Dec and 28 Dec mirrored);
+- position `wrist` on every wrist recording (20, 26, 28 Dec and 28 Dec mirrored), and on the
+  28 Dec wrist small-pool part cut from 1640, 1665 and 1690 s to 1850 s (short lengths at three
+  offsets of the 10 s block grid; the cuts are made in a temp dir);
 - at least 21 of the 22 filmed wall touches inside a final wrist turn or rest (±8 s), and 2 of the
   3 mid-length stops inside a final stop;
 - 28 Dec mirrored (the other arm) gives the same events;

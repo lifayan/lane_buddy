@@ -593,9 +593,10 @@ static bool swimming(const struct swim_peaks *p, float a, float b)
 }
 
 /* Position: per settled 10 s block in which the wrist loose peaks show swimming (a swimmer's
- * arm, or the head's breathing turns), wrist after WRIST_RUN blocks in a row with more than
+ * arm, or the head's breathing turns), wrist after WRIST_RUN such blocks in a row with more than
  * WRIST_PCT % of the low-passed |gyro| above SWIM_LP_RAD_S, head after HEAD_BLOCKS blocks with
- * less than HEAD_PCT %. Blocks without those peaks (standing, a flat head) never count. */
+ * less than HEAD_PCT %. Blocks without those peaks (standing, a flat head, a wall pause on a
+ * short length) never count, for or against: they are skipped and do not break the run. */
 static void position_step(float upto)
 {
 	while (L.pos == SWIM_POS_UNKNOWN && (float)(L.block + 1) * BLOCK_S <= upto) {
@@ -603,10 +604,12 @@ static void position_step(float upto)
 		int above, total;
 
 		swim_gyro_lp_counts(a, b, &above, &total);
-		bool swim = total > 0 && swimming(swim_wrist_loose(), a, b);
-
-		L.wrist_run = swim && above * 100 > total * WRIST_PCT ? L.wrist_run + 1 : 0;
-		L.head_blocks += swim && above * 100 < total * HEAD_PCT;
+		if (total == 0 || !swimming(swim_wrist_loose(), a, b)) {
+			L.block++;
+			continue;
+		}
+		L.wrist_run = above * 100 > total * WRIST_PCT ? L.wrist_run + 1 : 0;
+		L.head_blocks += above * 100 < total * HEAD_PCT;
 		if (L.wrist_run >= WRIST_RUN) {
 			L.pos = SWIM_POS_WRIST;
 		} else if (L.head_blocks >= HEAD_BLOCKS) {
