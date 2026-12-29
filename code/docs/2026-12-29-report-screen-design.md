@@ -44,7 +44,7 @@ Ryan saw report 10 count his stops only as new sets, with nothing showing the re
 - A **rest row** in the length table wherever the set number changes: `Rest 1:05`, the gap from the
   end of the last length of one set (start + time) to the start of the next set's first length.
   `M:SS` under an hour, `H:MM:SS` from an hour.
-- A **Rest time** tile = the sum of those gaps (my call: rests between sets only, not Elapsed − Swim
+- A **Total rest** tile (Ryan asked for "total rest time") = the sum of those gaps (my call: rests between sets only, not Elapsed − Swim
   time, which would also count every turn). Tile order becomes: Swim time · Elapsed time; Distance ·
-  Avg. pace; Lengths · Pool length; Sets · Rest time; Avg. strokes · Board temp.
+  Avg. pace; Lengths · Pool length; Sets · Total rest; Avg. strokes · Board temp.
 - CSV: a `rest time` summary line, and a `rest after s` column on the length rows (empty when none).
