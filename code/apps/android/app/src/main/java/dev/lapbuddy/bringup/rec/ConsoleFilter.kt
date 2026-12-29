@@ -9,11 +9,13 @@ class ConsoleFilter {
     @Volatile var pollRunning = false
     @Volatile var liveRunning = false
     @Volatile var batteryBusy = false
+    @Volatile var tempBusy = false
     /** An action (start, stop, delete) is running; its `rec info` refresh is hidden. */
     @Volatile var actionBusy = false
 
     fun show(line: String): Boolean {
         if (batteryBusy && (line == "$ test battery" || Protocol.parseBattery(line) != null)) return false
+        if (tempBusy && (line == "$ temp" || Protocol.parseTempLine(line) != null)) return false
         if (line.startsWith("rec live ") || line == "$ rec live" || line.startsWith("$ rec live ")) return false
         if (liveRunning && line == "rec: error, not recording") return false
         if (line.startsWith("$ ")) {

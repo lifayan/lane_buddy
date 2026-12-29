@@ -20,6 +20,8 @@ data class RecStatus(
     val downloaded: Boolean,
     val dropped: Int,
     val link: String?,
+    /** The stored recording is unreadable: nothing to download or recompute, only erase helps. */
+    val damaged: Boolean = false,
 )
 
 /** The newest samples while recording: rows of 6, ax ay az (m/s²) then gx gy gz (rad/s). */
@@ -51,6 +53,40 @@ sealed class SwimLine {
     ) : SwimLine()
     data class End(val lengths: Int, val full: Int, val metres: Double?, val dropped: Long, val truncated: Boolean) : SwimLine()
 }
+
+/** The reply to `clock`: [unix] is null when the board's clock is unset, or with an [error]. */
+data class ClockReply(val unix: Long? = null, val error: String? = null)
+
+/** The `temp` reply in °C, null for a sensor that failed. */
+data class Temps(val imu: Double?, val chip: Double?)
+
+/** A line of `report list` (and the first of `report show`). */
+sealed class ReportListLine {
+    /** [time] is UTC ("2026-12-29T09:31:00Z"), null when the board had no clock; [status] is
+     *  "complete", "incomplete" or "in progress"; [metres] is null without a pool length. */
+    data class Report(val number: Int, val time: String?, val status: String, val lengths: Int, val metres: Double?) :
+        ReportListLine()
+    data class End(val count: Int, val free: Int, val full: Boolean) : ReportListLine()
+}
+
+/** One sensor's temperatures over a saved swim; a value the board did not read is null. */
+data class SensorTemp(val median: Double?, val start: Double?, val end: Double?)
+
+/** `report show`'s temperature line; a sensor with nothing read is null. */
+data class ReportTemps(val imu: SensorTemp?, val chip: SensorTemp?)
+
+/** The reply to `report delete` or `report pool`, or any report error. */
+sealed class ReportReply {
+    data class Deleted(val number: Int) : ReportReply()
+    data object DeletedAll : ReportReply()
+    data class Pool(val number: Int, val metres: Double?) : ReportReply()
+    data class Error(val reason: String) : ReportReply()
+}
+
+enum class SaveState { SAVING, FULL, ERROR }
+
+/** The line `swim report` adds about saving the swim; [number] only while saving. */
+data class SwimSaving(val state: SaveState, val number: Int?)
 
 class CrcMismatch(at: Int) : Exception("CRC mismatch in line at $at")
 
@@ -95,6 +131,7 @@ object Protocol {
             downloaded = get(Regex("downloaded (yes|no)")) == "yes",
             dropped = get(Regex("dropped (\\d+)"))?.toInt() ?: 0,
             link = link,
+            damaged = "damaged" in fields,
         )
     }
 
@@ -199,6 +236,79 @@ object Protocol {
         val m = SWIM_END.find(line) ?: return null
         val g = m.groupValues
         return SwimLine.End(g[1].toInt(), g[2].toInt(), m.groups[3]?.value?.toDouble(), g[4].toLong(), m.groups[5] != null)
+    }
+
+    /* The clock, temp and report commands. Report lines are formatted in
+     * firmware/recording/bringup/src/logic/report_lines.c, the others in logic/clock_temp_fmt.c. */
+    private val CLOCK = Regex("^clock (\\d+|unset)$")
+    private val CLOCK_ERROR = Regex("^clock: (?:error, (.*)|(command not found))$")
+
+    /** The reply to `clock`, null for any other line. */
+    fun parseClockLine(line: String): ClockReply? {
+        CLOCK.find(line)?.let { return ClockReply(unix = it.groupValues[1].toLongOrNull()) }
+        val m = CLOCK_ERROR.find(line) ?: return null
+        return ClockReply(error = m.groups[1]?.value ?: m.groupValues[2])
+    }
+
+    private const val DEG = "(-?\\d+\\.\\d|\\?)"
+    private const val SENSOR = "$DEG C \\(start $DEG, end $DEG\\)"
+    private val TEMP = Regex("^temp imu $DEG C, chip $DEG C$")
+    private val REPORT_TEMP = Regex("^report temp imu $SENSOR, chip $SENSOR$")
+
+    /** The `temp` reply, null for any other line. */
+    fun parseTempLine(line: String): Temps? =
+        TEMP.find(line)?.let { Temps(it.groupValues[1].toDoubleOrNull(), it.groupValues[2].toDoubleOrNull()) }
+
+    private val REPORT = Regex(
+        "^report (\\d+): (time unknown|\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ), (complete|incomplete|in progress), " +
+            "(\\d+) lengths, (?:pool unset|(\\d+(?:\\.\\d)?) m)$",
+    )
+    private val REPORT_END = Regex("^report end (\\d+) reports, (?:(\\d+) free|full)$")
+
+    /** A line of `report list` (also the first of `report show`), null for any other line. */
+    fun parseReportListLine(line: String): ReportListLine? {
+        REPORT.find(line)?.let { m ->
+            val g = m.groupValues
+            return ReportListLine.Report(
+                number = g[1].toInt(), time = g[2].takeIf { it != "time unknown" }, status = g[3],
+                lengths = g[4].toInt(), metres = m.groups[5]?.value?.toDouble(),
+            )
+        }
+        val m = REPORT_END.find(line) ?: return null
+        val free = m.groups[2]?.value?.toInt()
+        return ReportListLine.End(m.groupValues[1].toInt(), free ?: 0, free == null)
+    }
+
+    /** The temperature line of `report show`, null for any other line. */
+    fun parseReportTempLine(line: String): ReportTemps? {
+        if (line == "report temp none") return ReportTemps(null, null)
+        val g = REPORT_TEMP.find(line)?.groupValues ?: return null
+        fun sensor(at: Int) =
+            if (g[at] == "?") null
+            else SensorTemp(g[at].toDoubleOrNull(), g[at + 1].toDoubleOrNull(), g[at + 2].toDoubleOrNull())
+        return ReportTemps(sensor(1), sensor(4))
+    }
+
+    private val REPORT_DELETED = Regex("^report (\\d+) deleted$")
+    private val REPORT_POOL = Regex("^report (\\d+) pool (?:unset|(\\d+(?:\\.\\d)?) m)$")
+    private val REPORT_ERROR = Regex("^report: (?:error, (.*)|(command not found))$")
+
+    /** The reply to `report delete` or `report pool`, or any report error; null for any other line. */
+    fun parseReportReply(line: String): ReportReply? {
+        if (line == "report deleted all") return ReportReply.DeletedAll
+        REPORT_DELETED.find(line)?.let { return ReportReply.Deleted(it.groupValues[1].toInt()) }
+        REPORT_POOL.find(line)?.let { return ReportReply.Pool(it.groupValues[1].toInt(), it.groups[2]?.value?.toDouble()) }
+        val m = REPORT_ERROR.find(line) ?: return null
+        return ReportReply.Error(m.groups[1]?.value ?: m.groupValues[2])
+    }
+
+    private val SWIM_SAVING = Regex("^swim (?:saving report (\\d+)|not saved, report storage (full|error))$")
+
+    /** The line `swim report` adds about saving the swim, null for any other line. */
+    fun parseSwimSaving(line: String): SwimSaving? {
+        val m = SWIM_SAVING.find(line) ?: return null
+        m.groups[1]?.let { return SwimSaving(SaveState.SAVING, it.value.toInt()) }
+        return SwimSaving(if (m.groupValues[2] == "full") SaveState.FULL else SaveState.ERROR, null)
     }
 
     private val ANSI = Regex("\u001B\\[[0-9;]*[A-Za-z]")

@@ -18,7 +18,14 @@ fun interface SwimShell {
 }
 
 /** A complete `swim report`. */
-data class SwimReport(val position: String, val pool: Double?, val lengths: List<SwimLine.Length>, val end: SwimLine.End)
+data class SwimReport(
+    val position: String,
+    val pool: Double?,
+    val lengths: List<SwimLine.Length>,
+    val end: SwimLine.End,
+    /** What `swim report` said about saving the swim, null without that line. */
+    val saving: SwimSaving? = null,
+)
 
 /* "swim: error, <reason>", or the shell's own reply from firmware without the command. */
 private val FAILED = Regex("^swim: (?:error, (.*)|(command not found))$")
@@ -43,18 +50,22 @@ private suspend fun ask(
     return lines
 }
 
+/** The report in these lines (they end at `swim end`), null when some are missing. */
+fun collectReport(lines: List<String>): SwimReport? {
+    val got = lines.mapNotNull(Protocol::parseSwimLine)
+    val position = got.filterIsInstance<SwimLine.Position>().firstOrNull() ?: return null
+    val pool = got.filterIsInstance<SwimLine.Pool>().firstOrNull() ?: return null
+    val lengths = got.filterIsInstance<SwimLine.Length>()
+    val end = got.lastOrNull() as? SwimLine.End ?: return null
+    if (lengths.size != end.lengths || lengths.withIndex().any { (i, l) -> l.n != i + 1 }) return null
+    return SwimReport(position.position, pool.metres, lengths, end, lines.firstNotNullOfOrNull(Protocol::parseSwimSaving))
+}
+
 /** `swim report`. Throws on a `swim: error` line, on silence before `swim end`, and when lines are
  *  missing. */
 suspend fun readSwimReport(shell: SwimShell): SwimReport {
-    val got = ask(shell, "swim report", { Protocol.parseSwimLine(it) is SwimLine.End }, ::swimQuiet).mapNotNull(Protocol::parseSwimLine)
-    val position = got.filterIsInstance<SwimLine.Position>().firstOrNull()
-    val pool = got.filterIsInstance<SwimLine.Pool>().firstOrNull()
-    val lengths = got.filterIsInstance<SwimLine.Length>()
-    val end = got.last() as SwimLine.End
-    if (position == null || pool == null || lengths.size != end.lengths || lengths.withIndex().any { (i, l) -> l.n != i + 1 }) {
-        throw Exception("the report arrived incomplete, refresh again")
-    }
-    return SwimReport(position.position, pool.metres, lengths, end)
+    val lines = ask(shell, "swim report", { Protocol.parseSwimLine(it) is SwimLine.End }, ::swimQuiet)
+    return collectReport(lines) ?: throw Exception("the report arrived incomplete, refresh again")
 }
 
 /* The command that asks a setting, or with [text] sets it first ("" sends [empty]). */
@@ -109,12 +120,13 @@ class BoardSwim(private val now: () -> Long = System::currentTimeMillis) {
         }
     }
 
-    /** Reads `swim report`. On any failure the previous report stays. */
-    suspend fun refresh(shell: SwimShell) {
+    /** Reads `swim report` and returns it. On any failure the previous report stays (null). */
+    suspend fun refresh(shell: SwimShell): SwimReport? {
         _state.update { it.copy(busy = true, note = "Reading the report…", error = null) }
         try {
             val report = readSwimReport(shell)
             _state.update { it.copy(report = report, readAt = now(), pool = report.pool, note = "") }
+            return report
         } catch (e: CancellationException) {
             _state.update { it.copy(note = previous(it)) }
             throw e
@@ -123,6 +135,7 @@ class BoardSwim(private val now: () -> Long = System::currentTimeMillis) {
         } finally {
             _state.update { it.copy(busy = false) }
         }
+        return null
     }
 
     private fun previous(s: SwimState) = if (s.report != null) "The table shows the previous report." else ""
@@ -191,12 +204,12 @@ fun positionText(report: SwimReport?): String = when (report?.position) {
     else -> "Position: ${report.position}"
 }
 
-/** The totals and warnings above the table; [readAt] is the time of day it was read. A head
+/** The totals and warnings above the table; [readAt], when given, is the time of day it was read. A head
  *  [position] adds that head counting is not tuned yet. */
-fun swimSummary(end: SwimLine.End, readAt: String, position: String? = null): String {
+fun swimSummary(end: SwimLine.End, readAt: String?, position: String? = null): String {
     var text = "${end.lengths} ${if (end.lengths == 1) "length" else "lengths"}, ${end.full} full"
     end.metres?.let { text += ", ${metresText(it, grouped = true)} m" }
-    text += ", read at $readAt."
+    text += if (readAt != null) ", read at $readAt." else "."
     if (end.dropped > 0) text += " ${String.format(Locale.US, "%,d", end.dropped)} samples dropped."
     if (end.truncated) text += " The report is truncated: some lengths may be missing or wrong."
     if (position == "head") text += " Head position: experimental, counts may be off."

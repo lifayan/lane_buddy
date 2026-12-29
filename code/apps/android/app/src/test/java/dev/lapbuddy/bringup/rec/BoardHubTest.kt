@@ -40,7 +40,9 @@ class BoardHubTest {
             r.putIfAbsent("label", listOf("label: none"))
             r.putIfAbsent("swim pool", listOf("swim pool unset"))
             r.putIfAbsent("swim rest", listOf("swim rest 15 s"))
-            t.answer = { r[it] ?: emptyList() }
+            r.putIfAbsent("report list", listOf("report end 0 reports, 256 free"))
+            r.putIfAbsent("temp", listOf("temp imu 24.1 C, chip 25.0 C"))
+            t.answer = { r[it] ?: if (it.startsWith("clock set ")) listOf("clock 1767000000") else emptyList() }
             transports[address] = t
         }
     }

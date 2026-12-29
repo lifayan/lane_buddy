@@ -35,6 +35,8 @@ data class CardState(
     val linkText: String? = null,
     /** Bumps whenever [BoardSession.live] changes, so the charts redraw. */
     val liveTick: Int = 0,
+    /** The temperatures while recording, else null. */
+    val temps: Temps? = null,
 )
 
 /** What the console shows for one board (as the old single-board screen did). */
@@ -69,6 +71,10 @@ class BoardSession(
     private val batteryMs: Long = 30_000,
     /** How long a command may go without a reply line. */
     private val replyMs: Long = 5_000,
+    private val tempMs: Long = 5_000,
+    /** How soon the saved reports are listed again while one is still "in progress". */
+    reportRetryMs: Long = 3_000,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val _card = MutableStateFlow(CardState())
     val card: StateFlow<CardState> = _card.asStateFlow()
@@ -80,12 +86,15 @@ class BoardSession(
     val live = LiveBuffer()
     private val swimCard = BoardSwim()
     val swim: StateFlow<SwimState> = swimCard.state
+    private val reportsCard = BoardReports(::onSwim, { recording }, reportRetryMs)
+    val reports: StateFlow<ReportsState> = reportsCard.state
 
     private val filter = ConsoleFilter()
     private var link: BoardLink? = null
     private var conn: CoroutineScope? = null
     private var pollJob: Job? = null
     private var liveJob: Job? = null
+    private var tempJob: Job? = null
     private var visible = true
 
     /** The phone's labels, set by the hub: for boards it can't reach and firmware without `label`. */
@@ -131,7 +140,7 @@ class BoardSession(
     /** Disconnects and stops everything; the card keeps its last battery and log. */
     fun close() {
         closeLink()
-        _card.update { it.copy(conn = ConnState.DISCONNECTED, status = null, linkText = null, busy = false) }
+        _card.update { it.copy(conn = ConnState.DISCONNECTED, status = null, linkText = null, busy = false, temps = null) }
     }
 
     private fun closeLink() {
@@ -140,12 +149,14 @@ class BoardSession(
         link = null
         conn = null
         stopPoll()
+        stopTemp()
         liveJob = null
     }
 
     private suspend fun onConnected(l: BoardLink) {
         try {
             l.ready()
+            setBoardClock(l) // first, so a recording started now has its time
             // A slow first status is shown as an error, but the battery and check list still come.
             try {
                 refresh()
@@ -159,6 +170,7 @@ class BoardSession(
             l.send("test") // the reply's check list fills the Console tab's chips
             swimCard.readPool(swimShell(l))
             swimCard.readRest(swimShell(l))
+            reportsCard.load()
             conn?.launch {
                 while (isActive) {
                     delay(batteryMs)
@@ -169,6 +181,17 @@ class BoardSession(
             throw e
         } catch (e: Exception) {
             showError(e.message)
+        }
+    }
+
+    private suspend fun setBoardClock(l: BoardLink) {
+        try {
+            setClock(swimShell(l), now())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            boardLog.line("could not set the board's clock: ${e.message}")
+            publishLog()
         }
     }
 
@@ -183,8 +206,13 @@ class BoardSession(
         val lines = l.command("rec info", quietMs = replyMs)
         val s = lines.firstNotNullOfOrNull(Protocol::parseStatus)
         lines.firstNotNullOfOrNull(Protocol::parseError)?.let { showError("The board says: $it.") }
+        val before = _card.value.status?.state
         if (s != null) _card.update { it.copy(status = s, linkText = s.link ?: it.linkText) }
         syncPoll()
+        // a recording began or ended: the board's saved reports changed with it
+        if (s != null && before != null && (before == RecState.RECORDING) != (s.state == RecState.RECORDING)) {
+            reportsCard.load()
+        }
         return s
     }
 
@@ -196,6 +224,7 @@ class BoardSession(
 
     /** While recording and on screen: `rec info` every [pollMs] and the live loop. */
     private fun syncPoll() {
+        syncTemp()
         val want = recording && visible
         val c = conn
         if (!want || c == null) {
@@ -220,6 +249,46 @@ class BoardSession(
         pollJob = null
         filter.pollRunning = false
         j?.cancel()
+    }
+
+    /* The temperature, shown while recording. */
+    private fun syncTemp() {
+        val c = conn
+        if (recording && visible && c != null) {
+            if (tempJob == null) {
+                tempJob = c.launch {
+                    while (isActive) {
+                        readBoardTemp()
+                        delay(tempMs)
+                    }
+                }
+            }
+        } else {
+            stopTemp()
+            if (!recording) _card.update { it.copy(temps = null) }
+        }
+    }
+
+    private fun stopTemp() {
+        val j = tempJob
+        tempJob = null
+        filter.tempBusy = false
+        j?.cancel()
+    }
+
+    private suspend fun readBoardTemp() {
+        val l = link ?: return
+        filter.tempBusy = true
+        try {
+            val temps = readTemp(swimShell(l))
+            if (temps != null && recording) _card.update { it.copy(temps = temps) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // a slow reply or a lost link: the next reading tries again
+        } finally {
+            filter.tempBusy = false
+        }
     }
 
     /* Asks for the newest samples back to back (each reply carries what arrived since the last). */
@@ -343,14 +412,29 @@ class BoardSession(
         return conn?.launch(start = CoroutineStart.UNDISPATCHED) { block(swimShell(l)) }
     }
 
-    /** Reads `swim report` into [swim]; null if not connected or one is already being read. */
-    fun readSwimReport(): Job? = if (swim.value.busy) null else onSwim { swimCard.refresh(it) }
+    /** Reads `swim report` into [swim]; null if not connected, one is already being read, or the
+     *  recording is damaged. */
+    fun readSwimReport(): Job? =
+        if (swim.value.busy || _card.value.status?.damaged == true) null
+        else onSwim { shell -> swimCard.refresh(shell)?.let { reportsCard.setSaving(it.saving?.state) } }
 
     /** Stores the pool length on the board ("" forgets it). */
     fun setPool(text: String): Job? = onSwim { swimCard.setPool(it, text) }
 
     /** Stores the turn rest threshold on the board ("" is the default). */
     fun setRest(text: String): Job? = onSwim { swimCard.setRest(it, text) }
+
+    /* ---------- saved reports ---------- */
+
+    /* Each returns null if not connected. */
+    fun refreshReports(): Job? = reportsCard.load()
+    fun openReport(number: Int): Job? = reportsCard.open(number)
+    fun closeReport() = reportsCard.close()
+    fun deleteReport(number: Int): Job? = reportsCard.delete(number)
+    fun deleteAllReports(): Job? = reportsCard.deleteAll()
+
+    /** Stores the opened report's pool length ("" forgets it). */
+    fun setReportPool(text: String): Job? = reportsCard.setPool(text)
 
     /* ---------- actions ---------- */
 

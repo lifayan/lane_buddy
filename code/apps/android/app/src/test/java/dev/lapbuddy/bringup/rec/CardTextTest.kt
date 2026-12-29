@@ -1,6 +1,8 @@
 package dev.lapbuddy.bringup.rec
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -73,5 +75,15 @@ class CardTextTest {
             "Turn off XIAO-F89D? Its recording will be stopped and saved.\n\nPress its USR button or shake it hard to turn it on again.",
             powerOffQuestion("XIAO-F89D", recording = true),
         )
+    }
+
+    @Test
+    fun a_damaged_recording_only_asks_for_erase() {
+        val damaged = st(RecState.INCOMPLETE, 0, 104).copy(damaged = true)
+        assertEquals("Recording damaged — erase needed.", statusText(damaged))
+        assertFalse(notDownloaded(damaged))
+        assertTrue(notDownloaded(st(RecState.STORED, 10, 104, 0.1)))
+        assertFalse(notDownloaded(st(RecState.STORED, 10, 104, 0.1, downloaded = true)))
+        assertFalse(notDownloaded(st(RecState.IDLE, 0)))
     }
 }

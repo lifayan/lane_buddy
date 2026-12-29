@@ -53,7 +53,7 @@ class ProtocolTest {
 
     @Test
     fun status() {
-        for (c in section("status")) {
+        for (c in section("status") + section("damaged")) {
             val line = c.getString("line")
             val got = Protocol.parseStatus(line)
             if (c.isNull("want")) {
@@ -73,6 +73,7 @@ class ProtocolTest {
                     "downloaded" -> got!!.downloaded
                     "dropped" -> got!!.dropped
                     "link" -> got!!.link
+                    "damaged" -> got!!.damaged
                     else -> fail("unknown field $key")
                 }
                 if (w is Number && g is Number) assertEquals("$line: $key", w.toDouble(), g.toDouble(), 1e-9)
@@ -193,6 +194,66 @@ class ProtocolTest {
             assertEquals(c.getString("raw"), c.getString("want"), Protocol.cleanLine(c.getString("raw")))
         }
     }
+
+    /* Each case's parse result against its `want`, built by [expected] (null stays null). */
+    private fun check(name: String, expected: (JSONObject) -> Any, parse: (String) -> Any?) {
+        for (c in section(name)) {
+            val line = c.getString("line")
+            assertEquals(line, if (c.isNull("want")) null else expected(c.getJSONObject("want")), parse(line))
+        }
+    }
+
+    private fun JSONObject.doubleOrNull(key: String): Double? = if (isNull(key)) null else getDouble(key)
+
+    @Test
+    fun clock() = check("clock", { w ->
+        ClockReply(
+            unix = if (w.isNull("unix")) null else w.getLong("unix"),
+            error = w.optNullable("error") as String?,
+        )
+    }, Protocol::parseClockLine)
+
+    @Test
+    fun temp() = check("temp", { Temps(it.doubleOrNull("imu"), it.doubleOrNull("chip")) }, Protocol::parseTempLine)
+
+    @Test
+    fun reportList() = check("reportList", { w ->
+        if (w.getString("kind") == "end") {
+            ReportListLine.End(w.getInt("count"), w.getInt("free"), w.getBoolean("full"))
+        } else {
+            ReportListLine.Report(
+                w.getInt("number"), w.optNullable("time") as String?, w.getString("status"), w.getInt("lengths"),
+                w.doubleOrNull("metres"),
+            )
+        }
+    }, Protocol::parseReportListLine)
+
+    @Test
+    fun reportTemp() = check("reportTemp", { w ->
+        fun sensor(key: String) = if (w.isNull(key)) null else w.getJSONObject(key).let {
+            SensorTemp(it.doubleOrNull("median"), it.doubleOrNull("start"), it.doubleOrNull("end"))
+        }
+        ReportTemps(sensor("imu"), sensor("chip"))
+    }, Protocol::parseReportTempLine)
+
+    @Test
+    fun reportReply() = check("reportReply", { w ->
+        when (val kind = w.getString("kind")) {
+            "deleted" -> ReportReply.Deleted(w.getInt("number"))
+            "deletedAll" -> ReportReply.DeletedAll
+            "pool" -> ReportReply.Pool(w.getInt("number"), w.doubleOrNull("metres"))
+            "error" -> ReportReply.Error(w.getString("reason"))
+            else -> error("unknown kind $kind")
+        }
+    }, Protocol::parseReportReply)
+
+    @Test
+    fun swimSaving() = check("swimSaving", { w ->
+        SwimSaving(
+            SaveState.valueOf(w.getString("state").uppercase()),
+            if (w.isNull("number")) null else w.getInt("number"),
+        )
+    }, Protocol::parseSwimSaving)
 
     @Test
     fun echo_is_not_a_reply() {

@@ -43,6 +43,8 @@ import dev.lapbuddy.bringup.rec.RecState
 import dev.lapbuddy.bringup.rec.StartResult
 import dev.lapbuddy.bringup.rec.batteryText
 import dev.lapbuddy.bringup.rec.elapsedText
+import dev.lapbuddy.bringup.rec.liveTempText
+import dev.lapbuddy.bringup.rec.notDownloaded
 import dev.lapbuddy.bringup.rec.powerOffQuestion
 import dev.lapbuddy.bringup.rec.statusText
 import kotlinx.coroutines.delay
@@ -138,6 +140,7 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
             if (on) {
                 Text(if (st == null) "Asking the board…" else statusText(st))
                 st?.let { elapsedText(it, rate) }?.let { Text(it, color = RECORDING_RED, fontWeight = FontWeight.Bold) }
+                if (recording) card.temps?.let { Text(liveTempText(it), style = MaterialTheme.typography.bodySmall) }
             }
             if (recording) {
                 LiveChart(s.live, card.liveTick, offset = 0, unit = "m/s²", minSpan = 4f, label = "Acceleration")
@@ -189,7 +192,7 @@ private suspend fun powerOff(s: BoardSession, title: String, recording: Boolean,
 
 private suspend fun delete(s: BoardSession, title: String, asker: Asker) {
     val st = s.card.value.status ?: return
-    val held = !st.downloaded && st.state != RecState.IDLE
+    val held = notDownloaded(st)
     val text = "Delete the recording on $title?" + if (held) " It has not been downloaded." else ""
     if (!asker.ask(text, if (held) "Delete anyway" else "Delete")) return
     s.action { s.delete() }

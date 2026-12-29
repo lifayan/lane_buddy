@@ -51,7 +51,7 @@ import kotlinx.coroutines.flow.flowOf
 
 /** The Swims tab: the swim report of every connected board. */
 @Composable
-fun SwimsScreen(hub: BoardHub) {
+fun SwimsScreen(hub: BoardHub, asker: Asker) {
     val sessions by hub.sessions.collectAsState()
     val cards by remember(sessions) {
         if (sessions.isEmpty()) flowOf(emptyList()) else combine(sessions.map { it.card }) { it.toList() }
@@ -68,7 +68,7 @@ fun SwimsScreen(hub: BoardHub) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(on, key = { it.address }) { SwimSection(hub, it) }
+            items(on, key = { it.address }) { SwimSection(hub, it, asker) }
         }
     }
 }
@@ -120,12 +120,13 @@ private fun SettingField(setting: BoardSetting, value: Double?, label: String, e
     )
 }
 
-/** One board: its name and label, detected position, pool length, rest time, Refresh and the
- *  report. */
+/** One board: its name and label, detected position, pool length, rest time, Refresh, the
+ *  report and the saved reports. */
 @Composable
-private fun SwimSection(hub: BoardHub, s: BoardSession) {
+private fun SwimSection(hub: BoardHub, s: BoardSession, asker: Asker) {
     val card by s.card.collectAsState() // the title follows the label
     val swim by s.swim.collectAsState()
+    val damaged = card.status?.damaged == true // nothing to recompute a report from
     val title = remember(card.boardLabel, card.labelEdits) { hub.title(s) }
     val pool = remember(s) { BoardSetting({ s.swim.value.pool }, s::setPool) }
     val rest = remember(s) { BoardSetting({ s.swim.value.rest }, s::setRest) }
@@ -152,20 +153,23 @@ private fun SwimSection(hub: BoardHub, s: BoardSession) {
                     focus.clearFocus()
                     s.readSwimReport()
                 },
-                enabled = !swim.busy,
+                enabled = !swim.busy && !damaged,
             ) { Text("Refresh") }
+            if (damaged) Text("Recording damaged — erase needed.", color = MaterialTheme.colorScheme.error)
             if (swim.note.isNotEmpty()) Text(swim.note, style = MaterialTheme.typography.bodySmall)
             swim.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             swim.report?.let { report ->
                 Text(swimSummary(report.end, DateFormat.getTimeInstance().format(Date(swim.readAt)), report.position))
                 if (report.lengths.isNotEmpty()) SwimTable(report)
             }
+            HorizontalDivider()
+            SavedReportsSection(hub, s, title, asker)
         }
     }
 }
 
 @Composable
-private fun SwimTable(report: SwimReport) {
+internal fun SwimTable(report: SwimReport) {
     val columns = swimColumns(report.position)
     Column(Modifier.horizontalScroll(rememberScrollState())) {
         Row {

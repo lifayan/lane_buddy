@@ -25,6 +25,9 @@ class BoardSessionTest {
         replies.putIfAbsent("label", listOf("label: none"))
         replies.putIfAbsent("swim pool", listOf("swim pool unset"))
         replies.putIfAbsent("swim rest", listOf("swim rest 15 s"))
+        replies.putIfAbsent("clock set 1767000000", listOf("clock 1767000000"))
+        replies.putIfAbsent("report list", listOf("report end 0 reports, 256 free"))
+        replies.putIfAbsent("temp", listOf("temp imu 24.1 C, chip 25.0 C"))
         answer = { replies[it] ?: emptyList() }
     }
 
@@ -33,10 +36,15 @@ class BoardSessionTest {
         pollMs: Long = 60_000,
         replyMs: Long = 5_000,
         labels: Labels = MemoryLabels(),
+        tempMs: Long = 60_000,
+        retryMs: Long = 60_000,
         block: suspend CoroutineScope.(BoardSession) -> Unit,
     ) = runBlocking {
         val scope = CoroutineScope(coroutineContext + Job())
-        val s = BoardSession("XIAO-F89D", "AA:BB", { t }, scope, { 104 }, pollMs = pollMs, batteryMs = 60_000, replyMs = replyMs)
+        val s = BoardSession(
+            "XIAO-F89D", "AA:BB", { t }, scope, { 104 }, pollMs = pollMs, batteryMs = 60_000, replyMs = replyMs,
+            tempMs = tempMs, reportRetryMs = retryMs, now = { 1_767_000_000_000 },
+        )
         s.labels = labels
         try {
             s.open()
@@ -55,7 +63,7 @@ class BoardSessionTest {
     fun connect_reads_status_then_battery() {
         val t = board(mutableMapOf("rec info" to listOf(idle), "test battery" to listOf("[PASS] battery  4.10 V"), "test" to listOf("checks: imu ble")))
         withSession(t) { s ->
-            assertEquals(listOf("rec info", "label", "test battery", "test", "swim pool", "swim rest"), t.sent())
+            assertEquals(connectCommands, t.sent())
             assertEquals(RecState.IDLE, s.card.value.status!!.state)
             assertEquals(4.1, s.card.value.battery!!.volts!!, 1e-9)
             assertEquals(ConnState.CONNECTED, s.card.value.conn)
@@ -182,7 +190,7 @@ class BoardSessionTest {
         val t = board(mutableMapOf("test" to listOf("checks: imu ble")))
         withSession(t, replyMs = 200) { s ->
             delay(400)
-            assertEquals(listOf("rec info", "label", "test battery", "test", "swim pool", "swim rest"), t.sent())
+            assertEquals(connectCommands, t.sent())
             assertEquals("no reply to 'rec info'", s.card.value.error)
             assertEquals(3.9, s.card.value.battery!!.volts!!, 1e-9)
         }
@@ -385,6 +393,207 @@ class BoardSessionTest {
             s.powerOff()
             delay(100)
             assertEquals("power off", t.sent().last())
+        }
+    }
+
+    private val connectCommands =
+        listOf("clock set 1767000000", "rec info", "label", "test battery", "test", "swim pool", "swim rest", "report list")
+
+    private val row7 = "report 7: 2026-12-29T09:31:00Z, complete, 1 lengths, 50 m"
+    private val going = "report 7: 2026-12-29T09:31:00Z, in progress, 1 lengths, 50 m"
+    private val one = "report end 1 reports, 240 free"
+    private val temps = "report temp none"
+    private val shown get() = listOf(row7, temps) + report
+
+    /** The connected board's replies with report 7 saved. */
+    private fun saved() = mutableMapOf(
+        "rec info" to listOf(idle),
+        "report list" to listOf(row7, one),
+        "report show 7" to shown,
+    )
+
+    @Test
+    fun a_clock_the_board_refuses_is_logged_and_connecting_goes_on() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "clock set 1767000000" to listOf("clock: command not found")))
+        withSession(t) { s ->
+            assertEquals(connectCommands, t.sent())
+            assertNull(s.card.value.error)
+            assertTrue(s.log.value.console.any { it == "could not set the board's clock: command not found" })
+        }
+    }
+
+    @Test
+    fun a_saved_report_is_listed_opened_and_deleted() {
+        val replies = saved()
+        val t = board(replies)
+        withSession(t) { s ->
+            assertEquals(listOf(7), s.reports.value.reports!!.map { it.number })
+            s.openReport(7)!!.join()
+            assertEquals(1, s.reports.value.opened!!.report.lengths.size)
+            replies["report delete 7"] = listOf("report 7 deleted")
+            replies["report list"] = listOf("report end 0 reports, 241 free")
+            s.deleteReport(7)!!.join()
+            assertNull(s.reports.value.opened)
+            assertEquals(emptyList<Any>(), s.reports.value.reports)
+            assertNull(s.reports.value.error)
+            assertFalse(s.reports.value.busy)
+            assertEquals(listOf("report show 7", "report delete 7", "report list"), t.sent().takeLast(3))
+        }
+    }
+
+    @Test
+    fun delete_all_empties_the_list() {
+        val replies = saved()
+        val t = board(replies)
+        withSession(t) { s ->
+            replies["report delete all"] = listOf("report deleted all")
+            replies["report list"] = listOf("report end 0 reports, 256 free")
+            s.deleteAllReports()!!.join()
+            assertEquals(emptyList<Any>(), s.reports.value.reports)
+            assertEquals("", s.reports.value.note)
+        }
+    }
+
+    @Test
+    fun a_failed_reload_after_a_delete_or_pool_change_does_not_say_the_change_failed() {
+        val replies = saved()
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            replies["report pool 7 25"] = listOf("report 7 pool 25 m")
+            replies["report show 7"] = listOf("report: error, flash error (-5)")
+            s.setReportPool("25")!!.join()
+            assertEquals("Could not open the report: flash error (-5).", s.reports.value.error)
+            assertEquals(25.0, s.reports.value.opened!!.report.pool!!, 0.0)
+            replies["report delete 7"] = listOf("report 7 deleted")
+            replies["report list"] = listOf("report: error, flash error (-5)")
+            s.deleteReport(7)!!.join()
+            assertEquals("Could not read the saved reports: flash error (-5).", s.reports.value.error)
+            assertNull(s.reports.value.opened)
+        }
+    }
+
+    @Test
+    fun a_refused_report_pool_keeps_the_report() {
+        val replies = saved()
+        replies["report pool 7 200"] = listOf("report: error, pool must be 5 to 100 m, or off")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            s.setReportPool("200")!!.join()
+            assertEquals("Could not set the pool length: pool must be 5 to 100 m, or off.", s.reports.value.error)
+            assertEquals(50.0, s.reports.value.opened!!.report.pool!!, 0.0)
+        }
+    }
+
+    @Test
+    fun a_changed_report_offers_a_reload() {
+        val replies = saved()
+        replies["report show 7"] = listOf("report: error, report changed, run report show again")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            assertEquals(7, s.reports.value.changed)
+            assertEquals("Could not open the report: report changed, run report show again.", s.reports.value.error)
+            replies["report show 7"] = shown
+            s.openReport(7)!!.join()
+            assertNull(s.reports.value.changed)
+            assertNull(s.reports.value.error)
+        }
+    }
+
+    @Test
+    fun a_report_in_progress_is_listed_again_and_the_opened_one_refreshed_when_finished() {
+        val replies = saved()
+        replies["report list"] = listOf(going, one)
+        replies["report show 7"] = listOf(going, temps) + report
+        val t = board(replies)
+        withSession(t, retryMs = 200) { s ->
+            s.openReport(7)!!.join()
+            assertEquals("in progress", s.reports.value.opened!!.info.status)
+            replies["report list"] = listOf(row7, one)
+            replies["report show 7"] = shown
+            delay(600)
+            assertEquals("complete", s.reports.value.reports!!.single().status)
+            assertEquals("complete", s.reports.value.opened!!.info.status)
+            val lists = t.sent().count { it == "report list" }
+            delay(500)
+            assertEquals(lists, t.sent().count { it == "report list" }) // nothing left to wait for
+        }
+    }
+
+    @Test
+    fun the_list_is_read_again_when_a_recording_starts_and_ends() {
+        val replies = mutableMapOf("rec info" to listOf(idle), "rec live 0" to listOf("rec: error, not recording"))
+        val t = board(replies)
+        withSession(t) { s ->
+            fun lists() = t.sent().count { it == "report list" }
+            assertEquals(1, lists())
+            replies["rec info"] = listOf(recording)
+            s.refresh()
+            delay(100)
+            assertEquals(2, lists())
+            s.refresh()
+            delay(100)
+            assertEquals(2, lists())
+            replies["rec info"] = listOf(idle)
+            s.refresh()
+            delay(100)
+            assertEquals(3, lists())
+        }
+    }
+
+    @Test
+    fun a_swim_that_is_not_saved_warns_until_there_is_room() {
+        val replies = mutableMapOf(
+            "rec info" to listOf(idle),
+            "report list" to listOf("report end 0 reports, full"),
+            "swim report" to listOf(report[0], report[1], "swim not saved, report storage full", length1, report[3]),
+        )
+        val t = board(replies)
+        withSession(t) { s ->
+            s.readSwimReport()!!.join()
+            assertEquals(SaveState.FULL, s.reports.value.saving)
+            replies["report list"] = listOf("report end 0 reports, 256 free")
+            s.refreshReports()!!.join()
+            assertNull(s.reports.value.warning)
+        }
+    }
+
+    @Test
+    fun temperature_is_read_only_while_recording() {
+        val replies = mutableMapOf(
+            "rec info" to listOf(idle),
+            "rec live 0" to listOf("rec: error, not recording"),
+            "temp" to listOf("temp imu 24.1 C, chip 25.0 C"),
+        )
+        val t = board(replies)
+        withSession(t, tempMs = 100) { s ->
+            fun reads() = t.sent().count { it == "temp" }
+            delay(300)
+            assertEquals(0, reads())
+            replies["rec info"] = listOf(recording)
+            s.refresh()
+            delay(350)
+            assertTrue("${reads()}", reads() >= 3)
+            assertEquals(Temps(24.1, 25.0), s.card.value.temps)
+            assertFalse(s.log.value.console.any { it.startsWith("temp ") || it == "$ temp" })
+            replies["rec info"] = listOf(idle)
+            s.refresh()
+            val after = reads()
+            delay(300)
+            assertEquals(after, reads())
+            assertNull(s.card.value.temps)
+        }
+    }
+
+    @Test
+    fun a_damaged_recording_is_not_recomputed() {
+        val t = board(mutableMapOf("rec info" to listOf("rec: stored (incomplete), 0 samples, 104 Hz, damaged, erase needed")))
+        withSession(t) { s ->
+            assertTrue(s.card.value.status!!.damaged)
+            assertNull(s.readSwimReport())
+            assertFalse("swim report" in t.sent())
         }
     }
 }

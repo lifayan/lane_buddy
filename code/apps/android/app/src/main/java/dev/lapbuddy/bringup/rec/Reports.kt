@@ -1,0 +1,273 @@
+package dev.lapbuddy.bringup.rec
+
+import dev.lapbuddy.bringup.ble.LinkClosed
+import java.text.DateFormat
+import java.time.Instant
+import java.util.Date
+import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+// The board's saved swim reports (`report list|show|delete|pool`), its clock and temperature: the
+// commands, and what a board's "Saved reports" section shows. The same rules and wording as
+// code/bt-web/js/reports.js. Line formats are in Protocol.
+
+private const val QUIET_MS = 10_000L
+private const val DELETE_QUIET_MS = 60_000L // "delete all" erases sector by sector before it answers
+private const val CLOCK_QUIET_MS = 3_000L
+private const val RETRIES = 20
+private const val IN_PROGRESS = "in progress"
+private val NUMBER = Regex("^[0-9]+(\\.[0-9]+)?$")
+
+/** `report list`: [full] when no new swim can be saved. */
+data class ReportList(val reports: List<ReportListLine.Report>, val full: Boolean)
+
+/** `report show <n>`: its list line, its temperatures and the report as `swim report` gives it. */
+data class OpenedReport(val info: ReportListLine.Report, val temp: ReportTemps, val report: SwimReport)
+
+/* The reply lines up to the one isLast accepts, or the board's `report: error` thrown. */
+private suspend fun ask(shell: SwimShell, text: String, quiet: Long = QUIET_MS, isLast: (String) -> Boolean): List<String> {
+    val lines = shell.command(text, { isLast(it) || Protocol.parseReportReply(it) is ReportReply.Error }, { quiet })
+    (Protocol.parseReportReply(lines.last()) as? ReportReply.Error)?.let { throw Exception(it.reason) }
+    return lines
+}
+
+suspend fun readReportList(shell: SwimShell): ReportList {
+    val got = ask(shell, "report list") { Protocol.parseReportListLine(it) is ReportListLine.End }
+        .mapNotNull(Protocol::parseReportListLine)
+    val reports = got.filterIsInstance<ReportListLine.Report>()
+    val end = got.last() as ReportListLine.End
+    if (reports.size != end.count) throw Exception("the list arrived incomplete, refresh it again")
+    return ReportList(reports, end.full)
+}
+
+suspend fun readSavedReport(shell: SwimShell, number: Int): OpenedReport {
+    val lines = ask(shell, "report show $number") { Protocol.parseSwimLine(it) is SwimLine.End }
+    val info = lines.firstNotNullOfOrNull { line ->
+        (Protocol.parseReportListLine(line) as? ReportListLine.Report)?.takeIf { it.number == number }
+    }
+    val temp = lines.firstNotNullOfOrNull(Protocol::parseReportTempLine)
+    val report = collectReport(lines)
+    if (info == null || temp == null || report == null) throw Exception("the report arrived incomplete, open it again")
+    return OpenedReport(info, temp, report)
+}
+
+suspend fun deleteReport(shell: SwimShell, number: Int) {
+    ask(shell, "report delete $number", DELETE_QUIET_MS) { Protocol.parseReportReply(it) is ReportReply.Deleted }
+}
+
+/** Deletes every report that is not being recorded. */
+suspend fun deleteAllReports(shell: SwimShell) {
+    ask(shell, "report delete all", DELETE_QUIET_MS) { Protocol.parseReportReply(it) == ReportReply.DeletedAll }
+}
+
+/** Sets a saved report's pool ("" forgets it); returns the metres the board holds. */
+suspend fun setReportPool(shell: SwimShell, number: Int, text: String): Double? {
+    val value = text.trim()
+    if (value.isNotEmpty() && !NUMBER.matches(value)) throw Exception("the pool length must be a number of metres")
+    val lines = ask(shell, "report pool $number ${value.ifEmpty { "off" }}") {
+        Protocol.parseReportReply(it) is ReportReply.Pool
+    }
+    return (Protocol.parseReportReply(lines.last()) as ReportReply.Pool).metres
+}
+
+/** Sets the board's clock to [now], in ms since 1970. */
+suspend fun setClock(shell: SwimShell, now: Long) {
+    val lines = shell.command("clock set ${now / 1000}", { Protocol.parseClockLine(it) != null }, { CLOCK_QUIET_MS })
+    Protocol.parseClockLine(lines.last())?.error?.let { throw Exception(it) }
+}
+
+/** `temp`; null for firmware without the command. */
+suspend fun readTemp(shell: SwimShell): Temps? {
+    val lines = shell.command("temp", { Protocol.parseTempLine(it) != null || it.startsWith("temp: ") }, { CLOCK_QUIET_MS })
+    return Protocol.parseTempLine(lines.last())
+}
+
+/* ---------- texts ---------- */
+
+private fun degrees(c: Double?) = if (c == null) "?" else String.format(Locale.US, "%.1f", c)
+
+/** The live temperature while recording. */
+fun liveTempText(t: Temps): String = "Temperature: IMU ${degrees(t.imu)} °C, chip ${degrees(t.chip)} °C"
+
+/** A saved report's temperatures. */
+fun tempText(t: ReportTemps): String {
+    fun sensor(name: String, s: SensorTemp) =
+        "$name ${degrees(s.median)} °C (start ${degrees(s.start)}, end ${degrees(s.end)})"
+    val parts = listOfNotNull(t.imu?.let { sensor("IMU", it) }, t.chip?.let { sensor("Chip", it) })
+    return if (parts.isEmpty()) "No temperatures saved." else parts.joinToString(" · ") + "."
+}
+
+/** A report's start in local time. */
+fun whenText(time: String?): String {
+    if (time == null) return "time unknown"
+    val at = runCatching { Instant.parse(time).toEpochMilli() }.getOrNull() ?: return time
+    return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(at))
+}
+
+/* ---------- the section ---------- */
+
+/** What one board's saved reports section shows. */
+data class ReportsState(
+    /** The last complete list, null until one is read. */
+    val reports: List<ReportListLine.Report>? = null,
+    val full: Boolean = false,
+    /** What the last `swim report` said about saving. */
+    val saving: SaveState? = null,
+    val opened: OpenedReport? = null,
+    /** The report that changed while being read, to offer a reload of. */
+    val changed: Int? = null,
+    /** A command is queued or running. */
+    val busy: Boolean = false,
+    val note: String = "",
+    val error: String? = null,
+) {
+    val warning: String?
+        get() = when {
+            full || saving == SaveState.FULL -> "Report storage full — delete some reports"
+            saving == SaveState.ERROR -> "Report not saved (storage error)"
+            else -> null
+        }
+}
+
+/**
+ * One board's saved reports, kept for as long as its session. [run] starts a block on the current
+ * connection (null when not connected), so it ends with it; commands go one task at a time.
+ */
+class BoardReports(
+    private val run: (suspend (SwimShell) -> Unit) -> Job?,
+    private val recording: () -> Boolean,
+    private val retryMs: Long,
+) {
+    private val _state = MutableStateFlow(ReportsState())
+    val state: StateFlow<ReportsState> = _state.asStateFlow()
+    private val queue = Mutex()
+    private var pending = 0
+    private var retry: Job? = null
+    private var retries = 0
+
+    fun setSaving(saving: SaveState?) = _state.update { it.copy(saving = saving) }
+
+    /** Closes the opened report. */
+    fun close() = _state.update { it.copy(opened = null, changed = null) }
+
+    fun load(): Job? {
+        retry?.cancel() // only ever the wait, not a command
+        retry = null
+        return task { shell -> reload(shell) }
+    }
+
+    fun open(number: Int): Job? = task { shell ->
+        _state.update { it.copy(note = "Reading report $number…", changed = null) }
+        guard(OPEN_FAILED) { fetchReport(shell, number) }
+    }
+
+    fun delete(number: Int): Job? = task { shell ->
+        if (!guard("Could not delete the report") { deleteReport(shell, number) }) return@task
+        if (_state.value.opened?.info?.number == number) close()
+        reload(shell)
+    }
+
+    fun deleteAll(): Job? = task { shell ->
+        _state.update { it.copy(note = "Deleting…") }
+        if (guard("Could not delete the reports") { deleteAllReports(shell) }) close()
+        reload(shell) // some may be gone even when it failed
+    }
+
+    /** Sets the opened report's pool length. */
+    fun setPool(text: String): Job? {
+        val number = _state.value.opened?.info?.number ?: return null
+        return task { shell ->
+            val set = guard("Could not set the pool length") {
+                val metres = setReportPool(shell, number, text)
+                _state.update { s -> s.copy(opened = s.opened?.let { it.copy(report = it.report.copy(pool = metres)) }) }
+            }
+            if (!set) return@task
+            guard(OPEN_FAILED) { fetchReport(shell, number) } // the distances changed
+            reload(shell)
+        }
+    }
+
+    private fun task(block: suspend (SwimShell) -> Unit): Job? = run { shell ->
+        pending++
+        _state.update { it.copy(busy = true) }
+        try {
+            queue.withLock {
+                _state.update { it.copy(error = null) }
+                block(shell)
+                _state.update { it.copy(note = "") }
+            }
+        } finally {
+            if (--pending == 0) _state.update { it.copy(busy = false, note = "") }
+        }
+    }
+
+    /* Runs [block]; false if it failed. The first failure of a task is the one shown; a lost link
+     * is the card's business. */
+    private suspend fun guard(failed: String, block: suspend () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: LinkClosed) {
+        false
+    } catch (e: Exception) {
+        _state.update { it.copy(error = it.error ?: "$failed: ${e.message}.") }
+        false
+    }
+
+    private suspend fun fetchReport(shell: SwimShell, number: Int) {
+        try {
+            val opened = readSavedReport(shell, number)
+            _state.update { it.copy(opened = opened, changed = null) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.message.orEmpty().startsWith("report changed")) _state.update { it.copy(changed = number) }
+            throw e
+        }
+    }
+
+    /* The list, then what follows from it. */
+    private suspend fun reload(shell: SwimShell) {
+        guard("Could not read the saved reports") {
+            val list = readReportList(shell)
+            val opened = _state.value.opened
+            val listed = list.reports.find { it.number == opened?.info?.number }
+            _state.update {
+                it.copy(
+                    reports = list.reports,
+                    full = list.full,
+                    saving = if (!list.full && it.saving == SaveState.FULL) null else it.saving, // there is room again
+                )
+            }
+            if (opened != null && listed == null) close()
+            // opened while it was being written: read it again now that it is whole
+            if (opened?.info?.status == IN_PROGRESS && listed != null && listed.status != IN_PROGRESS) {
+                guard(OPEN_FAILED) { fetchReport(shell, listed.number) }
+            }
+            // a swim just stopped is "in progress" until the board has settled it
+            if (list.reports.none { it.status == IN_PROGRESS }) {
+                retries = 0
+            } else if (!recording() && retries++ < RETRIES) {
+                retry?.cancel()
+                retry = run {
+                    delay(retryMs)
+                    retry = null
+                    load()
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val OPEN_FAILED = "Could not open the report"
+    }
+}

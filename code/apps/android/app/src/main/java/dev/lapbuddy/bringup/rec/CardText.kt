@@ -29,6 +29,7 @@ fun count(n: Int): String = String.format(Locale.US, "%,d", n)
 
 /** The card's one-line description of what the board holds. */
 fun statusText(s: RecStatus): String {
+    if (s.damaged) return "Recording damaged — erase needed."
     val bytes = s.samples.toLong() * Protocol.SAMPLE_SIZE
     var text = when (s.state) {
         RecState.IDLE -> "Nothing recorded."
@@ -43,6 +44,9 @@ fun statusText(s: RecStatus): String {
     if (s.dropped > 0) text += " ${count(s.dropped)} samples dropped."
     return text
 }
+
+/** The board holds a recording that would be lost by deleting it. */
+fun notDownloaded(s: RecStatus): Boolean = !s.downloaded && !s.damaged && s.state != RecState.IDLE
 
 /** "4:12 recorded (15:58 max)" while recording, null otherwise. */
 fun elapsedText(s: RecStatus, fallbackRate: Int): String? {
