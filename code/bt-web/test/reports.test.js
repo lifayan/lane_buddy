@@ -1,0 +1,123 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  readReportList, readSavedReport, deleteReport, setReportPool, setClock, readTemp,
+  whenText, tempText, storageWarning, isChanged,
+} from '../js/reports.js';
+import { readSwimReport } from '../js/swim.js';
+
+/** As in swim.test.js: replies up to the first line isDone accepts, else rejects. */
+function shellWith(lines) {
+  const sent = [];
+  return {
+    sent,
+    async command(text, isDone) {
+      sent.push(text);
+      const end = lines.findIndex(isDone);
+      if (end < 0) throw new Error(`no reply to '${text}'`);
+      return lines.slice(0, end + 1);
+    },
+  };
+}
+
+const R7 = 'report 7: 2026-12-29T09:31:00Z, complete, 2 lengths, 100 m';
+const TEMP = 'report temp none';
+const BODY = [
+  'swim position wrist',
+  'swim pool 50 m',
+  'swim len 1: set 1, 180.7 s, 65.7 s, 74 strokes, full, stops 0, stroke freestyle, 50 m',
+  'swim len 2: set 1, 255.6 s, 86.9 s, 80 strokes, full, stops 1, stroke freestyle, 50 m',
+];
+const END = 'swim end 2 lengths, 2 full, 100 m, dropped 0';
+
+test('report list is collected up to report end', async () => {
+  const shell = shellWith(['$ report list', R7, 'report 8: time unknown, incomplete, 1 lengths, pool unset',
+    'swim: length 3 done', 'report end 2 reports, full', 'later']);
+  const r = await readReportList(shell);
+  assert.deepEqual(shell.sent, ['report list']);
+  assert.deepEqual(r.reports.map((x) => x.number), [7, 8]);
+  assert.equal(r.full, true);
+});
+
+test('report list ends on an error line, and a missing line is noticed', async () => {
+  await assert.rejects(readReportList(shellWith(['report: error, flash error (-5)'])), /flash error \(-5\)/);
+  await assert.rejects(readReportList(shellWith(['report: command not found'])), /command not found/);
+  await assert.rejects(readReportList(shellWith([R7, 'report end 2 reports, 3 free'])), /incomplete/);
+});
+
+test('report show ends at swim end', async () => {
+  const shell = shellWith(['$ report show 7', R7, TEMP, ...BODY, END, 'later']);
+  const r = await readSavedReport(shell, 7);
+  assert.deepEqual(shell.sent, ['report show 7']);
+  assert.equal(r.info.number, 7);
+  assert.deepEqual(r.temp, { imu: null, chip: null });
+  assert.equal(r.report.position, 'wrist');
+  assert.equal(r.report.lengths.length, 2);
+  assert.equal(r.report.end.metres, 100);
+});
+
+test('an error line ends report show', async () => {
+  const changed = shellWith([R7, TEMP, ...BODY.slice(0, 3), 'report: error, report changed, run report show again']);
+  await assert.rejects(readSavedReport(changed, 7), (e) => isChanged(e) && /report changed/.test(e.message));
+  await assert.rejects(readSavedReport(shellWith(['report: error, no report 9']), 9), /no report 9/);
+});
+
+test('report show with a line missing is not shown', async () => {
+  await assert.rejects(readSavedReport(shellWith([R7, TEMP, ...BODY.slice(0, 3), END]), 7), /incomplete/);
+  await assert.rejects(readSavedReport(shellWith([TEMP, ...BODY, END]), 7), /incomplete/);
+});
+
+test('delete and delete all', async () => {
+  const one = shellWith(['report 7 deleted']);
+  await deleteReport(one, 7);
+  assert.deepEqual(one.sent, ['report delete 7']);
+  const all = shellWith(['report deleted all']);
+  await deleteReport(all, 'all');
+  assert.deepEqual(all.sent, ['report delete all']);
+  await assert.rejects(deleteReport(shellWith(['report: error, report 7 is in progress']), 7), /in progress/);
+});
+
+test('the report pool is set and cleared; a refusal is an error', async () => {
+  const set = shellWith(['report 7 pool 25 m']);
+  assert.equal(await setReportPool(set, 7, ' 25 '), 25);
+  assert.deepEqual(set.sent, ['report pool 7 25']);
+  const off = shellWith(['report 7 pool unset']);
+  assert.equal(await setReportPool(off, 7, ''), null);
+  assert.deepEqual(off.sent, ['report pool 7 off']);
+  await assert.rejects(setReportPool(shellWith(['report: error, pool must be 5 to 100 m, or off']), 7, '200'),
+    /pool must be/);
+  const none = shellWith([]);
+  await assert.rejects(setReportPool(none, 7, '50 m'), /number/);
+  assert.deepEqual(none.sent, []);
+});
+
+test('the clock is set in whole seconds', async () => {
+  const shell = shellWith(['$ clock set 1767000000', 'clock 1767000000']);
+  await setClock(shell, 1767000000999);
+  assert.deepEqual(shell.sent, ['clock set 1767000000']);
+  await assert.rejects(setClock(shellWith(['clock: command not found']), 1767000000000), /command not found/);
+});
+
+test('the temperature is read; firmware without it gives null', async () => {
+  assert.deepEqual(await readTemp(shellWith(['temp imu 24.1 C, chip ? C'])), { imu: 24.1, chip: null });
+  assert.equal(await readTemp(shellWith(['temp: command not found'])), null);
+});
+
+test('swim report carries whether the swim is saved', async () => {
+  const lines = [...BODY.slice(0, 2), 'swim not saved, report storage full', ...BODY.slice(2), END];
+  assert.equal((await readSwimReport(shellWith(lines))).saving.state, 'full');
+  assert.equal((await readSwimReport(shellWith([...BODY, END]))).saving, null);
+});
+
+test('texts', () => {
+  assert.equal(whenText(null), 'time unknown');
+  assert.equal(whenText('2026-12-29T09:31:00Z'),
+    new Date(Date.UTC(2026, 11, 29, 9, 31)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
+  assert.equal(tempText({ imu: null, chip: null }), 'No temperatures saved.');
+  assert.equal(tempText({ imu: { median: 24, start: 27.8, end: 23.6 }, chip: null }),
+    'IMU 24.0 °C (start 27.8, end 23.6).');
+  assert.equal(storageWarning(true, null), 'Report storage full — delete some reports');
+  assert.equal(storageWarning(false, 'full'), 'Report storage full — delete some reports');
+  assert.equal(storageWarning(false, 'error'), 'Report not saved (storage error)');
+  assert.equal(storageWarning(false, 'saving'), '');
+});

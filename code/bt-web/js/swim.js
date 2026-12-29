@@ -1,6 +1,6 @@
 // The board's `swim` shell commands: the report, collected up to its `swim end` line, and the
 // pool length and rest threshold. Line formats are in protocol.js (parseSwimLine, parseSwimRest).
-import { parseSwimLine, parseSwimRest } from './protocol.js';
+import { parseSwimLine, parseSwimRest, parseSwimSaving } from './protocol.js';
 
 /* "swim: error, <reason>", or the shell's own reply from firmware without the command. */
 const FAILED = /^swim: (?:error, (.*)|(command not found))$/;
@@ -25,18 +25,65 @@ export const swimQuiet = (lines) => (RECOMPUTING.test(lines.at(-1) ?? '') ? 6000
 export const positionNote = (position) =>
   position === 'head' ? 'Head position: experimental, counts may be off.' : '';
 
-/** {position, pool, lengths, end} from `swim report`, parsed by parseSwimLine. Rejects on a
- *  `swim: error` line, on silence before `swim end`, and when lines are missing. */
-export async function readSwimReport(shell) {
-  const got = (await ask(shell, 'swim report', isKind('end'), swimQuiet)).map(parseSwimLine).filter(Boolean);
+/** {position, pool, lengths, end} from the swim lines among these, null when some are missing. */
+export function collectReport(lines) {
+  const got = lines.map(parseSwimLine).filter(Boolean);
   const position = got.find((l) => l.kind === 'position');
   const pool = got.find((l) => l.kind === 'pool');
   const lengths = got.filter((l) => l.kind === 'len');
   const end = got.at(-1);
-  if (!position || !pool || lengths.length !== end.lengths || lengths.some((l, i) => l.n !== i + 1)) {
-    throw new Error('the report arrived incomplete, refresh again');
+  if (!position || !pool || end?.kind !== 'end' || lengths.length !== end.lengths ||
+      lengths.some((l, i) => l.n !== i + 1)) {
+    return null;
   }
   return { position: position.position, pool: pool.metres, lengths, end };
+}
+
+/** {position, pool, lengths, end, saving} from `swim report`; saving as parseSwimSaving gives it,
+ *  null without that line. Rejects on a `swim: error` line, on silence before `swim end`, and
+ *  when lines are missing. */
+export async function readSwimReport(shell) {
+  const lines = await ask(shell, 'swim report', isKind('end'), swimQuiet);
+  const report = collectReport(lines);
+  if (!report) throw new Error('the report arrived incomplete, refresh again');
+  return { ...report, saving: lines.map(parseSwimSaving).find(Boolean) ?? null };
+}
+
+/** The line above a report's table; readAt, when given, is the time it was read. */
+export function reportSummary({ position, end }, readAt) {
+  let text = `${end.lengths} ${end.lengths === 1 ? 'length' : 'lengths'}, ${end.full} full`;
+  if (end.metres !== null) text += `, ${end.metres.toLocaleString('en-US')} m`;
+  text += readAt ? `, read at ${readAt}.` : '.';
+  if (end.dropped) text += ` ${end.dropped.toLocaleString('en-US')} samples dropped.`;
+  if (end.truncated) text += ' The report is truncated: some lengths may be missing or wrong.';
+  if (positionNote(position)) text += ` ${positionNote(position)}`;
+  return text;
+}
+
+/** Fills a report table's header row and body with one row per length. */
+export function fillReportTable(headRow, body, { position, lengths }) {
+  const columns = [
+    ['Length', (l) => l.n],
+    ['Set', (l) => l.set],
+    ['Stroke', (l) => l.stroke],
+    ['Time', (l) => `${l.secs.toFixed(1)} s`],
+    ['Strokes', (l) => l.strokes],
+    ['Full/part', (l) => (l.full ? 'full' : 'part')],
+    ['Stops', (l) => l.stops],
+    ...(position === 'head' ? [['Breaths', (l) => l.breaths ?? '–']] : []),
+    ['Distance', (l) => (l.metres === null ? '–' : `${l.metres} m`)],
+  ];
+  const cell = (tag, text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    return el;
+  };
+  headRow.replaceChildren(...columns.map(([title]) => cell('th', title)));
+  body.replaceChildren(...lengths.map((l) => {
+    const row = document.createElement('tr');
+    row.append(...columns.map(([, value]) => cell('td', value(l))));
+    return row;
+  }));
 }
 
 /* The command that asks a setting, or with text sets it first ('' sends empty). */

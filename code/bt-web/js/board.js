@@ -1,14 +1,16 @@
 // One connected board: its link, recording status, live charts, battery, download and swim
 // report, shown as a card built from <template id="board-card">. The page (app.js) holds one BoardSession per board.
 import { BoardLink } from './ble.js';
-import { parseStatus, parseError, parseLiveLine, parseBattery, parseLabel, parseLabelError, labelCommand, decodeSamples, SAMPLE_SIZE } from './protocol.js';
+import { parseStatus, parseError, parseLiveLine, parseBattery, parseTempLine, parseLabel, parseLabelError, labelCommand, decodeSamples, SAMPLE_SIZE } from './protocol.js';
 import { LiveStore, LivePanel } from './chart.js';
 import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
-import { readSwimReport, swimPool, swimRest, positionNote } from './swim.js';
+import { readSwimReport, swimPool, swimRest, reportSummary, fillReportTable } from './swim.js';
+import { SavedReports, setClock, readTemp, liveTempText } from './reports.js';
 
 const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
+const TEMP_EVERY_MS = 5000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isLiveDone = (line) => /rec live \d+ /.test(line) || parseError(line) !== null;
 const LABEL_FAILED = 'Could not set the label';
@@ -54,6 +56,8 @@ export class BoardSession {
     this.liveRunning = false;
     this.batteryTimer = 0;
     this.batteryBusy = false;
+    this.tempTimer = 0;
+    this.tempBusy = false;
     this.connecting = false;
     this.linkText = '';
     this.swimBusy = false;  // a swim report is being collected
@@ -112,7 +116,14 @@ export class BoardSession {
       reportSummary: q('.report-summary'),
       reportError: q('.report-error'), reportScroll: q('.report-scroll'),
       reportHead: q('.report-table thead tr'), reportBody: q('.report-table tbody'),
+      temps: q('.temps'),
     };
+    this.saved = new SavedReports(q('.saved'), {
+      shell: this.link,
+      connected: () => this.connected,
+      recording: () => this.recording,
+      title: () => this.title,
+    });
     this.ui.name.textContent = this.name;
     this.showLabel();
     this.ui.label.addEventListener('input', () => (this.labelTyped = true));
@@ -166,7 +177,7 @@ export class BoardSession {
     const on = this.connected;
     const s = this.status;
     const recording = s?.state === 'recording';
-    const hasCopy = s && (s.state === 'stored' || s.state === 'incomplete') && s.samples > 0;
+    const hasCopy = s && !s.damaged && (s.state === 'stored' || s.state === 'incomplete') && s.samples > 0;
 
     this.card.classList.toggle('offline', !on);
     this.card.classList.toggle('is-recording', on && recording);
@@ -184,6 +195,7 @@ export class BoardSession {
     ui.pool.disabled = !on || this.swimBusy;
     ui.rest.disabled = !on || this.swimBusy;
     ui.refresh.disabled = !on || this.swimBusy;
+    this.saved.render();
 
     if (this.connecting) ui.link.textContent = 'Connecting…';
     else if (!on) ui.link.textContent = 'Disconnected. Turn the board on and press Reconnect.';
@@ -224,8 +236,9 @@ export class BoardSession {
           (s.downloaded ? 'Downloaded.' : 'Not downloaded yet.');
         break;
       case 'incomplete':
-        text = `${num(s.samples)} samples at ${s.rateHz} Hz, ${size(s.samples * SAMPLE_SIZE)} to download. ` +
-          'Cut off by a reset, but it can still be downloaded.';
+        text = s.damaged ? 'Recording damaged — erase needed.'
+          : `${num(s.samples)} samples at ${s.rateHz} Hz, ${size(s.samples * SAMPLE_SIZE)} to download. ` +
+            'Cut off by a reset, but it can still be downloaded.';
         break;
     }
     if (s.dropped) text += ` ${num(s.dropped)} samples dropped.`;
@@ -255,6 +268,11 @@ export class BoardSession {
     }
     this.log(`connected to ${this.title}`, 'note');
     try {
+      await setClock(this.link); // first, so a recording started now has its time
+    } catch (e) {
+      this.log(`could not set the board's clock: ${e.message}`, 'note');
+    }
+    try {
       await this.refresh();
     } catch (e) {
       this.showError(e.message);
@@ -263,6 +281,7 @@ export class BoardSession {
     this.readLabel();
     this.readPool();
     this.readRest();
+    this.saved.load();
     return true;
   }
 
@@ -280,6 +299,8 @@ export class BoardSession {
     clearInterval(this.batteryTimer);
     clearInterval(this.pollTimer);
     this.pollTimer = 0;
+    clearInterval(this.tempTimer);
+    this.saved.close();
     this.link.disconnect();
     this.card.remove();
   }
@@ -291,6 +312,7 @@ export class BoardSession {
         `The board is working through ${num(Number(recompute[1]))} recorded samples. This can take a while.`;
     }
     if (this.batteryBusy && (line === '$ test battery' || parseBattery(line))) return; // shown on the card
+    if (this.tempBusy && (line === '$ temp' || parseTempLine(line))) return; // shown on the card
     if (line.startsWith('rec live ') || line === '$ rec live' || line.startsWith('$ rec live ')) return;
     if (this.liveRunning && line === 'rec: error, not recording') return; // the loop's last poll
     if (line.startsWith('rec data ')) {
@@ -317,12 +339,15 @@ export class BoardSession {
     const s = lines.map(parseStatus).find(Boolean) ?? null;
     const err = lines.map(parseError).find((e) => e !== null);
     if (err) this.showError(`The board says: ${err}.`);
+    const before = this.status?.state;
     if (s) {
       this.status = s;
       if (s.link) this.linkText = s.link;
     }
     this.syncPoll();
     this.update();
+    // a recording began or ended: the board's saved reports changed with it
+    if (s && before && (before === 'recording') !== (s.state === 'recording')) this.saved.load();
     return s;
   }
 
@@ -337,6 +362,35 @@ export class BoardSession {
     } else if (!want && this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = 0;
+    }
+    this.syncTemp();
+  }
+
+  /* The temperature, shown while recording. */
+  syncTemp() {
+    if (this.recording && !this.tempTimer) {
+      this.tempTimer = setInterval(() => this.readTemp(), TEMP_EVERY_MS);
+      this.readTemp();
+    } else if (!this.recording) {
+      clearInterval(this.tempTimer);
+      this.tempTimer = 0;
+      this.ui.temps.hidden = true;
+    }
+  }
+
+  async readTemp() {
+    if (!this.recording || this.tempBusy) return;
+    this.tempBusy = true;
+    try {
+      const t = await readTemp(this.link);
+      if (t && this.recording) {
+        this.ui.temps.textContent = liveTempText(t);
+        this.ui.temps.hidden = false;
+      }
+    } catch {
+      // a slow reply or a lost link: the next reading tries again
+    } finally {
+      this.tempBusy = false;
     }
   }
 
@@ -555,6 +609,7 @@ export class BoardSession {
     try {
       this.report = await readSwimReport(this.link);
       this.showReport();
+      this.saved.setSaving(this.report.saving?.state ?? null);
     } catch (e) {
       this.showReportError(`No new report: ${e.message}.`);
       this.ui.reportNote.textContent = this.report ? 'The table shows the previous report.' : '';
@@ -568,41 +623,12 @@ export class BoardSession {
    *  totals and warnings; status messages go to the note. */
   showReport() {
     const { ui } = this;
-    const { position, pool, lengths, end } = this.report;
+    const { position, pool, lengths } = this.report;
     this.showPool(pool);
     ui.position.textContent = position === '?' ? 'Position not detected yet' : `Position: ${position}`;
-
-    let summary = `${end.lengths} ${end.lengths === 1 ? 'length' : 'lengths'}, ${end.full} full`;
-    if (end.metres !== null) summary += `, ${num(end.metres)} m`;
-    summary += `, read at ${new Date().toLocaleTimeString()}.`;
-    if (end.dropped) summary += ` ${num(end.dropped)} samples dropped.`;
-    if (end.truncated) summary += ' The report is truncated: some lengths may be missing or wrong.';
-    if (positionNote(position)) summary += ` ${positionNote(position)}`;
-    ui.reportSummary.textContent = summary;
+    ui.reportSummary.textContent = reportSummary(this.report, new Date().toLocaleTimeString());
     ui.reportNote.textContent = '';
-
-    const columns = [
-      ['Length', (l) => l.n],
-      ['Set', (l) => l.set],
-      ['Stroke', (l) => l.stroke],
-      ['Time', (l) => `${l.secs.toFixed(1)} s`],
-      ['Strokes', (l) => l.strokes],
-      ['Full/part', (l) => (l.full ? 'full' : 'part')],
-      ['Stops', (l) => l.stops],
-      ...(position === 'head' ? [['Breaths', (l) => l.breaths ?? '–']] : []),
-      ['Distance', (l) => (l.metres === null ? '–' : `${l.metres} m`)],
-    ];
-    const cell = (tag, text) => {
-      const el = document.createElement(tag);
-      el.textContent = text;
-      return el;
-    };
-    ui.reportHead.replaceChildren(...columns.map(([title]) => cell('th', title)));
-    ui.reportBody.replaceChildren(...lengths.map((l) => {
-      const row = document.createElement('tr');
-      row.append(...columns.map(([, value]) => cell('td', value(l))));
-      return row;
-    }));
+    fillReportTable(ui.reportHead, ui.reportBody, this.report);
     ui.reportScroll.hidden = lengths.length === 0;
   }
 
@@ -666,7 +692,7 @@ export class BoardSession {
 
   async del() {
     const s = this.status;
-    if (s && !s.downloaded && s.state !== 'idle' &&
+    if (s && !s.downloaded && !s.damaged && s.state !== 'idle' &&
         !confirm(`The recording on ${this.title} has not been downloaded. Delete it from the board anyway?`)) {
       return;
     }
@@ -684,7 +710,7 @@ export class BoardSession {
 
   async download() {
     const s = await this.refresh();
-    if (!s || !(s.state === 'stored' || s.state === 'incomplete') || s.samples === 0) {
+    if (!s || s.damaged || !(s.state === 'stored' || s.state === 'incomplete') || s.samples === 0) {
       throw new Error('There is no recording on the board to download.');
     }
     await this.readLabel(); // the CSV carries the board's label as it is now

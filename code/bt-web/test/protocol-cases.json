@@ -133,5 +133,67 @@
     {"text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "want": "label set \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""},
     {"text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "want": null},
     {"text": "左左左左左左左左左左左左左左", "want": null}
+  ],
+  "damaged": [
+    {"line": "rec: stored (incomplete), 0 samples, 104 Hz, damaged, erase needed", "want": {"state": "incomplete", "samples": 0, "rateHz": 104, "damaged": true}},
+    {"line": "rec: stored (incomplete), 0 samples, 104 Hz, damaged, erase needed, link 2M, MTU 247, 30 ms", "want": {"state": "incomplete", "damaged": true, "link": "2M, MTU 247, 30 ms"}},
+    {"line": "rec: stored (incomplete), 812 samples, 104 Hz", "want": {"state": "incomplete", "samples": 812, "damaged": false}},
+    {"line": "rec: idle, 0 samples", "want": {"state": "idle", "damaged": false}}
+  ],
+  "clock": [
+    {"line": "clock 1767000000", "want": {"unix": 1767000000}},
+    {"line": "clock unset", "want": {"unix": null}},
+    {"line": "clock: error, time must be UTC Unix seconds, 1700000000 or later", "want": {"error": "time must be UTC Unix seconds, 1700000000 or later"}},
+    {"line": "clock: command not found", "want": {"error": "command not found"}},
+    {"line": "$ clock set 1767000000", "want": null},
+    {"line": "clock set 1767000000", "want": null}
+  ],
+  "temp": [
+    {"line": "temp imu 24.1 C, chip 25.0 C", "want": {"imu": 24.1, "chip": 25.0}},
+    {"line": "temp imu ? C, chip 25.0 C", "want": {"imu": null, "chip": 25.0}},
+    {"line": "temp imu -0.5 C, chip ? C", "want": {"imu": -0.5, "chip": null}},
+    {"line": "temp: command not found", "want": null},
+    {"line": "$ temp", "want": null},
+    {"line": "report temp none", "want": null}
+  ],
+  "reportList": [
+    {"line": "report 7: 2026-12-29T09:31:00Z, complete, 12 lengths, 600 m", "want": {"kind": "report", "number": 7, "time": "2026-12-29T09:31:00Z", "status": "complete", "lengths": 12, "metres": 600}},
+    {"line": "report 8: time unknown, incomplete, 1 lengths, 33.3 m", "want": {"kind": "report", "number": 8, "time": null, "status": "incomplete", "lengths": 1, "metres": 33.3}},
+    {"line": "report 9: 2026-12-29T10:00:00Z, in progress, 0 lengths, pool unset", "want": {"kind": "report", "number": 9, "time": "2026-12-29T10:00:00Z", "status": "in progress", "lengths": 0, "metres": null}},
+    {"line": "report end 3 reports, 241 free", "want": {"kind": "end", "count": 3, "free": 241, "full": false}},
+    {"line": "report end 3 reports, full", "want": {"kind": "end", "count": 3, "free": 0, "full": true}},
+    {"line": "report end 0 reports, 256 free", "want": {"kind": "end", "count": 0, "free": 256, "full": false}},
+    {"line": "report 7 deleted", "want": null},
+    {"line": "report 7 pool 50 m", "want": null},
+    {"line": "report: error, flash error (-5)", "want": null},
+    {"line": "$ report list", "want": null},
+    {"line": "report 7: 2026-12-29T09:31:00Z, complete, 12 lengths", "want": null}
+  ],
+  "reportTemp": [
+    {"line": "report temp imu 24.1 C (start 27.8, end 23.6), chip 25.0 C (start 28.4, end 24.2)", "want": {"imu": {"median": 24.1, "start": 27.8, "end": 23.6}, "chip": {"median": 25.0, "start": 28.4, "end": 24.2}}},
+    {"line": "report temp imu ? C (start ?, end ?), chip 25.0 C (start 28.4, end 24.2)", "want": {"imu": null, "chip": {"median": 25.0, "start": 28.4, "end": 24.2}}},
+    {"line": "report temp none", "want": {"imu": null, "chip": null}},
+    {"line": "temp imu 24.1 C, chip 25.0 C", "want": null}
+  ],
+  "reportReply": [
+    {"line": "report 7 deleted", "want": {"kind": "deleted", "number": 7}},
+    {"line": "report deleted all", "want": {"kind": "deletedAll"}},
+    {"line": "report 7 pool 50 m", "want": {"kind": "pool", "number": 7, "metres": 50}},
+    {"line": "report 7 pool 33.3 m", "want": {"kind": "pool", "number": 7, "metres": 33.3}},
+    {"line": "report 7 pool unset", "want": {"kind": "pool", "number": 7, "metres": null}},
+    {"line": "report: error, no report 9", "want": {"kind": "error", "reason": "no report 9"}},
+    {"line": "report: error, report 7 is in progress", "want": {"kind": "error", "reason": "report 7 is in progress"}},
+    {"line": "report: error, report changed, run report show again", "want": {"kind": "error", "reason": "report changed, run report show again"}},
+    {"line": "report: error, flash error (-5)", "want": {"kind": "error", "reason": "flash error (-5)"}},
+    {"line": "report: command not found", "want": {"kind": "error", "reason": "command not found"}},
+    {"line": "report 7: time unknown, complete, 1 lengths, pool unset", "want": null},
+    {"line": "$ report delete 7", "want": null}
+  ],
+  "swimSaving": [
+    {"line": "swim saving report 7", "want": {"state": "saving", "number": 7}},
+    {"line": "swim not saved, report storage full", "want": {"state": "full", "number": null}},
+    {"line": "swim not saved, report storage error", "want": {"state": "error", "number": null}},
+    {"line": "swim pool 50 m", "want": null},
+    {"line": "swim: error, not on this board", "want": null}
   ]
 }

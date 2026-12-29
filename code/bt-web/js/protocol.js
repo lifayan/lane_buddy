@@ -83,6 +83,7 @@ export function parseStatus(line) {
     maxSamples: max !== null ? Number(max) : null,
     downloaded: get(/^downloaded (yes|no)$/) === 'yes',
     dropped: dropped !== null ? Number(dropped) : 0,
+    damaged: fields.includes('damaged'), // nothing to download, only Delete (erase) helps
     link,
   };
 }
@@ -192,4 +193,76 @@ export function labelCommand(text) {
     out += /[A-Za-z0-9 _.,()+=\/-]/.test(c) ? c : `\\x${b.toString(16).padStart(2, '0')}`;
   }
   return `label set "${out.startsWith('-') ? ' ' : ''}${out}"`; // "-h" alone would ask for help
+}
+
+/* The clock, temp and report commands. Report lines are formatted in
+ * firmware/recording/bringup/src/logic/report_lines.c, the others in logic/clock_temp_fmt.c. */
+
+/** {unix} (null when unset) or {error} for the reply to `clock`, null for any other line. */
+export function parseClockLine(line) {
+  const m = /^clock (\d+|unset)$/.exec(line);
+  if (m) return { unix: m[1] === 'unset' ? null : Number(m[1]) };
+  const e = /^clock: (?:error, (.*)|(command not found))$/.exec(line);
+  return e ? { error: e[1] ?? e[2] } : null;
+}
+
+const DEG = '(-?\\d+\\.\\d|\\?)';
+const degrees = (s) => (s === '?' ? null : Number(s));
+const TEMP = new RegExp(`^temp imu ${DEG} C, chip ${DEG} C$`);
+const SENSOR = `${DEG} C \\(start ${DEG}, end ${DEG}\\)`;
+const REPORT_TEMP = new RegExp(`^report temp imu ${SENSOR}, chip ${SENSOR}$`);
+
+/** {imu, chip} in °C (null for a sensor that failed) for the `temp` reply, else null. */
+export function parseTempLine(line) {
+  const m = TEMP.exec(line);
+  return m ? { imu: degrees(m[1]), chip: degrees(m[2]) } : null;
+}
+
+const REPORT = /^report (\d+): (time unknown|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ), (complete|incomplete|in progress), (\d+) lengths, (?:pool unset|(\d+(?:\.\d)?) m)$/;
+const REPORT_END = /^report end (\d+) reports, (?:(\d+) free|full)$/;
+
+/** A line of `report list` (also the first of `report show`), by kind: 'report' (time null when
+ *  the board had no clock, metres null without a pool) or 'end'. null for any other line. */
+export function parseReportListLine(line) {
+  let m = REPORT.exec(line);
+  if (m) {
+    return {
+      kind: 'report', number: Number(m[1]), time: m[2] === 'time unknown' ? null : m[2],
+      status: m[3], lengths: Number(m[4]), metres: m[5] === undefined ? null : Number(m[5]),
+    };
+  }
+  m = REPORT_END.exec(line);
+  if (!m) return null;
+  return { kind: 'end', count: Number(m[1]), free: Number(m[2] ?? 0), full: m[2] === undefined };
+}
+
+/** {imu, chip}, each {median, start, end} or null when nothing was read, for the temperature
+ *  line of `report show`; null for any other line. */
+export function parseReportTempLine(line) {
+  if (line === 'report temp none') return { imu: null, chip: null };
+  const m = REPORT_TEMP.exec(line);
+  if (!m) return null;
+  const sensor = (at) => (m[at] === '?' ? null
+    : { median: degrees(m[at]), start: degrees(m[at + 1]), end: degrees(m[at + 2]) });
+  return { imu: sensor(1), chip: sensor(4) };
+}
+
+/** The reply to `report delete` or `report pool`, or any report error, by kind: 'deleted',
+ *  'deletedAll', 'pool' or 'error'. null for any other line. */
+export function parseReportReply(line) {
+  if (line === 'report deleted all') return { kind: 'deletedAll' };
+  let m = /^report (\d+) deleted$/.exec(line);
+  if (m) return { kind: 'deleted', number: Number(m[1]) };
+  m = /^report (\d+) pool (?:unset|(\d+(?:\.\d)?) m)$/.exec(line);
+  if (m) return { kind: 'pool', number: Number(m[1]), metres: m[2] === undefined ? null : Number(m[2]) };
+  m = /^report: (?:error, (.*)|(command not found))$/.exec(line);
+  return m ? { kind: 'error', reason: m[1] ?? m[2] } : null;
+}
+
+/** The line `swim report` adds about saving the swim, as {state: 'saving' | 'full' | 'error',
+ *  number}; null for any other line. */
+export function parseSwimSaving(line) {
+  const m = /^swim (?:saving report (\d+)|not saved, report storage (full|error))$/.exec(line);
+  if (!m) return null;
+  return m[1] !== undefined ? { state: 'saving', number: Number(m[1]) } : { state: m[2], number: null };
 }

@@ -170,6 +170,8 @@ def download(shell):
     m = SAMPLES.match(st)
     if not m:
         raise SystemExit(f"nothing to download: rec: {st}")
+    if "damaged" in st.split(", "):
+        raise SystemExit(f"recording damaged, erase needed: rec: {st}")
     total = int(m.group(2)) * SAMPLE_SIZE
     out = bytearray()
     t0 = time.monotonic()

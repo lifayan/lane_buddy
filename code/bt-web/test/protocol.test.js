@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { crc32, parseDataLine, parseStatus, parseError, parseLiveLine, decodeSamples, parseBattery, parseSwimLine, parseSwimRest, parseLabel, parseLabelError, labelCommand } from '../js/protocol.js';
+import { crc32, parseDataLine, parseStatus, parseError, parseLiveLine, decodeSamples, parseBattery, parseSwimLine, parseSwimRest, parseLabel, parseLabelError, labelCommand, parseClockLine, parseTempLine, parseReportListLine, parseReportTempLine, parseReportReply, parseSwimSaving } from '../js/protocol.js';
 import { cleanLine } from '../js/ble.js';
 
 const cases = JSON.parse(readFileSync(new URL('./protocol-cases.json', import.meta.url), 'utf8'));
@@ -84,4 +84,20 @@ for (const c of cases.labelCommand) {
 
 for (const c of cases.clean) {
   test(`clean: ${JSON.stringify(c.raw)}`, () => assert.equal(cleanLine(c.raw), c.want));
+}
+
+for (const c of cases.damaged) {
+  test(`damaged: ${c.line}`, () => run(c, parseStatus, (got, want) => {
+    for (const [k, v] of Object.entries(want)) assert.equal(got[k], v, k);
+  }));
+}
+
+const whole = {
+  clock: parseClockLine, temp: parseTempLine, reportList: parseReportListLine,
+  reportTemp: parseReportTempLine, reportReply: parseReportReply, swimSaving: parseSwimSaving,
+};
+for (const [name, parse] of Object.entries(whole)) {
+  for (const c of cases[name]) {
+    test(`${name}: ${c.line}`, () => assert.deepEqual(parse(c.line), c.want));
+  }
 }

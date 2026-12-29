@@ -476,7 +476,7 @@ button.play { min-width: 7.5rem; }
 .report { border-top: 2px solid var(--edge); padding-top: 1rem; }
 .report h3 { margin: 0; font-size: 1.125rem; font-weight: 600; }
 .report .refresh { margin-left: auto; }
-.pool, .rest {
+.pool, .rest, .opened-pool {
   font: inherit;
   color: var(--floor);
   width: 5rem;
@@ -498,3 +498,20 @@ button.play { min-width: 7.5rem; }
 .report-table th { color: var(--muted); font-weight: 600; }
 .target select { font-size: 0.875rem; }
 .target[hidden] { display: none; }
+
+/* ---------- saved reports ---------- */
+.saved { border-top: 2px solid var(--edge); padding-top: 1rem; }
+.saved h3 { margin: 0 auto 0 0; font-size: 1.125rem; font-weight: 600; }
+.saved h4 { margin: 0 auto 0 0; font-size: 1rem; font-weight: 600; }
+.saved > * + * { margin-top: 0.5rem; }
+.saved td .actions { justify-content: flex-end; gap: 0.5rem; }
+.saved td button { font-size: 0.875rem; padding: 0.2rem 0.6rem; }
+.saved tr.open td { background: #eef7f8; }
+.saved-note { font-size: 0.875rem; }
+.saved-note:empty { display: none; }
+.storage-warning, .saved-error { color: var(--buoy); font-weight: 600; }
+.opened { border-top: 1px solid var(--edge); padding-top: 0.75rem; }
+.opened > * + * { margin-top: 0.5rem; }
+.temps { font-size: 0.9375rem; }
+.card .temps { margin-top: 0.35rem; }
+.saved-list th:first-child, .saved-list td:first-child { text-align: left; }
