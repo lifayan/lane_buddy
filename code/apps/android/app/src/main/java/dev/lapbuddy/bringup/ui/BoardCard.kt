@@ -140,7 +140,7 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
             if (on) {
                 Text(if (st == null) "Asking the board…" else statusText(st))
                 st?.let { elapsedText(it, rate) }?.let { Text(it, color = RECORDING_RED, fontWeight = FontWeight.Bold) }
-                if (recording) card.temps?.let { Text(liveTempText(it), style = MaterialTheme.typography.bodySmall) }
+                card.temps?.let { Text(liveTempText(it), style = MaterialTheme.typography.bodySmall) }
             }
             if (recording) {
                 LiveChart(s.live, card.liveTick, offset = 0, unit = "m/s²", minSpan = 4f, label = "Acceleration")
