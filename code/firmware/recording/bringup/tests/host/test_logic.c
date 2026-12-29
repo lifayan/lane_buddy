@@ -12,6 +12,7 @@
 #include "label_text.h"
 #include "report_store.h"
 #include "clock_temp_fmt.h"
+#include "report_lines.h"
 
 static int failures;
 
@@ -1177,6 +1178,99 @@ static void report_power_cut_anywhere(void)
 	}
 }
 
+static void report_time_lines(void)
+{
+	char b[48];
+
+	report_time_format(b, sizeof b, 1767000660); /* 2025-12-29 09:31:00 UTC */
+	EXPECT_STR(b, "2025-12-29T09:31:00Z");
+	report_time_format(b, sizeof b, 1798536660); /* a year on */
+	EXPECT_STR(b, "2026-12-29T09:31:00Z");
+	report_time_format(b, sizeof b, 0);
+	EXPECT_STR(b, "1970-01-01T00:00:00Z");
+	report_time_format(b, sizeof b, 951868799); /* leap day */
+	EXPECT_STR(b, "2000-02-29T23:59:59Z");
+	report_time_format(b, sizeof b, 4102444800LL);
+	EXPECT_STR(b, "2100-01-01T00:00:00Z");
+	report_time_format(b, sizeof b, -1);
+	EXPECT_STR(b, "time unknown");
+}
+
+static void report_list_lines(void)
+{
+	char b[96];
+	struct report_meta m = {.number = 7, .start_unix = 1798536660, .pool_m = 50,
+				.status = REPORT_COMPLETE, .pos = SWIM_POS_WRIST, .lengths = 12,
+				.full = 12};
+
+	report_list_format(b, sizeof b, &m, 600);
+	EXPECT_STR(b, "report 7: 2026-12-29T09:31:00Z, complete, 12 lengths, 600 m");
+	m.status = REPORT_INCOMPLETE;
+	m.start_unix = -1;
+	report_list_format(b, sizeof b, &m, 612.5f);
+	EXPECT_STR(b, "report 7: time unknown, incomplete, 12 lengths, 612.5 m");
+	m.status = REPORT_IN_PROGRESS;
+	m.pool_m = 0;
+	m.number = 123;
+	m.lengths = 1;
+	report_list_format(b, sizeof b, &m, 0);
+	EXPECT_STR(b, "report 123: time unknown, in progress, 1 lengths, pool unset");
+	m.pool_m = 33.3f;
+	m.lengths = 0;
+	report_list_format(b, sizeof b, &m, 0);
+	EXPECT_STR(b, "report 123: time unknown, in progress, 0 lengths, 0 m");
+
+	report_end_format(b, sizeof b, 3, 241);
+	EXPECT_STR(b, "report end 3 reports, 241 free");
+	report_end_format(b, sizeof b, 3, 0);
+	EXPECT_STR(b, "report end 3 reports, full");
+	report_end_format(b, sizeof b, 0, 256);
+	EXPECT_STR(b, "report end 0 reports, 256 free");
+}
+
+static void report_temp_lines(void)
+{
+	char b[128];
+	struct report_temps t = {{27.8f, 23.6f, 24.1f, 5}, {28.4f, 24.2f, 25.0f, 5}};
+
+	report_temp_format(b, sizeof b, &t);
+	EXPECT_STR(b, "report temp imu 24.1 C (start 27.8, end 23.6), chip 25.0 C (start 28.4, "
+		      "end 24.2)");
+	t.imu = (struct report_temp){NAN, NAN, NAN, 0};
+	t.chip.start = -0.04f;
+	report_temp_format(b, sizeof b, &t);
+	EXPECT_STR(b, "report temp imu ? C (start ?, end ?), chip 25.0 C (start 0.0, end 24.2)");
+	t.chip = t.imu;
+	report_temp_format(b, sizeof b, &t);
+	EXPECT_STR(b, "report temp none");
+}
+
+static void report_reply_lines(void)
+{
+	char b[96];
+
+	report_pool_format(b, sizeof b, 7, 50);
+	EXPECT_STR(b, "report 7 pool 50 m");
+	report_pool_format(b, sizeof b, 7, 33.3f);
+	EXPECT_STR(b, "report 7 pool 33.3 m");
+	report_pool_format(b, sizeof b, 7, 0);
+	EXPECT_STR(b, "report 7 pool unset");
+	report_deleted_format(b, sizeof b, 7);
+	EXPECT_STR(b, "report 7 deleted");
+	report_error_format(b, sizeof b, -EBUSY, 7);
+	EXPECT_STR(b, "report: error, report 7 is in progress");
+	report_error_format(b, sizeof b, -ENOENT, 9);
+	EXPECT_STR(b, "report: error, no report 9");
+	report_error_format(b, sizeof b, -ENOSPC, 9);
+	EXPECT_STR(b, "report: error, report storage full");
+	report_error_format(b, sizeof b, -EIO, 9);
+	EXPECT_STR(b, "report: error, flash error (-5)");
+	report_saving_format(b, sizeof b, 7);
+	EXPECT_STR(b, "swim saving report 7");
+	report_saving_format(b, sizeof b, -ENOSPC);
+	EXPECT_STR(b, "swim not saved, report storage full");
+}
+
 int main(void)
 {
 	label_is_trimmed_and_kept_byte_for_byte();
@@ -1228,6 +1322,10 @@ int main(void)
 	temp_lines();
 	rec_fits_partition();
 	damaged_status_line();
+	report_time_lines();
+	report_list_lines();
+	report_temp_lines();
+	report_reply_lines();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);

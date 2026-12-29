@@ -63,32 +63,56 @@ int swim_report_count(enum swim_pos pos, int n)
 	return (pos == SWIM_POS_WRIST || pos == SWIM_POS_HEAD ? n : 0) + 3;
 }
 
-int swim_report_format(enum swim_pos pos, const struct swim_length *l, int n, bool truncated,
-		       float pool_m, uint32_t dropped, int i, char *line, int cap)
+void swim_report_sum_init(struct swim_report_sum *s, enum swim_pos pos, bool truncated)
 {
-	int len = 0, n_full = 0;
-	long full_cycles = 0;
+	s->pos = pos;
+	s->n = 0;
+	s->n_full = 0;
+	s->full_cycles = 0;
+	s->truncated = truncated;
+}
+
+void swim_report_sum_add(struct swim_report_sum *s, const struct swim_length *l)
+{
+	s->n++;
+	if (l->full) {
+		s->n_full++;
+		s->full_cycles += l->cycles;
+	}
+}
+
+int swim_report_sum_count(const struct swim_report_sum *s)
+{
+	return swim_report_count(s->pos, s->n);
+}
+
+float swim_report_metres(const struct swim_report_sum *s, const struct swim_length *x,
+			 float pool_m)
+{
+	if (!(pool_m > 0) || !(x->full || s->n_full > 0)) {
+		return 0;
+	}
+	return length_metres(x, pool_m, s->n_full, s->full_cycles);
+}
+
+int swim_report_stream_line(const struct swim_report_sum *s, int i, const struct swim_length *x,
+			    float pool_m, float metres, uint32_t dropped, char *line, int cap)
+{
+	bool known = s->pos == SWIM_POS_WRIST || s->pos == SWIM_POS_HEAD;
+	int n = known ? s->n : 0, n_full = known ? s->n_full : 0;
+	bool truncated = known && s->truncated;
+	int len = 0;
 	bool pool = pool_m > 0;
 
-	if (pos != SWIM_POS_WRIST && pos != SWIM_POS_HEAD) {
-		n = 0;
-		truncated = false;
-	}
-	if (cap <= 0 || i < 0 || i >= n + 3) {
+	if (cap <= 0 || i < 0 || i >= n + 3 || (i >= 2 && i < n + 2 && x == NULL)) {
 		return -1;
 	}
 	line[0] = '\0';
-	for (int k = 0; k < n; k++) {
-		if (l[k].full) {
-			n_full++;
-			full_cycles += l[k].cycles;
-		}
-	}
 
 	if (i == 0) {
-		ADD("%s", pos == SWIM_POS_WRIST ? "swim position wrist"
-			  : pos == SWIM_POS_HEAD ? "swim position head"
-						 : "swim position ?");
+		ADD("%s", s->pos == SWIM_POS_WRIST ? "swim position wrist"
+			  : s->pos == SWIM_POS_HEAD ? "swim position head"
+						    : "swim position ?");
 	} else if (i == 1) {
 		if (pool) {
 			ADD("swim pool ");
@@ -98,8 +122,6 @@ int swim_report_format(enum swim_pos pos, const struct swim_length *l, int n, bo
 			ADD("swim pool unset");
 		}
 	} else if (i < n + 2) {
-		const struct swim_length *x = &l[i - 2];
-
 		ADD("swim len %d: set %u, ", i - 1, (unsigned)x->set);
 		ADDF(put_tenths, x->start);
 		ADD(" s, ");
@@ -112,19 +134,12 @@ int swim_report_format(enum swim_pos pos, const struct swim_length *l, int n, bo
 		}
 		if (pool && (x->full || n_full > 0)) {
 			ADD(", ");
-			ADDF(put_metres, length_metres(x, pool_m, n_full, full_cycles));
+			ADDF(put_metres, swim_report_metres(s, x, pool_m));
 			ADD(" m");
 		}
 	} else {
 		ADD("swim end %d lengths, %d full, ", n, n_full);
 		if (pool) {
-			float metres = 0;
-
-			for (int k = 0; k < n; k++) {
-				if (l[k].full || n_full > 0) {
-					metres += length_metres(&l[k], pool_m, n_full, full_cycles);
-				}
-			}
 			ADDF(put_metres, metres);
 			ADD(" m, ");
 		}
@@ -134,6 +149,25 @@ int swim_report_format(enum swim_pos pos, const struct swim_length *l, int n, bo
 		}
 	}
 	return len;
+}
+
+int swim_report_format(enum swim_pos pos, const struct swim_length *l, int n, bool truncated,
+		       float pool_m, uint32_t dropped, int i, char *line, int cap)
+{
+	struct swim_report_sum s;
+	float metres = 0;
+
+	swim_report_sum_init(&s, pos, truncated);
+	for (int k = 0; k < n; k++) {
+		swim_report_sum_add(&s, &l[k]);
+	}
+	if (i == swim_report_sum_count(&s) - 1) {
+		for (int k = 0; k < s.n && swim_report_sum_count(&s) > 3; k++) {
+			metres += swim_report_metres(&s, &l[k], pool_m);
+		}
+	}
+	return swim_report_stream_line(&s, i, i >= 2 && i - 2 < n ? &l[i - 2] : NULL, pool_m,
+				       metres, dropped, line, cap);
 }
 
 int swim_report_lines(enum swim_pos pos, const struct swim_length *l, int n, bool truncated,

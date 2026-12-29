@@ -103,4 +103,27 @@ int swim_report_begin(struct swim_report_view *v);
 int swim_report_line(const struct swim_report_view *v, int i, char *buf, int size, float pool_m,
 		     uint32_t dropped);
 
+/* The same report streamed: for lengths read one at a time (a saved report on flash), with
+ * nothing held but the totals. Add every length to a sum (oldest first), then for each line i
+ * (0 .. swim_report_sum_count - 1) call swim_report_stream_line, giving length i - 2 as x for the
+ * length lines (NULL otherwise) and, for the last line, metres: the sum of swim_report_metres
+ * over all the lengths, oldest first. The lines equal swim_report_format's byte for byte. */
+struct swim_report_sum {
+	enum swim_pos pos;
+	int n, n_full;
+	long full_cycles;
+	bool truncated;
+};
+void swim_report_sum_init(struct swim_report_sum *s, enum swim_pos pos, bool truncated);
+void swim_report_sum_add(struct swim_report_sum *s, const struct swim_length *l);
+int swim_report_sum_count(const struct swim_report_sum *s);
+/* The distance length x counts for in the report (0 when the pool is unset, or when x is a part
+ * and no length is full): the rule the length lines and the end line use. */
+float swim_report_metres(const struct swim_report_sum *s, const struct swim_length *x,
+			 float pool_m);
+/* Line i into line (cap bytes, cut at cap - 1); its length, or -1 when i is out of range or a
+ * length line has no x. */
+int swim_report_stream_line(const struct swim_report_sum *s, int i, const struct swim_length *x,
+			    float pool_m, float metres, uint32_t dropped, char *line, int cap);
+
 #endif

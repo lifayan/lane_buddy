@@ -8,11 +8,23 @@
  * recomputes it: the shell thread reads the flash in chunks and feeds every sample, at the
  * recording's own rate (its samples over its duration, else the stored factor).
  *
+ * Each recording is also saved as a report on the board (report_store, report_flash.h), by
+ * swim_an alone: it begins the report for the analysis swim_run_start set up, appends each final
+ * length of both methods and each change of position, reads the temperatures at the start and
+ * every 60 s, and finishes the report when it settles the analysis (every way a recording ends
+ * comes through swim_run_stop, and power-off waits for the settle). A full report area, a
+ * missing store or a write error only means the swim is not saved.
+ *
  * Locks: swim_lock covers every library call and the state below it; report_lock serialises
  * reports (and the recompute buffer); nothing is printed while swim_lock is held. The order is
  * rec's rec_lock, then swim_lock (rec_start and rec_erase call in holding rec_lock), and
  * report_lock, then rec_lock or swim_lock: the recompute reads the flash without swim_lock
- * held, and gives up when a start or reset has moved the epoch on meanwhile.
+ * held, and gives up when a start or reset has moved the epoch on meanwhile. The store's lock
+ * (report_store_lock) comes first of all: swim_an takes swim_lock (to copy a final length) and
+ * imu_dev_lock (temp_read) inside it, and never waits for it while feeding: a shell holding it
+ * (`report list` over a slow link) only defers the saving, as final lengths stay in the
+ * library. It is never taken while holding swim_lock or rec_lock, so a sector erase never holds
+ * up the sampler, a start or `swim report`.
  */
 #include "swim_run.h"
 
@@ -27,9 +39,13 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 
+#include "clock.h"
 #include "rec.h"
+#include "report_flash.h"
+#include "report_lines.h"
 #include "swim.h"
 #include "swim_cfg.h"
+#include "temp.h"
 
 /* How long a start, reset, report or power-off waits for a stopped recording to settle. */
 #define SETTLE_WAIT_MS 5000
@@ -37,6 +53,10 @@
 #define CHUNK_BYTES (4096 / REC_SAMPLE_SIZE * REC_SAMPLE_SIZE)
 /* A stored gyro bias larger than this (rad/s, about 57 dps) is not a bias. */
 #define BIAS_MAX 1.0f
+/* A temperature reading for the saved report this often while recording. */
+#define TEMP_EVERY_MS 60000
+/* How long the settle waits for the store's lock to finish the report (a shell may hold it). */
+#define FINISH_WAIT_MS 2500
 
 K_MSGQ_DEFINE(swim_q, REC_SAMPLE_SIZE, 512, 4);
 static K_MUTEX_DEFINE(swim_lock);
@@ -66,6 +86,29 @@ static float clock_f = 1.0f;  /* real rate / nominal */
 static float bias[3];	      /* rad/s */
 
 static uint8_t chunk[CHUNK_BYTES]; /* under report_lock */
+
+/* The saved report. begin_req is the epoch of the analysis swim_run_start set up (its report
+ * is begun by swim_an); begin_meta, under swim_lock, the time and settings at that start.
+ */
+static atomic_t begin_req;
+static struct report_meta begin_meta;
+/* swim_an only. */
+static atomic_val_t rep_ep;	   /* the epoch whose report was begun (or found no room) */
+static bool rep_open;		   /* that report is being written */
+static int rep_err;		   /* its first failed write, 0: none */
+static uint16_t rep_saved[2];	   /* lengths handed to the store per method (wrist, head) */
+static uint16_t rep_kept;	   /* of which the store took */
+static uint8_t rep_pos;		   /* the position last handed to the store */
+static int64_t next_temp;	   /* uptime (ms) of the next temperature reading */
+static uint16_t lib_n[2];	   /* the library's length counts after the last feed */
+static uint8_t lib_pos;		   /* and its position */
+static atomic_val_t fin_ep;	   /* the epoch settled and not yet finished in the store */
+static uint8_t fin_pos;		   /* what the settle found for it */
+static uint32_t fin_dropped;
+static bool fin_trunc;
+/* Under swim_lock: what `swim report` says of the analysis of epoch save_ep. */
+static atomic_val_t save_ep;
+static int save_number; /* > 0: saved as that report; -ENOSPC: not saved, full; 0: nothing */
 
 BUILD_ASSERT((int)SWIM_REST_DEFAULT_S == (int)SWIM_TURN_REST_DEFAULT_S &&
 	     (int)SWIM_REST_MIN_S == (int)SWIM_TURN_REST_MIN_S &&
@@ -160,6 +203,150 @@ static void reset_locked(float rate_hz, void (*cb)(int, const struct swim_length
 	memset(lengths_seen, 0, sizeof(lengths_seen));
 }
 
+/* ---- the saved report (swim_an only) ---- */
+
+/* Whether report_work has something to write. */
+static bool report_pending(void)
+{
+	atomic_val_t ep = atomic_get(&epoch);
+
+	if (report_store_get() == NULL) {
+		return false;
+	}
+	if (atomic_get(&begin_req) == ep && rep_ep != ep) {
+		return true;
+	}
+	if (!rep_open) {
+		return false;
+	}
+	return rep_ep != ep || fin_ep == rep_ep || lib_n[0] != rep_saved[0] ||
+	       lib_n[1] != rep_saved[1] || lib_pos != rep_pos ||
+	       (atomic_get(&live) && k_uptime_get() >= next_temp);
+}
+
+/* Length i of a method of analysis ep, copied out under swim_lock; false when there is none
+ * (yet), or the analysis was replaced.
+ */
+static bool copy_length(atomic_val_t ep, enum swim_pos method, int i, struct swim_length *out)
+{
+	const struct swim_length *l;
+	bool ok;
+
+	(void)k_mutex_lock(&swim_lock, K_FOREVER);
+	ok = atomic_get(&epoch) == ep && swim_lengths(method, &l) > i;
+	if (ok) {
+		*out = l[i];
+	}
+	(void)k_mutex_unlock(&swim_lock);
+	return ok;
+}
+
+static void report_failed(int err)
+{
+	if (err != 0 && rep_err == 0) {
+		rep_err = err;
+		printk("swim: saving report %d failed (%d), the rest is not saved\n",
+		       (int)save_number, err);
+	}
+}
+
+/* Everything the saved report is behind on, holding the store's lock if it gets it within
+ * wait: closes a report whose analysis was given up, begins the one swim_run_start asked for,
+ * appends the final lengths and the position, a temperature when due, and the end once the
+ * analysis has settled.
+ */
+static void report_work(k_timeout_t wait)
+{
+	struct report_store *rs = report_store_get();
+	struct report_meta m;
+	struct swim_length l;
+	atomic_val_t ep;
+	bool begin = false;
+	uint8_t p;
+	int n;
+
+	if (!report_pending() || report_store_lock(wait) != 0) {
+		return;
+	}
+	ep = atomic_get(&epoch);
+	if (rep_open && rep_ep != ep) {
+		/* A start or reset gave its analysis up unsettled: kept as it is, truncated. */
+		(void)report_store_finish(rs, rep_pos, 0, true);
+		rep_open = false;
+	}
+	(void)k_mutex_lock(&swim_lock, K_FOREVER);
+	if (atomic_get(&begin_req) == ep && rep_ep != ep) {
+		m = begin_meta;
+		begin = true;
+	}
+	(void)k_mutex_unlock(&swim_lock);
+	if (begin) {
+		n = report_store_begin(rs, &m);
+		rep_ep = ep;
+		rep_open = n > 0;
+		rep_err = 0;
+		rep_saved[0] = rep_saved[1] = 0;
+		rep_kept = 0;
+		rep_pos = SWIM_POS_UNKNOWN;
+		next_temp = k_uptime_get();
+		(void)k_mutex_lock(&swim_lock, K_FOREVER);
+		if (atomic_get(&epoch) == ep) {
+			save_ep = ep;
+			save_number = n > 0 ? n : n == -ENOSPC ? -ENOSPC : 0;
+		}
+		(void)k_mutex_unlock(&swim_lock);
+		if (n < 0) {
+			printk("swim: report not saved (%s)\n",
+			       n == -ENOSPC ? "report storage full" : "flash error");
+		}
+	}
+	if (rep_open) {
+		for (int k = 0; k < 2; k++) {
+			enum swim_pos method = k == 0 ? SWIM_POS_WRIST : SWIM_POS_HEAD;
+
+			while (copy_length(rep_ep, method, rep_saved[k], &l)) {
+				n = report_store_add_length(rs, method, &l);
+				rep_kept += n == 0;
+				report_failed(n);
+				rep_saved[k]++;
+			}
+		}
+		(void)k_mutex_lock(&swim_lock, K_FOREVER);
+		p = atomic_get(&epoch) == rep_ep ? (uint8_t)swim_position() : rep_pos;
+		(void)k_mutex_unlock(&swim_lock);
+		if (p != rep_pos) {
+			report_failed(report_store_set_position(rs, (enum swim_pos)p));
+			rep_pos = p;
+		}
+		if (fin_ep != rep_ep && atomic_get(&live) && k_uptime_get() >= next_temp) {
+			float imu, chip;
+
+			(void)temp_read(&imu, &chip); /* NAN for a sensor that failed */
+			n = report_store_add_temp(rs, imu, chip);
+			if (n != -ENOSPC) { /* past the readings kept, or out of room: no more */
+				report_failed(n);
+			}
+			next_temp = k_uptime_get() + TEMP_EVERY_MS;
+		}
+		if (fin_ep == rep_ep) {
+			n = report_store_finish(rs, (enum swim_pos)fin_pos, fin_dropped, fin_trunc);
+			rep_open = false;
+			fin_ep = 0;
+			if (n != 0 && n != rep_err) {
+				printk("swim: finishing report %d failed (%d)\n", (int)save_number, n);
+			}
+			if (rep_kept == 0) { /* no length: the store erased it */
+				(void)k_mutex_lock(&swim_lock, K_FOREVER);
+				if (save_ep == rep_ep) {
+					save_number = 0;
+				}
+				(void)k_mutex_unlock(&swim_lock);
+			}
+		}
+	}
+	report_store_unlock();
+}
+
 /* The recording of analysis ep has ended and swim_an has fed every sample of it. Nothing to do
  * when a start or reset has replaced that analysis (after a settle wait timed out).
  */
@@ -182,11 +369,17 @@ static void settle(atomic_val_t ep)
 		if (f > 0.0f) {
 			clock_f = f;
 		}
+		fin_pos = (uint8_t)swim_position();
+		fin_trunc = swim_truncated(swim_position());
+		fin_dropped = (uint32_t)atomic_get(&drops);
+		fin_ep = ep;
 		atomic_set(&live, 0);
 		done = true;
 	}
 	(void)k_mutex_unlock(&swim_lock);
 	if (done) {
+		/* The last lengths and the end of the saved report, before power-off may cut it. */
+		report_work(K_MSEC(FINISH_WAIT_MS));
 		/* The library's bias equals the seed when no still window qualified. */
 		if (good_bias) {
 			save("swim/bias", b, sizeof(b));
@@ -224,22 +417,40 @@ static void analysis(void *p1, void *p2, void *p3)
 			(void)k_mutex_lock(&swim_lock, K_FOREVER);
 			if (atomic_get(&live) && atomic_get(&epoch) == ep) {
 				swim_feed(a, g);
+				if (rep_open && rep_ep == ep) {
+					const struct swim_length *l;
+
+					lib_n[0] = (uint16_t)swim_lengths(SWIM_POS_WRIST, &l);
+					lib_n[1] = (uint16_t)swim_lengths(SWIM_POS_HEAD, &l);
+					lib_pos = (uint8_t)swim_position();
+				}
 			}
 			(void)k_mutex_unlock(&swim_lock);
+			report_work(K_NO_WAIT);
 			continue;
 		}
 		if (stop) {
 			settle(sep);
 			continue;
 		}
-		(void)k_sem_take(&wake, K_FOREVER);
+		report_work(K_NO_WAIT);
+		if (report_pending()) {
+			(void)k_sem_take(&wake, K_MSEC(50)); /* the store was busy: try again */
+		} else if (rep_open && atomic_get(&live)) {
+			int64_t ms = next_temp - k_uptime_get();
+
+			(void)k_sem_take(&wake, K_MSEC(ms > 1 ? ms : 1));
+		} else {
+			(void)k_sem_take(&wake, K_FOREVER);
+		}
 	}
 }
 
 /* Below the flash writer (12): the queue holds about 5 s at 104 Hz while it catches up. The
- * stack covers the library's deepest step and a settings write.
+ * stack covers the library's deepest step, a settings write, and a report store call down to
+ * the flash driver or a temperature read.
  */
-K_THREAD_DEFINE(swim_an, 2048, analysis, NULL, NULL, NULL, K_PRIO_PREEMPT(14), 0, 0);
+K_THREAD_DEFINE(swim_an, 2560, analysis, NULL, NULL, NULL, K_PRIO_PREEMPT(14), 0, 0);
 
 bool swim_run_wait(void)
 {
@@ -265,6 +476,15 @@ void swim_run_start(uint16_t rate_hz)
 	(void)k_mutex_lock(&swim_lock, K_FOREVER);
 	nominal_hz = rate_hz;
 	reset_locked((float)rate_hz * clock_f, on_length);
+	/* The report swim_an begins: the time and the settings this analysis runs with. */
+	begin_meta = (struct report_meta){
+		.start_unix = clock_now(),
+		.pool_m = pool_m,
+		.rest_s = rest_s,
+		.rate_hz = (float)rate_hz,
+		.clock_f = clock_f,
+	};
+	atomic_set(&begin_req, atomic_get(&epoch));
 	atomic_set(&drops, 0);
 	offered = 0;
 	atomic_set(&live, 1);
@@ -393,13 +613,14 @@ static int print_report(const struct shell *sh)
 	atomic_val_t mine;
 	uint32_t dropped;
 	float pool;
-	int count;
+	int count, saving;
 
 	(void)k_mutex_lock(&swim_lock, K_FOREVER);
 	count = swim_report_begin(&v);
 	pool = pool_m;
 	dropped = recomputed ? flash_dropped : (uint32_t)atomic_get(&drops);
 	mine = atomic_get(&epoch);
+	saving = save_ep == mine ? save_number : 0;
 	(void)k_mutex_unlock(&swim_lock);
 
 	for (int i = 0; i < count; i++) {
@@ -411,6 +632,11 @@ static int print_report(const struct shell *sh)
 		(void)swim_report_line(&v, i, line, sizeof(line), pool, dropped);
 		(void)k_mutex_unlock(&swim_lock);
 		shell_print(sh, "%s", line);
+		if (i == 1 && saving != 0) {
+			/* After `swim pool`: whether this swim is saved as a report on the board. */
+			report_saving_format(line, sizeof(line), saving);
+			shell_print(sh, "%s", line);
+		}
 	}
 	return 0;
 }

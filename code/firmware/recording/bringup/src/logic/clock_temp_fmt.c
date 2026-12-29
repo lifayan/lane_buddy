@@ -31,8 +31,7 @@ int clock_format(char *out, size_t cap, int64_t s)
 	return snprintf(out, cap, "clock %" PRId64, s);
 }
 
-/* "24.1", "-0.5" or "?". Through whole tenths, so -0.04 is "0.0", not "-0.0". */
-static void degrees(char out[16], float c)
+void temp_degrees(char out[16], float c)
 {
 	long t;
 
@@ -48,7 +47,7 @@ int temp_format(char *out, size_t cap, float imu_c, float chip_c)
 {
 	char imu[16], chip[16];
 
-	degrees(imu, imu_c);
-	degrees(chip, chip_c);
+	temp_degrees(imu, imu_c);
+	temp_degrees(chip, chip_c);
 	return snprintf(out, cap, "temp imu %s C, chip %s C", imu, chip);
 }

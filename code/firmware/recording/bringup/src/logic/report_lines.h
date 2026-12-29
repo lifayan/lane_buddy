@@ -1,0 +1,48 @@
+/* The `report` shell lines and the `swim saving` line of `swim report`. Plain C, no Zephyr
+ * headers. The web page and the app parse these exact formats (shared cases in
+ * code/bt-web/test/protocol-cases.json).
+ */
+#ifndef REPORT_LINES_H
+#define REPORT_LINES_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "report_store.h"
+
+/* "2026-12-29T09:31:00Z" (UTC), or "time unknown" for s < 0. snprintf semantics. */
+int report_time_format(char *out, size_t cap, int64_t s);
+
+/* "report 7: 2026-12-29T09:31:00Z, complete, 12 lengths, 600 m": the time (or "time unknown"),
+ * the status (complete, incomplete or in progress), m->lengths, and metres (whole when whole,
+ * else one decimal; the caller computes it with the swim report's own rule), or "pool unset"
+ * instead of the metres when m->pool_m <= 0. snprintf semantics.
+ */
+int report_list_format(char *out, size_t cap, const struct report_meta *m, float metres);
+
+/* "report end 3 reports, 241 free", or "report end 3 reports, full" when free is 0. */
+int report_end_format(char *out, size_t cap, int count, int free);
+
+/* "report temp imu 24.1 C (start 27.8, end 23.6), chip 25.0 C (start 28.4, end 24.2)": the
+ * median, first and last reading per sensor ("?" where a sensor has none), or
+ * "report temp none" when neither has a reading. snprintf semantics.
+ */
+int report_temp_format(char *out, size_t cap, const struct report_temps *t);
+
+/* "report 7 pool 50 m" (one decimal when not whole), or "report 7 pool unset" for m <= 0. */
+int report_pool_format(char *out, size_t cap, uint32_t number, float pool_m);
+
+/* "report 7 deleted". */
+int report_deleted_format(char *out, size_t cap, uint32_t number);
+
+/* "report: error, <reason>" for a store error about report number: -EBUSY "report 7 is in
+ * progress", -ENOENT "no report 9", -ENOSPC "report storage full", else "flash error (<err>)".
+ */
+int report_error_format(char *out, size_t cap, int err, uint32_t number);
+
+/* The `swim report` line after `swim pool`: "swim saving report 7" for a report number > 0,
+ * "swim not saved, report storage full" for -ENOSPC.
+ */
+int report_saving_format(char *out, size_t cap, int number);
+
+#endif

@@ -5,9 +5,22 @@
 
 #include <zephyr/devicetree.h>
 #include <zephyr/init.h>
+#include <zephyr/kernel.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
+
+static K_MUTEX_DEFINE(store_lock);
+
+int report_store_lock(k_timeout_t wait)
+{
+	return k_mutex_lock(&store_lock, wait);
+}
+
+void report_store_unlock(void)
+{
+	(void)k_mutex_unlock(&store_lock);
+}
 
 #if DT_NODE_EXISTS(DT_NODELABEL(report_partition))
 

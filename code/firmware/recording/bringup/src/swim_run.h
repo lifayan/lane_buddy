@@ -15,7 +15,9 @@
 
 /* A recording starts at rate_hz (nominal): a new analysis, at the board's real rate (nominal
  * x the stored clock factor) and seeded with the stored gyro bias. Called before the first
- * sample; it may wait (up to a few seconds) for the last recording's analysis to settle.
+ * sample; it may wait (up to a few seconds) for the last recording's analysis to settle. The
+ * analysis thread then saves the swim as a report on the board (time, settings, lengths,
+ * temperatures), finished when the analysis settles; it never touches the flash here.
  */
 void swim_run_start(uint16_t rate_hz);
 
@@ -23,8 +25,8 @@ void swim_run_start(uint16_t rate_hz);
 void swim_run_offer(const uint8_t s[REC_SAMPLE_SIZE]);
 
 /* The recording has ended, any cause, and no sample follows. Never waits: the analysis
- * thread settles the rest, then stores the gyro bias and (after 60 s or more) the clock
- * factor.
+ * thread settles the rest, finishes the saved report, then stores the gyro bias and (after
+ * 60 s or more) the clock factor.
  */
 void swim_run_stop(void);
 

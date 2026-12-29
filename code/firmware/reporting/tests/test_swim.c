@@ -995,6 +995,78 @@ static void report_lines_exact(void)
 	LINE(2, "swim end 0 lengths, 0 full, 0 m, dropped 0");
 }
 
+/* The streamed report (a saved report read from flash a length at a time: totals first, then
+ * each line) gives swim_report_format's lines exactly. */
+static void streamed_lines_match(enum swim_pos pos, const struct swim_length *l, int n, bool tr,
+				 float pool_m, uint32_t dropped)
+{
+	struct swim_report_sum sum;
+	char want[SWIM_REPORT_LINE_MAX], got[SWIM_REPORT_LINE_MAX];
+	float metres = 0;
+	int count = swim_report_count(pos, n);
+
+	swim_report_sum_init(&sum, pos, tr);
+	for (int k = 0; k < n; k++) {
+		swim_report_sum_add(&sum, &l[k]);
+	}
+	CHECK(swim_report_sum_count(&sum) == count);
+	for (int i = 0; i < count; i++) {
+		const struct swim_length *x = i >= 2 && i < count - 1 ? &l[i - 2] : NULL;
+		int wl = swim_report_format(pos, l, n, tr, pool_m, dropped, i, want, (int)sizeof(want));
+		int gl = swim_report_stream_line(&sum, i, x, pool_m, metres, dropped, got,
+						 (int)sizeof(got));
+
+		CHECK(wl == gl && strcmp(want, got) == 0);
+		if (wl != gl || strcmp(want, got) != 0) {
+			printf("  want '%s'\n  got  '%s'\n", want, got);
+		}
+		if (x) {
+			metres += swim_report_metres(&sum, x, pool_m);
+		}
+	}
+	CHECK(swim_report_stream_line(&sum, -1, NULL, pool_m, metres, dropped, got,
+				      (int)sizeof(got)) < 0);
+	CHECK(swim_report_stream_line(&sum, count, NULL, pool_m, metres, dropped, got,
+				      (int)sizeof(got)) < 0);
+}
+
+static void streamed_format_equals_report_format(void)
+{
+	const struct swim_length L[2] = {
+		{1, 180.7f, 246.4f, 37, true, 0, SWIM_STROKE_FREE, -1, 250},
+		{1, 255.6f, 342.5f, 40, true, 1, SWIM_STROKE_FREE, 21, 350},
+	};
+	const struct swim_event ev3[2] = {{50.0f, 53.0f, SWIM_TURN, 170, 0},
+					  {99.9f, 104.1f, SWIM_TURN, -170, 0}};
+	const float pools[] = {50, 33.3f, 25, 0};
+	const enum swim_pos poss[] = {SWIM_POS_WRIST, SWIM_POS_HEAD, SWIM_POS_UNKNOWN};
+	static struct swim_length big[SWIM_MAX_LENGTHS];
+	float firm[256];
+	struct swim_length M[8];
+	bool tr;
+	int nf = ref_firm(firm);
+	int n = swim_build_lengths(ev3, 2, firm, nf, M, 8, &tr);
+
+	for (int k = 0; k < SWIM_MAX_LENGTHS; k++) { /* odd cycles, a part every 7th, sets */
+		big[k] = (struct swim_length){(uint16_t)(1 + k / 40), 10.0f * k + 0.37f,
+					      10.0f * k + 8.11f, (uint16_t)(17 + k % 13),
+					      k % 7 != 3, (uint8_t)(k % 3), (uint8_t)(k % 3),
+					      (int16_t)(k % 5 - 1), 0};
+	}
+	for (unsigned p = 0; p < sizeof(pools) / sizeof(pools[0]); p++) {
+		for (unsigned q = 0; q < sizeof(poss) / sizeof(poss[0]); q++) {
+			for (int t = 0; t < 2; t++) {
+				streamed_lines_match(poss[q], L, 2, t, pools[p], 7);
+				streamed_lines_match(poss[q], M, n, t, pools[p], 0);
+				streamed_lines_match(poss[q], M + 2, 2, t, pools[p], 0);
+				streamed_lines_match(poss[q], big, SWIM_MAX_LENGTHS, t, pools[p],
+						     123456);
+				streamed_lines_match(poss[q], big, 0, t, pools[p], 0);
+			}
+		}
+	}
+}
+
 static void no_swimming_reports_nothing(void)
 {
 	const struct swim_cfg cfg = {FS, {0, 0, 0}, count_length, 0};
@@ -1457,6 +1529,7 @@ int main(void)
 	rest_absorbing_a_stop_reaches_back();
 	long_chains_past_the_item_cap();
 	report_lines_exact();
+	streamed_format_equals_report_format();
 	no_swimming_reports_nothing();
 	position_wrist_and_head();
 	position_wrist_in_a_short_pool();
