@@ -119,8 +119,8 @@ private fun ReportList(hub: BoardHub, asker: Asker, boards: List<Board>, open: (
             Text("The swims each board has saved, newest first.", color = c.muted)
         }
         if (boards.isEmpty()) item { Text("Add a board on the Boards tab to see its saved reports.", color = c.muted) }
-        // board titles once two or more boards are connected
-        val many = boards.count { it.on } > 1
+        // board titles once two or more boards are listed, as on the page
+        val many = boards.size > 1
         for ((board, group) in boards.zip(groups)) {
             item(key = board.s.address) { Group(hub, asker, board, group, many = many, open = open) }
         }

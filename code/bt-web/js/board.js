@@ -119,7 +119,7 @@ export class BoardSession {
       error: q('.error'),
       pool: q('.pool'), rest: q('.rest'), position: q('.position'), refresh: q('.refresh'), reportNote: q('.report-note'),
       reportBlock: q('.report-block'), reportSummary: q('.report-summary'), reportCsv: q('.report-csv'),
-      reportError: q('.report-error'), reportScroll: q('.report-scroll'),
+      reportError: q('.report-error'), reportStorage: q('.report-storage'), reportScroll: q('.report-scroll'),
       reportHead: q('.report-table thead tr'), reportBody: q('.report-table tbody'),
       temps: q('.temps'),
     };
@@ -130,7 +130,10 @@ export class BoardSession {
       title: () => this.title,
       name: this.name,
       label: () => this.label,
-      changed: () => this.host.reports.render(),
+      changed: () => {
+        this.showStorage();
+        this.host.reports.render();
+      },
     }, this.id);
     this.host.reports.add(this.saved);
     this.ui.name.textContent = this.name;
@@ -628,6 +631,13 @@ export class BoardSession {
       this.swimBusy = false;
       this.render();
     }
+  }
+
+  /** The saved reports' storage warning, as one line under the live report. */
+  showStorage() {
+    const warning = this.saved?.warning ?? null;
+    this.ui.reportStorage.textContent = warning ?? '';
+    this.ui.reportStorage.hidden = !warning;
   }
 
   /** Shows this.report. The only writer of the summary, so a table that is kept keeps its

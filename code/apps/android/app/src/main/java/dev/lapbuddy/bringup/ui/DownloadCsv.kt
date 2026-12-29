@@ -63,6 +63,9 @@ private fun saveToDownloads(resolver: ContentResolver, name: String, text: Strin
         resolver.delete(uri, null, null)
         throw e
     }
-    return resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
-        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: name
+    // the file is written; a name that cannot be read back is only reported as asked for
+    return runCatching {
+        resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull() ?: name
 }

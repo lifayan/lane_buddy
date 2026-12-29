@@ -110,7 +110,7 @@ export class ReportsView {
       list: $('reports-list'), groups: $('report-groups'), empty: $('reports-empty'),
       screen: $('report-screen'), title: $('rs-title'), board: $('rs-board'), back: $('rs-back'),
       share: $('rs-share'), summary: $('rs-summary'), detail: $('rs-detail'), error: $('rs-error'),
-      note: $('rs-note'), pool: $('rs-pool'), save: $('rs-save'), csv: $('rs-csv'), del: $('rs-delete'),
+      note: $('rs-note'), reload: $('rs-reload'), pool: $('rs-pool'), save: $('rs-save'), csv: $('rs-csv'), del: $('rs-delete'),
       scroll: $('rs-scroll'), head: document.querySelector('#rs-scroll thead tr'),
       body: document.querySelector('#rs-scroll tbody'),
     };
@@ -128,6 +128,10 @@ export class ReportsView {
     ui.save.addEventListener('click', () => this.savePool());
     ui.pool.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') this.savePool();
+    });
+    ui.reload.addEventListener('click', () => {
+      const saved = this.current;
+      if (saved?.reloadable && !ui.reload.disabled) saved.open(saved.reloadable);
     });
     ui.del.addEventListener('click', () => this.current?.remove(this.current.opened?.info.number));
     this.render();
@@ -148,12 +152,10 @@ export class ReportsView {
     const b = e.target.closest('button[data-board]');
     const saved = b && this.boards.find((s) => s.key === b.dataset.board);
     if (!saved || b.disabled) return;
-    if (b.dataset.open) {
+    if (b.dataset.open || b.dataset.reload) {
       this.current = saved;
-      saved.open(Number(b.dataset.open));
-    } else if (b.dataset.reload) {
-      this.current = saved;
-      saved.open(Number(b.dataset.reload));
+      saved.show(null); // a read finishing for a report closed before must not show first
+      saved.open(Number(b.dataset.open || b.dataset.reload));
     } else if (b.dataset.delete) {
       saved.remove(Number(b.dataset.delete));
     } else if (b.dataset.act === 'refresh') {
@@ -175,8 +177,9 @@ export class ReportsView {
   savePool() {
     const saved = this.current;
     if (!saved?.opened || this.ui.save.disabled) return;
-    saved.savePool(this.ui.pool.value).then(() => {
-      if (saved.error && saved.opened) this.ui.pool.value = saved.opened.report.pool ?? ''; // not the refused value
+    saved.savePool(this.ui.pool.value).then((set) => {
+      // back to the board's value only when it refused this one; a failed re-read keeps it
+      if (!set && saved.opened) this.ui.pool.value = saved.opened.report.pool ?? '';
     });
   }
 
@@ -222,6 +225,9 @@ export class ReportsView {
     ui.error.textContent = saved.error;
     ui.error.hidden = !saved.error;
     ui.note.textContent = saved.note;
+    ui.reload.hidden = !saved.reloadable;
+    ui.reload.textContent = `Reload report ${saved.reloadable}`;
+    ui.reload.disabled = saved.off;
     ui.save.disabled = saved.off || info.status === 'in progress';
     ui.pool.disabled = ui.save.disabled;
     ui.del.disabled = ui.save.disabled;

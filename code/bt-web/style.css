@@ -492,6 +492,7 @@ button.play { min-width: 7.5rem; }
 .report-note { margin-top: 0.5rem; font-size: 0.875rem; }
 .report-note:empty, .report-summary:empty { display: none; }
 .report-summary { margin-top: 0.5rem; font-size: 0.875rem; font-weight: 600; }
+.report-storage { margin-top: 0.35rem; font-size: 0.875rem; }
 .report-error { margin-top: 0.5rem; color: var(--buoy); font-weight: 600; }
 .report-csv { margin-top: 0.5rem; }
 .report-scroll { margin-top: 0.5rem; overflow-x: auto; }

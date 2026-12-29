@@ -135,6 +135,7 @@ private fun SettingField(setting: BoardSetting, value: Double?, label: String, e
 private fun SwimSection(hub: BoardHub, s: BoardSession) {
     val card by s.card.collectAsState() // the title follows the label
     val swim by s.swim.collectAsState()
+    val reports by s.reports.collectAsState() // for the storage warning
     val damaged = card.status?.damaged == true // nothing to recompute a report from
     val title = remember(card.boardLabel, card.labelEdits) { hub.title(s) }
     val pool = remember(s) { BoardSetting({ s.swim.value.pool }, s::setPool) }
@@ -178,8 +179,9 @@ private fun SwimSection(hub: BoardHub, s: BoardSession) {
                     swimSummary(report.end, DateFormat.getTimeInstance().format(Date(swim.readAt)), report.position),
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (report.lengths.isNotEmpty()) SwimTable(report)
+                reports.warning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 DownloadCsvButton(hub, s, report)
+                if (report.lengths.isNotEmpty()) SwimTable(report)
             }
         }
     }

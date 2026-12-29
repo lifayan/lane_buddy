@@ -112,6 +112,7 @@ export class SavedReports {
     this.saving = null;  // 'saving' | 'full' | 'error' from `swim report`
     this.opened = null;  // what readSavedReport gave
     this.reloadable = 0; // the report to offer a reload of
+    this.wanted = null;  // the report open or opening: a read that ends later shows only this one
     this.note = '';      // what is being done
     this.error = '';
     this.pending = 0;    // tasks queued or running
@@ -184,6 +185,7 @@ export class SavedReports {
   }
 
   open(number) {
+    this.wanted = number;
     this.note = `Reading report ${number}…`;
     this.reloadable = 0;
     return this.task('Could not open the report', () => this.fetchReport(number));
@@ -191,17 +193,19 @@ export class SavedReports {
 
   async fetchReport(number) {
     try {
-      this.show(await readSavedReport(this.host.shell, number));
+      const opened = await readSavedReport(this.host.shell, number);
+      if (this.wanted === number) this.show(opened);
     } catch (e) {
-      if (isChanged(e)) this.reloadable = number;
+      if (isChanged(e) && this.wanted === number) this.reloadable = number;
       throw e;
     }
   }
 
-  /** Shows an opened report, or with null closes it. */
+  /** Shows an opened report, or with null closes it (a report offered for a reload stays offered). */
   show(opened) {
     this.opened = opened;
-    this.reloadable = 0;
+    if (opened) this.reloadable = 0;
+    else this.wanted = null;
     this.render();
   }
 
@@ -210,15 +214,25 @@ export class SavedReports {
     if (this.opened) downloadReport(this.host.name, this.host.label(), this.opened);
   }
 
-  /** Sets the opened report's pool from the text typed ('' forgets it), then reads it again. */
+  /** Sets the opened report's pool from the text typed ('' forgets it), then reads it again.
+   *  Resolves true when the board took the value, even if the re-read failed. */
   savePool(text) {
-    if (!this.opened) return Promise.resolve();
+    if (!this.opened) return Promise.resolve(false);
     const { number } = this.opened.info;
+    let set = false;
     return this.task('Could not set the pool length', async () => {
-      await setReportPool(this.host.shell, number, text);
-      await this.fetchReport(number); // the distances changed
+      const metres = await setReportPool(this.host.shell, number, text);
+      set = true;
+      if (this.opened?.info.number === number) {
+        this.opened = { ...this.opened, report: { ...this.opened.report, pool: metres } };
+      }
+      try {
+        await this.fetchReport(number); // the distances changed
+      } catch (e) {
+        this.error = `Pool length set, but the report could not be read again: ${e.message}.`;
+      }
       await this.fetchList();
-    });
+    }).then(() => set);
   }
 
   remove(number) {
