@@ -63,7 +63,7 @@ class BoardSessionTest {
     fun connect_reads_status_then_battery() {
         val t = board(mutableMapOf("rec info" to listOf(idle), "test battery" to listOf("[PASS] battery  4.10 V"), "test" to listOf("checks: imu ble")))
         withSession(t) { s ->
-            assertEquals(connectCommands, t.sent())
+            assertEquals(connectCommands, t.sent().filter { it != "temp" }) // the temperature poll runs alongside
             assertEquals(RecState.IDLE, s.card.value.status!!.state)
             assertEquals(4.1, s.card.value.battery!!.volts!!, 1e-9)
             assertEquals(ConnState.CONNECTED, s.card.value.conn)
@@ -190,7 +190,7 @@ class BoardSessionTest {
         val t = board(mutableMapOf("test" to listOf("checks: imu ble")))
         withSession(t, replyMs = 200) { s ->
             delay(400)
-            assertEquals(connectCommands, t.sent())
+            assertEquals(connectCommands, t.sent().filter { it != "temp" }) // the temperature poll runs alongside
             assertEquals("no reply to 'rec info'", s.card.value.error)
             assertEquals(3.9, s.card.value.battery!!.volts!!, 1e-9)
         }
@@ -416,7 +416,7 @@ class BoardSessionTest {
     fun a_clock_the_board_refuses_is_logged_and_connecting_goes_on() {
         val t = board(mutableMapOf("rec info" to listOf(idle), "clock set 1767000000" to listOf("clock: command not found")))
         withSession(t) { s ->
-            assertEquals(connectCommands, t.sent())
+            assertEquals(connectCommands, t.sent().filter { it != "temp" }) // the temperature poll runs alongside
             assertNull(s.card.value.error)
             assertTrue(s.log.value.console.any { it == "could not set the board's clock: command not found" })
         }
@@ -561,7 +561,7 @@ class BoardSessionTest {
     }
 
     @Test
-    fun temperature_is_read_only_while_recording() {
+    fun temperature_is_read_while_connected_recording_or_not() {
         val replies = mutableMapOf(
             "rec info" to listOf(idle),
             "rec live 0" to listOf("rec: error, not recording"),
@@ -570,20 +570,16 @@ class BoardSessionTest {
         val t = board(replies)
         withSession(t, tempMs = 100) { s ->
             fun reads() = t.sent().count { it == "temp" }
-            delay(300)
-            assertEquals(0, reads())
-            replies["rec info"] = listOf(recording)
-            s.refresh()
             delay(350)
-            assertTrue("${reads()}", reads() >= 3)
+            assertTrue("idle: ${reads()}", reads() >= 3)
             assertEquals(Temps(24.1, 25.0), s.card.value.temps)
             assertFalse(s.log.value.console.any { it.startsWith("temp ") || it == "$ temp" })
-            replies["rec info"] = listOf(idle)
+            replies["rec info"] = listOf(recording)
             s.refresh()
-            val after = reads()
-            delay(300)
-            assertEquals(after, reads())
-            assertNull(s.card.value.temps)
+            val before = reads()
+            delay(350)
+            assertTrue("recording: ${reads() - before}", reads() - before >= 3)
+            assertEquals(Temps(24.1, 25.0), s.card.value.temps)
         }
     }
 

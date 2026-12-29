@@ -35,7 +35,7 @@ data class CardState(
     val linkText: String? = null,
     /** Bumps whenever [BoardSession.live] changes, so the charts redraw. */
     val liveTick: Int = 0,
-    /** The temperatures while recording, else null. */
+    /** The temperatures while connected, else null. */
     val temps: Temps? = null,
 )
 
@@ -251,10 +251,10 @@ class BoardSession(
         j?.cancel()
     }
 
-    /* The temperature, shown while recording. */
+    /* The temperature, shown while connected and on screen. */
     private fun syncTemp() {
         val c = conn
-        if (recording && visible && c != null) {
+        if (visible && c != null) {
             if (tempJob == null) {
                 tempJob = c.launch {
                     while (isActive) {
@@ -265,7 +265,7 @@ class BoardSession(
             }
         } else {
             stopTemp()
-            if (!recording) _card.update { it.copy(temps = null) }
+            if (c == null) _card.update { it.copy(temps = null) }
         }
     }
 
@@ -281,7 +281,7 @@ class BoardSession(
         filter.tempBusy = true
         try {
             val temps = readTemp(swimShell(l))
-            if (temps != null && recording) _card.update { it.copy(temps = temps) }
+            if (temps != null && link != null) _card.update { it.copy(temps = temps) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

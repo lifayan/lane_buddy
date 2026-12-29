@@ -366,12 +366,12 @@ export class BoardSession {
     this.syncTemp();
   }
 
-  /* The temperature, shown while recording. */
+  /* The temperature, shown while connected. */
   syncTemp() {
-    if (this.recording && !this.tempTimer) {
+    if (this.connected && !this.tempTimer) {
       this.tempTimer = setInterval(() => this.readTemp(), TEMP_EVERY_MS);
       this.readTemp();
-    } else if (!this.recording) {
+    } else if (!this.connected) {
       clearInterval(this.tempTimer);
       this.tempTimer = 0;
       this.ui.temps.hidden = true;
@@ -379,11 +379,11 @@ export class BoardSession {
   }
 
   async readTemp() {
-    if (!this.recording || this.tempBusy) return;
+    if (!this.connected || this.tempBusy) return;
     this.tempBusy = true;
     try {
       const t = await readTemp(this.link);
-      if (t && this.recording) {
+      if (t && this.connected) {
         this.ui.temps.textContent = liveTempText(t);
         this.ui.temps.hidden = false;
       }
