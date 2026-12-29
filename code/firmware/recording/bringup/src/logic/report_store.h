@@ -6,6 +6,13 @@
  * header (time and settings), each final length of both methods, temperature readings, pool
  * corrections and an end record. Nothing is rewritten in place, so a cut leaves the last
  * complete record valid. Report numbers count up and are never reused.
+ *
+ * Sizing: a sector holds 126 records (its header and the slot kept for END aside), a report
+ * takes whole sectors, and 255 are for reports (one keeps the number floor). An hour's swim is
+ * its lengths (both methods) and 120 readings at one every 30 s (60 before, about 1.9 KB less).
+ * At 60 lengths per method an hour that is about 245 records, 2 sectors either way (about 125
+ * one-hour swims fit); at 80 per method about 285, 3 sectors where it was 2 (about 85 fit). The
+ * readings stop at REPORT_MAX_TEMPS: at most 5 sectors of them in a report.
  */
 #ifndef REPORT_STORE_H
 #define REPORT_STORE_H
@@ -18,7 +25,9 @@
 
 #define REPORT_SECTOR_SIZE 4096
 #define REPORT_MAX_SECTORS 256
-#define REPORT_MAX_TEMPS 256 /* temperature readings kept per report (4 h at one a minute) */
+/* Temperature readings kept per report: 4 h 16 min at one every 30 s (a recording is at most
+ * about 3 h 29 min). */
+#define REPORT_MAX_TEMPS 512
 
 /* Sector-addressed flash: erased bytes read 0xFF and a write can only clear bits. Each call
  * returns 0 or a negative errno. */
@@ -88,8 +97,10 @@ int report_store_begin(struct report_store *s, const struct report_meta *m);
 /* method: SWIM_POS_WRIST or SWIM_POS_HEAD. -ENOSPC once the report ran out of space (it is then
  * closed as incomplete and takes nothing more), -EINVAL with no report being written. */
 int report_store_add_length(struct report_store *s, int method, const struct swim_length *l);
-/* NAN for a sensor that failed. -ENOSPC past REPORT_MAX_TEMPS readings or out of space. */
-int report_store_add_temp(struct report_store *s, float imu_c, float chip_c);
+/* A temperature reading: t_ds its time in tenths of a second from the recording's start (the
+ * lengths' time base), NAN for a sensor that failed. -ENOSPC past REPORT_MAX_TEMPS readings (the
+ * report stays open for lengths) or out of space. */
+int report_store_add_temp(struct report_store *s, uint32_t t_ds, float imu_c, float chip_c);
 /* The position the live analysis has settled on (enum swim_pos); call it whenever it changes.
  * A record is written only when the value differs from the last one. A report cut by a power
  * loss reads with its last position, ? when none was set. */
@@ -125,6 +136,15 @@ int report_store_meta(struct report_store *s, uint32_t number, struct report_met
  * (? gives no lengths). A non-zero return from cb stops and is returned; otherwise the count. */
 int report_store_lengths(struct report_store *s, uint32_t number, enum swim_pos *pos,
 			 int (*cb)(int i, const struct swim_length *, void *), void *ctx);
+/* The per-sensor summary of a report's readings; uses a static 1 KB sort buffer (one store call
+ * at a time). */
 int report_store_temps(struct report_store *s, uint32_t number, struct report_temps *out);
+/* Calls cb with each temperature reading, oldest first, i counting from 0: its time in tenths
+ * of a second (i x 600 for a report saved before readings had a time: one a minute from the
+ * start) and both sensors (NAN for a failed one). A non-zero return from cb stops and is
+ * returned; otherwise the count, or a negative errno (-ENOENT for no such report). */
+int report_store_readings(struct report_store *s, uint32_t number,
+			  int (*cb)(int i, uint32_t t_ds, float imu_c, float chip_c, void *ctx),
+			  void *ctx);
 
 #endif

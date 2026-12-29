@@ -98,6 +98,22 @@ int report_temp_format(char *out, size_t cap, const struct report_temps *t)
 			v[0], v[1], v[2], v[3], v[4], v[5]);
 }
 
+int report_reading_format(char *out, size_t cap, int i, uint32_t t_ds, float imu_c,
+			  float chip_c)
+{
+	char imu[16], chip[16];
+
+	temp_degrees(imu, imu_c);
+	temp_degrees(chip, chip_c);
+	return snprintf(out, cap, "report temp %d: %" PRIu32 ".%" PRIu32 " s, imu %s C, chip %s C",
+			i, t_ds / 10, t_ds % 10, imu, chip);
+}
+
+int report_temps_end_format(char *out, size_t cap, int count)
+{
+	return snprintf(out, cap, "report temps end %d", count);
+}
+
 int report_pool_format(char *out, size_t cap, uint32_t number, float pool_m)
 {
 	char dist[24];

@@ -688,9 +688,9 @@ static void report_round_trip(void)
 
 		EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &l) == 0);
 	}
-	EXPECT_TRUE(report_store_add_temp(&rs, 20.0f, 25.0f) == 0);
-	EXPECT_TRUE(report_store_add_temp(&rs, 21.0f, NAN) == 0);
-	EXPECT_TRUE(report_store_add_temp(&rs, 22.0f, 26.0f) == 0);
+	EXPECT_TRUE(report_store_add_temp(&rs, 0, 20.0f, 25.0f) == 0);
+	EXPECT_TRUE(report_store_add_temp(&rs, 0, 21.0f, NAN) == 0);
+	EXPECT_TRUE(report_store_add_temp(&rs, 0, 22.0f, 26.0f) == 0);
 	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 7, false) == 0);
 
 	for (int pass = 0; pass < 2; pass++) { /* before and after a reboot */
@@ -876,7 +876,7 @@ static void report_zero_lengths_erased(void)
 	free0 = report_store_free(&rs);
 	EXPECT_TRUE(free0 == REPORT_MAX_SECTORS - 1); /* one sector keeps the number floor */
 	begin50();
-	report_store_add_temp(&rs, 20.0f, 21.0f);
+	report_store_add_temp(&rs, 0, 20.0f, 21.0f);
 	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 0, false) == 0);
 	EXPECT_TRUE(list_count() == 0 && report_store_free(&rs) == free0);
 	EXPECT_TRUE(ff_remount() == 0 && list_count() == 0);
@@ -926,8 +926,8 @@ static void report_long_swim_spans_sectors(void)
 
 		EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &l) == 0);
 		if (i % 15 == 0 && i < 900) {
-			report_store_add_temp(&rs, 20.0f + i / 100.0f, 30.0f);
-			report_store_add_temp(&rs, 20.0f + i / 100.0f, 30.0f);
+			report_store_add_temp(&rs, 0, 20.0f + i / 100.0f, 30.0f);
+			report_store_add_temp(&rs, 0, 20.0f + i / 100.0f, 30.0f);
 		}
 	}
 	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 0, false) == 0);
@@ -963,13 +963,165 @@ static void report_long_swim_spans_sectors(void)
 		}
 	}
 	EXPECT_TRUE(k == 125); /* 127 record slots, one kept for the end */
-	EXPECT_TRUE(report_store_add_temp(&rs, 20.0f, 20.0f) == -ENOSPC);
+	EXPECT_TRUE(report_store_add_temp(&rs, 0, 20.0f, 20.0f) == -ENOSPC);
 	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 3, false) == -ENOSPC);
 	EXPECT_TRUE(ff_remount() == 0);
 	EXPECT_TRUE(report_store_meta(&rs, (uint32_t)num, &m) == 0);
 	EXPECT_TRUE(m.status == REPORT_INCOMPLETE && m.pos == SWIM_POS_WRIST && m.lengths == 125);
 	EXPECT_TRUE(m.dropped == 3);
 	EXPECT_TRUE(read_lengths((uint32_t)num, &pos) == 125);
+}
+
+/* Readings collected by report_store_readings. */
+static struct {
+	int i;
+	uint32_t t_ds;
+	float imu, chip;
+} rd[600];
+static int rd_n;
+static bool rd_in_order;
+static int rd_stop_at = -1; /* return 99 at this index; -1: never */
+
+static int collect_reading(int i, uint32_t t_ds, float imu, float chip, void *ctx)
+{
+	(void)ctx;
+	if (i != rd_n) {
+		rd_in_order = false;
+	}
+	if (i == rd_stop_at) {
+		return 99;
+	}
+	if (rd_n < (int)(sizeof rd / sizeof rd[0])) {
+		rd[rd_n].i = i;
+		rd[rd_n].t_ds = t_ds;
+		rd[rd_n].imu = imu;
+		rd[rd_n].chip = chip;
+		rd_n++;
+	}
+	return 0;
+}
+
+static int read_readings(uint32_t number)
+{
+	rd_n = 0;
+	rd_in_order = true;
+	return report_store_readings(&rs, number, collect_reading, NULL);
+}
+
+/* Fails if a reading's time or a failed sensor's NAN is lost, the readings come out of order,
+ * a stop from the callback is not returned, or the summary no longer reads timed records. */
+static void report_timed_temps_round_trip(void)
+{
+	struct report_temps t;
+	struct swim_length l = mk_len(0);
+
+	ff_reset(REPORT_MAX_SECTORS);
+	EXPECT_TRUE(report_store_mount(&rs, &ff) == 0);
+	EXPECT_TRUE(begin50() == 1);
+	EXPECT_TRUE(report_store_add_temp(&rs, 0, 25.0f, 34.2f) == 0);
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &l) == 0);
+	EXPECT_TRUE(report_store_add_temp(&rs, 301, NAN, 34.0f) == 0);
+	EXPECT_TRUE(report_store_add_temp(&rs, 39007, 21.5f, NAN) == 0);
+	for (int pass = 0; pass < 3; pass++) { /* in progress, finished, after a reboot */
+		EXPECT_TRUE(read_readings(1) == 3 && rd_n == 3 && rd_in_order);
+		EXPECT_TRUE(rd[0].t_ds == 0 && rd[0].imu == 25.0f && rd[0].chip == 34.2f);
+		EXPECT_TRUE(rd[1].t_ds == 301 && isnan(rd[1].imu) && rd[1].chip == 34.0f);
+		EXPECT_TRUE(rd[2].t_ds == 39007 && rd[2].imu == 21.5f && isnan(rd[2].chip));
+		EXPECT_TRUE(report_store_temps(&rs, 1, &t) == 0);
+		EXPECT_TRUE(t.imu.count == 2 && t.imu.start == 25.0f && t.imu.end == 21.5f);
+		EXPECT_TRUE(t.chip.count == 2 && t.chip.start == 34.2f && t.chip.end == 34.0f);
+		if (pass == 0) {
+			EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 0, false) == 0);
+		} else if (pass == 1) {
+			EXPECT_TRUE(ff_remount() == 0);
+		}
+	}
+	rd_stop_at = 1;
+	EXPECT_TRUE(read_readings(1) == 99 && rd_n == 1);
+	rd_stop_at = -1;
+	EXPECT_TRUE(read_readings(2) == -ENOENT);
+}
+
+/* Rewrites every temperature record on the flash as the firmware before timed readings wrote
+ * it: type, IMU and chip floats, the rest erased, then the CRC. */
+static int make_temps_untimed(void)
+{
+	int n = 0;
+
+	for (size_t off = 0; off < sizeof ff_mem; off += 32) {
+		uint8_t *r = ff_mem + off;
+		uint32_t crc = (uint32_t)r[28] | (uint32_t)r[29] << 8 | (uint32_t)r[30] << 16 |
+			       (uint32_t)r[31] << 24;
+
+		if (r[0] != 0x04 || crc != rec_crc32(r, 28)) {
+			continue;
+		}
+		memset(r + 9, 0xFF, 28 - 9);
+		crc = rec_crc32(r, 28);
+		for (int k = 0; k < 4; k++) {
+			r[28 + k] = (uint8_t)(crc >> (8 * k));
+		}
+		n++;
+	}
+	return n;
+}
+
+/* Fails if a report saved before readings had a time does not read as one a minute, from 0. */
+static void report_old_temps_read_at_60s(void)
+{
+	struct report_temps t;
+	struct swim_length l = mk_len(0);
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	report_store_add_temp(&rs, 5, 25.0f, 30.0f);
+	report_store_add_length(&rs, SWIM_POS_WRIST, &l);
+	report_store_add_temp(&rs, 305, NAN, 29.0f);
+	report_store_add_temp(&rs, 605, 22.0f, 28.0f);
+	report_store_finish(&rs, SWIM_POS_WRIST, 0, false);
+	EXPECT_TRUE(make_temps_untimed() == 3);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(read_readings(1) == 3 && rd_in_order);
+	EXPECT_TRUE(rd[0].t_ds == 0 && rd[1].t_ds == 600 && rd[2].t_ds == 1200);
+	EXPECT_TRUE(rd[0].imu == 25.0f && isnan(rd[1].imu) && rd[2].imu == 22.0f);
+	EXPECT_TRUE(rd[0].chip == 30.0f && rd[1].chip == 29.0f && rd[2].chip == 28.0f);
+	EXPECT_TRUE(report_store_temps(&rs, 1, &t) == 0);
+	EXPECT_TRUE(t.imu.count == 2 && t.imu.start == 25.0f && t.imu.end == 22.0f);
+	EXPECT_TRUE(t.chip.count == 3 && fabsf(t.chip.median - 29.0f) < 1e-4f);
+}
+
+/* Fails if a reading past REPORT_MAX_TEMPS is kept or closes the report, or the summary and the
+ * readings miss any of the 512. */
+static void report_temps_stop_at_512(void)
+{
+	struct report_meta m;
+	struct report_temps t;
+	struct swim_length l0 = mk_len(0), l1 = mk_len(1);
+
+	EXPECT_TRUE(REPORT_MAX_TEMPS == 512);
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &l0) == 0);
+	for (int i = 0; i < 512; i++) {
+		if (report_store_add_temp(&rs, (uint32_t)i * 300, 20.0f + (i % 10) / 10.0f,
+					  30.0f) != 0) {
+			printf("FAIL reading %d refused\n", i);
+			failures++;
+			break;
+		}
+	}
+	EXPECT_TRUE(report_store_add_temp(&rs, 512 * 300, 20.0f, 30.0f) == -ENOSPC);
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &l1) == 0);
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 0, false) == 0);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
+	EXPECT_TRUE(m.status == REPORT_COMPLETE && m.lengths == 2);
+	EXPECT_TRUE(read_readings(1) == 512 && rd_in_order);
+	EXPECT_TRUE(rd[511].t_ds == 511 * 300 && rd[511].imu == 20.0f + 1 / 10.0f);
+	EXPECT_TRUE(report_store_temps(&rs, 1, &t) == 0 && t.imu.count == 512);
+	EXPECT_TRUE(fabsf(t.imu.median - 20.4f) < 1e-4f && t.chip.count == 512);
 }
 
 /* Fails if a number is handed out twice: after deleting the newest, after delete all and a
@@ -1220,7 +1372,7 @@ static void report_power_cut_anywhere(void)
 				report_store_set_position(&rs, SWIM_POS_WRIST);
 			}
 			if (i % 20 == 0) {
-				report_store_add_temp(&rs, 20.0f, 21.0f);
+				report_store_add_temp(&rs, 0, 20.0f, 21.0f);
 			}
 		}
 		report_store_finish(&rs, SWIM_POS_WRIST, 0, false);
@@ -1328,6 +1480,24 @@ static void report_temp_lines(void)
 	t.chip = t.imu;
 	report_temp_format(b, sizeof b, &t);
 	EXPECT_STR(b, "report temp none");
+}
+
+static void report_reading_lines(void)
+{
+	char b[96];
+
+	report_reading_format(b, sizeof b, 1, 0, 25.0f, 34.2f);
+	EXPECT_STR(b, "report temp 1: 0.0 s, imu 25.0 C, chip 34.2 C");
+	report_reading_format(b, sizeof b, 2, 305, NAN, 34.0f);
+	EXPECT_STR(b, "report temp 2: 30.5 s, imu ? C, chip 34.0 C");
+	report_reading_format(b, sizeof b, 66, 39007, 21.46f, NAN);
+	EXPECT_STR(b, "report temp 66: 3900.7 s, imu 21.5 C, chip ? C");
+	report_reading_format(b, sizeof b, 3, 1200, -0.04f, NAN);
+	EXPECT_STR(b, "report temp 3: 120.0 s, imu 0.0 C, chip ? C");
+	report_temps_end_format(b, sizeof b, 66);
+	EXPECT_STR(b, "report temps end 66");
+	report_temps_end_format(b, sizeof b, 0);
+	EXPECT_STR(b, "report temps end 0");
 }
 
 static void report_reply_lines(void)
@@ -1621,6 +1791,9 @@ int main(void)
 	report_zero_lengths_erased();
 	report_full_keeps_all();
 	report_long_swim_spans_sectors();
+	report_timed_temps_round_trip();
+	report_old_temps_read_at_60s();
+	report_temps_stop_at_512();
 	report_numbers_never_reused();
 	report_delete_in_progress_refused();
 	report_numbers_in_age_order();
@@ -1638,6 +1811,7 @@ int main(void)
 	report_time_lines();
 	report_list_lines();
 	report_temp_lines();
+	report_reading_lines();
 	report_reply_lines();
 	shake_one_spin_is_no();
 	shake_bounce_is_no();
