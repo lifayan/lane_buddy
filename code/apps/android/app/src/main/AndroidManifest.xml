@@ -14,7 +14,7 @@
         android:name=".LapbuddyApp"
         android:icon="@mipmap/ic_launcher"
         android:label="lapbuddy test"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.Lanebuddy">
         <activity
             android:name=".MainActivity"
             android:exported="true">

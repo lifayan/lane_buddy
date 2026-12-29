@@ -16,6 +16,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -27,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
@@ -41,6 +47,7 @@ import dev.lapbuddy.bringup.rec.BoardSession
 import dev.lapbuddy.bringup.rec.SwimReport
 import dev.lapbuddy.bringup.rec.metresText
 import dev.lapbuddy.bringup.rec.positionText
+import dev.lapbuddy.bringup.rec.reportSummary
 import dev.lapbuddy.bringup.rec.swimColumns
 import dev.lapbuddy.bringup.rec.swimSummary
 import java.text.DateFormat
@@ -49,9 +56,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 
+private val FADE = 40.dp
+
 /** The Swims tab: the swim report of every connected board. */
 @Composable
-fun SwimsScreen(hub: BoardHub, asker: Asker) {
+fun SwimsScreen(hub: BoardHub) {
     val sessions by hub.sessions.collectAsState()
     val cards by remember(sessions) {
         if (sessions.isEmpty()) flowOf(emptyList()) else combine(sessions.map { it.card }) { it.toList() }
@@ -68,7 +77,7 @@ fun SwimsScreen(hub: BoardHub, asker: Asker) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(on, key = { it.address }) { SwimSection(hub, it, asker) }
+            items(on, key = { it.address }) { SwimSection(hub, it) }
         }
     }
 }
@@ -120,10 +129,10 @@ private fun SettingField(setting: BoardSetting, value: Double?, label: String, e
     )
 }
 
-/** One board: its name and label, detected position, pool length, rest time, Refresh, the
- *  report and the saved reports. */
+/** One board: its name and label, detected position, pool length, rest time, Refresh and the
+ *  report (its saved reports are on the Reports tab). */
 @Composable
-private fun SwimSection(hub: BoardHub, s: BoardSession, asker: Asker) {
+private fun SwimSection(hub: BoardHub, s: BoardSession) {
     val card by s.card.collectAsState() // the title follows the label
     val swim by s.swim.collectAsState()
     val damaged = card.status?.damaged == true // nothing to recompute a report from
@@ -159,20 +168,44 @@ private fun SwimSection(hub: BoardHub, s: BoardSession, asker: Asker) {
             if (swim.note.isNotEmpty()) Text(swim.note, style = MaterialTheme.typography.bodySmall)
             swim.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             swim.report?.let { report ->
-                Text(swimSummary(report.end, DateFormat.getTimeInstance().format(Date(swim.readAt)), report.position))
+                val summary = remember(report) { reportSummary(report, null, null) }
+                ReportTheme {
+                    Surface(color = reportColors().bg, shape = RoundedCornerShape(16.dp)) {
+                        ReportSummaryBlock(summary, report.position, Modifier.fillMaxWidth().padding(16.dp))
+                    }
+                }
+                Text(
+                    swimSummary(report.end, DateFormat.getTimeInstance().format(Date(swim.readAt)), report.position),
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 if (report.lengths.isNotEmpty()) SwimTable(report)
                 DownloadCsvButton(hub, s, report)
             }
-            HorizontalDivider()
-            SavedReportsSection(hub, s, title, asker)
         }
     }
 }
 
+/** The per-length table. It is wider than a phone: it scrolls sideways, with a fade at the edge
+ *  that still has columns behind it. */
 @Composable
 internal fun SwimTable(report: SwimReport) {
     val columns = swimColumns(report.position)
-    Column(Modifier.horizontalScroll(rememberScrollState())) {
+    val scroll = rememberScrollState()
+    val bg = MaterialTheme.colorScheme.surface
+    Column(
+        Modifier
+            .drawWithContent {
+                drawContent()
+                val fade = FADE.toPx().coerceAtMost(size.width / 3)
+                if (scroll.canScrollForward) {
+                    drawRect(Brush.horizontalGradient(listOf(Color.Transparent, bg), startX = size.width - fade, endX = size.width), Offset(size.width - fade, 0f), Size(fade, size.height))
+                }
+                if (scroll.canScrollBackward) {
+                    drawRect(Brush.horizontalGradient(listOf(bg, Color.Transparent), startX = 0f, endX = fade), Offset.Zero, Size(fade, size.height))
+                }
+            }
+            .horizontalScroll(scroll),
+    ) {
         Row {
             for (c in columns) {
                 Text(c.title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(c.width.dp))

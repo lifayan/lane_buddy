@@ -21,24 +21,29 @@ import kotlinx.coroutines.withContext
 /** Saves [report] (with [saved] for a saved one) to the phone's Downloads folder and says where. */
 @Composable
 internal fun DownloadCsvButton(hub: BoardHub, s: BoardSession, report: SwimReport, saved: OpenedReport? = null) {
+    val download = rememberDownload(hub, s, report, saved)
+    OutlinedButton(onClick = download) { Text("Download report") }
+}
+
+/** What Download report does, for a button or the report screen's share icon. */
+@Composable
+internal fun rememberDownload(hub: BoardHub, s: BoardSession, report: SwimReport, saved: OpenedReport? = null): () -> Unit {
     val context = LocalContext.current.applicationContext
-    OutlinedButton(
-        onClick = {
-            val csv = reportCsv(report, saved?.info, saved?.temp)
-            val name = reportFileName(s.name, s.label, saved?.info, System.currentTimeMillis())
-            hub.launch {
-                val message = try {
-                    val stored = withContext(Dispatchers.IO) { saveToDownloads(context.contentResolver, name, csv) }
-                    "Saved $stored to Downloads"
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    "Could not save $name: ${e.message}"
-                }
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    return {
+        val csv = reportCsv(report, saved?.info, saved?.temp)
+        val name = reportFileName(s.name, s.label, saved?.info, System.currentTimeMillis())
+        hub.launch {
+            val message = try {
+                val stored = withContext(Dispatchers.IO) { saveToDownloads(context.contentResolver, name, csv) }
+                "Saved $stored to Downloads"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Could not save $name: ${e.message}"
             }
-        },
-    ) { Text("Download report") }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
 }
 
 /* Writes a new file in Downloads and returns its name, which Android changes if it is taken.

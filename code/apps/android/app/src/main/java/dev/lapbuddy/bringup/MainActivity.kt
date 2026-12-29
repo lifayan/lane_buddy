@@ -3,13 +3,14 @@ package dev.lapbuddy.bringup
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import dev.lapbuddy.bringup.ui.AppScreen
+import dev.lapbuddy.bringup.ui.LanebuddyTheme
 
 class MainActivity : ComponentActivity() {
     private val resumeCount = mutableIntStateOf(0)
@@ -17,8 +18,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge() // system bar icons follow the light or dark theme
         setContent {
-            MaterialTheme {
+            LanebuddyTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Surface(Modifier.safeDrawingPadding()) {
                         AppScreen(app.hub, app.ble, app.asker, resumeCount.intValue)
