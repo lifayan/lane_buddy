@@ -1,8 +1,9 @@
-// Board / Replay tabs in one page, so the Bluetooth connection survives switching. The URL
-// hash names the tab (#replay, or #csv=... which opens a recording in Replay). A switch fires
-// a "tabshow" event on window with {detail: 'board' | 'replay'}, so hidden canvases redraw.
+// Board / Reports / Replay tabs in one page, so the Bluetooth connection survives switching. The
+// URL hash names the tab (#reports, #replay, or #csv=... which opens a recording in Replay). A
+// switch fires a "tabshow" event on window with {detail: 'board' | 'reports' | 'replay'}, so
+// hidden canvases redraw.
 
-const TABS = ['board', 'replay'];
+const TABS = ['board', 'reports', 'replay'];
 const tab = (id) => document.getElementById(`tab-${id}`);
 const panel = (id) => document.getElementById(`panel-${id}`);
 
@@ -37,5 +38,6 @@ for (const id of TABS) {
   });
 }
 
-const start = location.hash.startsWith('#csv=') || location.hash === '#replay' ? 'replay' : 'board';
+const start = location.hash.startsWith('#csv=') || location.hash === '#replay' ? 'replay'
+  : location.hash === '#reports' ? 'reports' : 'board';
 show(start, { updateHash: false });

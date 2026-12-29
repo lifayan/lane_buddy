@@ -398,6 +398,11 @@ button.play { min-width: 7.5rem; }
   border-bottom: 4px solid transparent;
 }
 .tab:hover:not(:disabled) { background: none; color: var(--floor); }
+/* Three tabs and the brand on a phone-width window. */
+@media (max-width: 30rem) {
+  .brand { margin-right: 0.25rem; }
+  .tab { padding-left: 0.6rem; padding-right: 0.6rem; }
+}
 .tab[aria-selected="true"] { color: var(--floor); border-bottom-color: var(--lane); }
 .tab:focus-visible { outline-offset: -3px; }
 /* The Board tab's dot: green while connected, pulsing red while recording. */
@@ -421,7 +426,7 @@ button.play { min-width: 7.5rem; }
 .cards:empty { display: none; }
 
 /* One card per board. Its left edge is a lane line: blue when connected, red while recording. */
-.card { border-left: 6px solid var(--lane); }
+.card { border-left: 6px solid var(--lane); min-width: 0; } /* wide tables scroll inside */
 .card.is-recording { border-left-color: var(--buoy); }
 .card.offline { border-left-color: var(--edge); }
 .card.offline .live-charts, .card.offline .row { opacity: 0.45; }
@@ -500,19 +505,135 @@ button.play { min-width: 7.5rem; }
 .target select { font-size: 0.875rem; }
 .target[hidden] { display: none; }
 
-/* ---------- saved reports ---------- */
-.saved { border-top: 2px solid var(--edge); padding-top: 1rem; }
-.saved h3 { margin: 0 auto 0 0; font-size: 1.125rem; font-weight: 600; }
-.saved h4 { margin: 0 auto 0 0; font-size: 1rem; font-weight: 600; }
-.saved > * + * { margin-top: 0.5rem; }
-.saved td .actions { justify-content: flex-end; gap: 0.5rem; }
-.saved td button { font-size: 0.875rem; padding: 0.2rem 0.6rem; }
-.saved tr.open td { background: #eef7f8; }
+/* ---------- Reports tab and report screen ---------- */
+/* The report surfaces (.rs): the list's board groups, the report screen and the live summary
+ * block. Light by default; dark with brighter numbers when the system is dark. Every number
+ * colour is at least 4.5:1 on --rs-bg (computed, see README). */
+.rs {
+  --rs-bg: #ffffff;
+  --rs-ink: #0e3b53;
+  --rs-muted: #557685;
+  --rs-line: #d5e5e8;
+  --rs-raise: #eef7f8;
+  --rs-action: #1d6a86;
+  --rs-danger: #cf2f3a;
+  --rs-icon-bg: #dcedef;
+  --rs-icon: #1d6a86;
+  --c-time: #8a6500;
+  --c-distance: #1f5fbf;
+  --c-pace: #0b766c;
+  --c-count: #6a44c2;
+  background: var(--rs-bg);
+  color: var(--rs-ink);
+}
+@media (prefers-color-scheme: dark) {
+  .rs {
+    --rs-bg: #0b1418;
+    --rs-ink: #eef5f7;
+    --rs-muted: #9db3bc;
+    --rs-line: #23343b;
+    --rs-raise: #15242a;
+    --rs-action: #7cc7dc;
+    --rs-danger: #ff8a8f;
+    --rs-icon-bg: #12343f;
+    --rs-icon: #4fd8c8;
+    --c-time: #f2dc3c;
+    --c-distance: #5eaaff;
+    --c-pace: #4fd8c8;
+    --c-count: #b69cff;
+  }
+  .rs button { background: transparent; color: var(--rs-action); border-color: var(--rs-action); }
+  .rs button:hover:not(:disabled) { background: var(--rs-raise); }
+  .rs button.danger { color: var(--rs-danger); border-color: var(--rs-danger); }
+  .rs button.danger:hover:not(:disabled) { background: var(--rs-raise); }
+  .rs .opened-pool { background: var(--rs-raise); color: var(--rs-ink); border-color: var(--rs-line); }
+  .rs .storage-warning, .rs .saved-error { color: var(--rs-danger); }
+}
+.rs .quiet, .rs .pick { color: var(--rs-muted); }
+.rs .report-table th, .rs .report-table td { border-bottom-color: var(--rs-line); }
+.rs .report-table th { color: var(--rs-muted); }
+
+/* The summary block: a round swim icon with the strokes and span, then two columns of tiles,
+ * label above a big coloured number with a small unit, thin lines between the rows. */
+.summary-top { display: flex; align-items: center; gap: 1rem; }
+.swim-icon {
+  display: grid; place-items: center; flex: none;
+  width: 4.5rem; height: 4.5rem; border-radius: 50%;
+  background: var(--rs-icon-bg); color: var(--rs-icon);
+}
+.summary-what { min-width: 0; }
+.summary-kind { font-weight: 600; }
+.summary-strokes { margin: 0.15rem 0 0; padding: 0; list-style: none; }
+.summary-span { margin-top: 0.15rem; color: var(--rs-muted); }
+.tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 1.25rem;
+  margin: 1rem 0 0;
+}
+.tile { padding: 0.6rem 0; border-top: 1px solid var(--rs-line); min-width: 0; }
+.tile:nth-child(-n+2) { border-top: 0; }
+.tile dt { font-size: 1rem; font-weight: 500; }
+.tile dd { margin: 0; }
+.tile-value { font-size: 1.875rem; font-weight: 700; line-height: 1.15; letter-spacing: -0.01em; }
+.tile-unit { font-size: 0.9375rem; font-weight: 700; }
+.tile-sub { font-size: 0.875rem; color: var(--rs-muted); }
+.tile-swim dd:not(.tile-sub), .tile-elapsed dd:not(.tile-sub) { color: var(--c-time); }
+.tile-distance dd { color: var(--c-distance); }
+.tile-pace dd { color: var(--c-pace); }
+.tile-lengths dd, .tile-pool dd { color: var(--c-count); }
+.tile-pace .tile-unit, .tile-strokes .tile-unit { font-weight: 600; font-size: 0.8125rem; }
+
+/* The live report's block on a board card. */
+.report-block { margin-top: 0.75rem; border-radius: var(--radius-big); padding: 1rem 1.25rem; }
+.report-block[hidden] { display: none; }
+@media (prefers-color-scheme: light) { .report-block { padding: 0.5rem 0 0; } }
+
+/* The list, one block per board. */
+.report-groups { display: grid; gap: 1rem; }
+.report-group > * + * { margin-top: 0.5rem; }
+.group-head h3 { margin: 0 auto 0 0; font-size: 1.125rem; font-weight: 600; }
+.group-head .sr + button { margin-left: auto; }
+.report-rows { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+.report-row {
+  display: flex; align-items: center; gap: 0.75rem;
+  border-top: 1px solid var(--rs-line); padding: 0.4rem 0;
+}
+.report-row:first-child { border-top: 0; }
+button.report-open {
+  flex: 1; min-width: 0;
+  display: grid; grid-template-columns: 1fr auto; column-gap: 0.75rem;
+  text-align: left; color: var(--rs-ink); background: transparent;
+  border: 0; padding: 0.4rem 0.5rem; margin-left: -0.5rem;
+}
+button.report-open:hover:not(:disabled) { background: var(--rs-raise); }
+.report-when { font-weight: 700; }
+.report-what { grid-column: 1; font-weight: 400; color: var(--rs-muted); font-size: 0.9375rem; }
+.report-open .chevron { grid-column: 2; grid-row: 1 / 3; align-self: center; font-size: 1.5rem; color: var(--rs-muted); }
+.report-delete { font-size: 0.875rem; padding: 0.2rem 0.6rem; }
 .saved-note { font-size: 0.875rem; }
-.saved-note:empty { display: none; }
 .storage-warning, .saved-error { color: var(--buoy); font-weight: 600; }
-.opened { border-top: 1px solid var(--edge); padding-top: 0.75rem; }
-.opened > * + * { margin-top: 0.5rem; }
+
+/* The report screen: back, date, share; the summary; the actions; the table. */
+.report-screen, .reports-list { min-width: 0; } /* the wide table scrolls inside, not the page */
+.report-screen > * + * { margin-top: 1rem; }
+.rs-head { display: flex; align-items: center; gap: 1rem; }
+.rs-heading { flex: 1; min-width: 0; text-align: center; }
+.rs-heading h2 { margin: 0; font-size: 1.25rem; font-weight: 700; }
+.rs-heading h2:focus { outline: none; }
+.rs-board { font-size: 0.875rem; color: var(--rs-muted); }
+button.round {
+  display: grid; place-items: center; flex: none;
+  width: 2.75rem; height: 2.75rem; padding: 0; border-radius: 50%;
+  border: 0; background: var(--rs-raise); color: var(--rs-ink);
+}
+.rs button.round { border: 0; color: var(--rs-ink); background: var(--rs-raise); }
+.rs-detail, .rs-note { font-size: 0.875rem; color: var(--rs-muted); }
+.rs-note:empty { display: none; }
+.rs-actions { gap: 0.5rem 0.75rem; }
+.rs-actions .danger { margin-left: auto; }
+.rs-scroll { max-height: 70vh; overflow: auto; }
+.rs-scroll thead th { position: sticky; top: 0; background: var(--rs-bg); }
+.opened-pool[disabled] { opacity: 0.5; }
 .temps { font-size: 0.9375rem; }
 .card .temps { margin-top: 0.35rem; }
-.saved-list th:first-child, .saved-list td:first-child { text-align: left; }

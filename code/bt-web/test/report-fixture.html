@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- Dev only, not linked from the page: the real index.html with two pretend boards whose saved
+     reports come from test/protocol-cases.json, to look at the Reports tab and the report screen
+     without a board. Serve code/bt-web (python3 -m http.server 8002) and open
+     /test/report-fixture.html#reports, or ?open=a:2 for a report screen, ?card for the live
+     summary on the Board tab. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Report fixture · lanebuddy (dev)</title>
+  <base href="../">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<script type="module">
+  const page = await (await fetch('index.html')).text();
+  document.body.innerHTML = new DOMParser().parseFromString(page, 'text/html').body.innerHTML;
+  const params = new URLSearchParams(location.search);
+  if (params.has('card')) history.replaceState(null, '', location.pathname); // Board tab
+  await import('./js/tabs.js');
+  const { ReportsView } = await import('./js/report-view.js');
+  const { BoardSession } = await import('./js/board.js');
+  const { collectReport } = await import('./js/swim.js');
+  const cases = (await (await fetch('test/protocol-cases.json')).json()).reportSummary;
+  const lines = (name) => cases.find((c) => c.name === name);
+
+  // number, list line time, case
+  const BOARDS = {
+    a: { name: 'XIAO-F89D', label: 'left wrist', reports: [
+      [1, '2026-12-28T06:40:00Z', 'over_an_hour'],
+      [2, '2026-12-29T07:13:00Z', 'ten_lengths_freestyle_and_back'],
+      [3, 'time unknown', 'no_pool'],
+    ] },
+    b: { name: 'SWIM-0002', label: '', reports: [[1, '2026-12-29T07:20:00Z', 'temp_none']] },
+  };
+  const listLine = ([n, time, name]) => {
+    const c = lines(name);
+    const report = collectReport(c.lines);
+    const pool = report.pool === null ? 'pool unset' : `${report.pool} m`;
+    return `report ${n}: ${time}, complete, ${report.lengths.length} lengths, ${pool}`;
+  };
+  const fakeLink = (id, b) => ({
+    name: b.name, device: { id }, connected: true,
+    onLine() {}, onDisconnect() {}, disconnect() {}, send: async () => {},
+    async command(text) {
+      if (text === 'label') return [`label ${b.label || 'none'}`];
+      if (text === 'report list') {
+        return [...b.reports.map(listLine), `report end ${b.reports.length} reports, 200 free`];
+      }
+      const show = /^report show (\d+)$/.exec(text);
+      if (show) {
+        const r = b.reports.find(([n]) => n === Number(show[1]));
+        const c = lines(r[2]);
+        return [listLine(r), c.temps ?? 'report temp none', ...c.lines];
+      }
+      return [];
+    },
+  });
+
+  const host = { rate: () => 104, log() {}, changed() {}, remove() {}, reports: new ReportsView() };
+  const cards = document.getElementById('cards');
+  const sessions = Object.entries(BOARDS).map(([id, b]) => {
+    const s = new BoardSession(fakeLink(id, b), host);
+    s.boardLabel = b.label;
+    cards.append(s.card);
+    s.render();
+    return s;
+  });
+  await Promise.all(sessions.map((s) => s.saved.load()));
+  // the live report on the first card
+  sessions[0].report = collectReport(lines('ten_lengths_freestyle_and_back').lines);
+  sessions[0].showReport();
+
+  const open = /^(\w+):(\d+)$/.exec(params.get('open') ?? '');
+  if (open) {
+    const s = sessions.find((x) => x.id === open[1]);
+    host.reports.current = s.saved;
+    await s.saved.open(Number(open[2]));
+  }
+</script>
+</body>
+</html>
