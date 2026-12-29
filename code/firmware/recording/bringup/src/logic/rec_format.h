@@ -18,7 +18,10 @@ struct rec_header {
 	uint32_t samples, start_ms, stop_ms;
 };
 
-enum rec_state { REC_IDLE, REC_RECORDING, REC_STORED, REC_INCOMPLETE };
+/* REC_DAMAGED: a recording on flash that runs past the end of the partition (made before the
+ * partition shrank). It cannot be read and needs `rec erase`.
+ */
+enum rec_state { REC_IDLE, REC_RECORDING, REC_STORED, REC_INCOMPLETE, REC_DAMAGED };
 
 struct rec_status {
 	enum rec_state state;
@@ -52,6 +55,11 @@ bool rec_header_decode(const uint8_t in[REC_HEADER_SIZE], struct rec_header *h);
  * (a recording cut off by a reset); 0 otherwise.
  */
 uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE]);
+
+/* True when a recording of this many samples, with its header, fits a partition of part_size
+ * bytes.
+ */
+bool rec_fits(uint32_t samples, uint32_t part_size);
 
 /* "Downloaded" is kept in the header's padding, outside the CRC: the byte at
  * REC_DOWNLOADED_OFFSET goes from erased 0xFF to REC_DOWNLOADED_MARK when a download reaches

@@ -27,8 +27,9 @@
  * SFDP and the flash check reads the ID, so a missing or different part shows up in the check
  * rather than failing the build. 8 MHz leaves margin for jumper wires.
  *
- * The motion recording takes all of it but the last 64 KB (about 3 h 43 min at 104 Hz); the
- * flash check's `flash rw` uses the last 4 KB sector.
+ * The motion recording takes the first 15 MB (about 3 h 29 min at 104 Hz), the saved swim
+ * reports (src/report_flash.c) the last 1 MB. The flash check's `flash rw` borrows an erased
+ * sector of the recording partition.
  */
 &spi00 {
 	cs-gpios = <&gpio1 7 GPIO_ACTIVE_LOW>;
@@ -51,7 +52,12 @@
 
 			ext_rec_partition: partition@0 {
 				label = "rec";
-				reg = <0x0 0xff0000>;
+				reg = <0x0 0xf00000>;
+			};
+
+			report_partition: partition@f00000 {
+				label = "report";
+				reg = <0xf00000 0x100000>;
 			};
 		};
 	};

@@ -117,6 +117,13 @@ uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE])
 	return get_u16(in + 6);
 }
 
+bool rec_fits(uint32_t samples, uint32_t part_size)
+{
+	/* By division, so a nonsense count cannot wrap round. */
+	return part_size >= REC_HEADER_SIZE &&
+	       samples <= (part_size - REC_HEADER_SIZE) / REC_SAMPLE_SIZE;
+}
+
 bool rec_header_downloaded(const uint8_t in[REC_HEADER_SIZE])
 {
 	return rec_header_rate(in) != 0 && in[REC_DOWNLOADED_OFFSET] == REC_DOWNLOADED_MARK;
@@ -241,6 +248,14 @@ int rec_format_status(char *out, size_t cap, const struct rec_status *s, const c
 	case REC_INCOMPLETE:
 		append(out, cap, &pos, "rec: stored (incomplete), %" PRIu32 " samples, %u Hz",
 		       s->samples, (unsigned)s->rate_hz);
+		break;
+	case REC_DAMAGED:
+		/* Starts like an incomplete one with nothing to download, so the page reads it
+		 * and offers Delete.
+		 */
+		append(out, cap, &pos,
+		       "rec: stored (incomplete), 0 samples, %u Hz, damaged, erase needed",
+		       (unsigned)s->rate_hz);
 		break;
 	case REC_IDLE:
 	default:

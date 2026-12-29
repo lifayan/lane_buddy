@@ -11,6 +11,7 @@
 #include "swim_cfg.h"
 #include "label_text.h"
 #include "report_store.h"
+#include "clock_temp_fmt.h"
 
 static int failures;
 
@@ -295,6 +296,72 @@ static void status_shows_dropped(void)
 
 	rec_format_status(b, sizeof b, &s, NULL);
 	EXPECT_STR(b, "rec: stored, 100 samples, 52 Hz, 1.9 s, downloaded yes, dropped 3");
+}
+
+static void clock_lines(void)
+{
+	char b[48];
+
+	clock_format(b, sizeof b, 1767000000);
+	EXPECT_STR(b, "clock 1767000000");
+	clock_format(b, sizeof b, -1);
+	EXPECT_STR(b, "clock unset");
+}
+
+static void clock_parses_unix_seconds(void)
+{
+	int64_t s = -5;
+
+	EXPECT_TRUE(clock_parse("1767000000", &s) && s == 1767000000);
+	EXPECT_TRUE(clock_parse("1700000000", &s) && s == 1700000000);
+	EXPECT_TRUE(clock_parse("4102444800", &s) && s == 4102444800LL); /* past 32 bits */
+	s = -5;
+	EXPECT_TRUE(!clock_parse("12", &s));
+	EXPECT_TRUE(!clock_parse("1699999999", &s));
+	EXPECT_TRUE(!clock_parse("", &s));
+	EXPECT_TRUE(!clock_parse("-1767000000", &s));
+	EXPECT_TRUE(!clock_parse("1767000000.5", &s));
+	EXPECT_TRUE(!clock_parse("1767000000x", &s));
+	EXPECT_TRUE(!clock_parse("99999999999999999999", &s));
+	EXPECT_TRUE(s == -5);
+}
+
+static void temp_lines(void)
+{
+	char b[64];
+
+	temp_format(b, sizeof b, 24.1f, 25.0f);
+	EXPECT_STR(b, "temp imu 24.1 C, chip 25.0 C");
+	temp_format(b, sizeof b, NAN, 25.0f);
+	EXPECT_STR(b, "temp imu ? C, chip 25.0 C");
+	temp_format(b, sizeof b, 24.1f, NAN);
+	EXPECT_STR(b, "temp imu 24.1 C, chip ? C");
+	temp_format(b, sizeof b, -0.04f, -0.06f);
+	EXPECT_STR(b, "temp imu 0.0 C, chip -0.1 C");
+	temp_format(b, sizeof b, -12.34f, 9.96f);
+	EXPECT_STR(b, "temp imu -12.3 C, chip 10.0 C");
+}
+
+static void rec_fits_partition(void)
+{
+	const uint32_t part = 0xf00000;
+	const uint32_t most = (part - REC_HEADER_SIZE) / REC_SAMPLE_SIZE;
+
+	EXPECT_TRUE(rec_fits(0, part));
+	EXPECT_TRUE(rec_fits(most, part));
+	EXPECT_TRUE(!rec_fits(most + 1, part));
+	EXPECT_TRUE(!rec_fits(UINT32_MAX, part)); /* no wrap-around */
+	EXPECT_TRUE(!rec_fits(0, REC_HEADER_SIZE - 1));
+}
+
+static void damaged_status_line(void)
+{
+	char b[128];
+	const struct rec_status s = {.state = REC_DAMAGED, .rate_hz = 104};
+
+	rec_format_status(b, sizeof b, &s, NULL);
+	EXPECT_STR(b, "rec: stored (incomplete), 0 samples, 104 Hz, damaged, erase needed");
+	EXPECT_TRUE(!rec_autostart_ok(&s));
 }
 
 static void pool_parses_5_to_100_one_decimal(void)
@@ -1156,6 +1223,11 @@ int main(void)
 	report_mount_ignores_discard_erase_error();
 	report_finish_returns_the_whole_error();
 	report_power_cut_anywhere();
+	clock_lines();
+	clock_parses_unix_seconds();
+	temp_lines();
+	rec_fits_partition();
+	damaged_status_line();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);

@@ -8,7 +8,9 @@
  * stop uptimes, CRC). The writer erases as it goes, one whole erase block ahead of the data:
  * erasing a 16 MB external flash at start would take about a minute. A recording cut off by a
  * reset has no valid header: it is found as "incomplete" by looking for the first erased
- * sample, before the older data that may lie beyond the erased block.
+ * sample, before the older data that may lie beyond the erased block. A recording that runs
+ * past the partition's end (made before the partition shrank) is reported damaged: it is not
+ * read and needs an erase.
  *
  * Locks: rec_lock serialises the API calls (two shells may call them); imu_dev_lock() guards
  * the sensor and the "accepting" flag, so a sample is never appended after the writer has
@@ -85,7 +87,10 @@ static bool read_sample(uint8_t out[REC_SAMPLE_SIZE])
 	struct sensor_value a[3], g[3];
 	float af[3], gf[3];
 
-	if (sensor_sample_fetch(imu) != 0 || sensor_channel_get(imu, SENSOR_CHAN_ACCEL_XYZ, a) != 0 ||
+	/* Accel and gyro by name: a plain sensor_sample_fetch would read the temperature too. */
+	if (sensor_sample_fetch_chan(imu, SENSOR_CHAN_ACCEL_XYZ) != 0 ||
+	    sensor_sample_fetch_chan(imu, SENSOR_CHAN_GYRO_XYZ) != 0 ||
+	    sensor_channel_get(imu, SENSOR_CHAN_ACCEL_XYZ, a) != 0 ||
 	    sensor_channel_get(imu, SENSOR_CHAN_GYRO_XYZ, g) != 0) {
 		return false;
 	}
@@ -206,6 +211,9 @@ static struct rec_status flash_status(void)
 		return (struct rec_status){.state = REC_IDLE};
 	}
 	if (rec_header_decode(hdr, &h)) {
+		if (!rec_fits(h.samples, fa->fa_size)) {
+			return (struct rec_status){.state = REC_DAMAGED, .rate_hz = h.rate_hz};
+		}
 		return (struct rec_status){.state = REC_STORED,
 					   .samples = h.samples,
 					   .rate_hz = h.rate_hz,
@@ -217,8 +225,17 @@ static struct rec_status flash_status(void)
 		 * usually ends partway through a sample, which counts as written. Keep the whole
 		 * samples of the whole halves.
 		 */
-		uint32_t bytes = count_written((fa->fa_size - REC_HEADER_SIZE) / REC_SAMPLE_SIZE) *
-				 REC_SAMPLE_SIZE;
+		uint32_t all = (fa->fa_size - REC_HEADER_SIZE) / REC_SAMPLE_SIZE;
+		uint32_t n = count_written(all);
+		uint32_t bytes = n * REC_SAMPLE_SIZE;
+
+		/* Written right to the end: it ran on past it (a full recording gets its
+		 * header at once), so do not pass it off as a shorter one.
+		 */
+		if (n == all) {
+			return (struct rec_status){.state = REC_DAMAGED,
+						   .rate_hz = rec_header_rate(hdr)};
+		}
 
 		return (struct rec_status){
 			.state = REC_INCOMPLETE,

@@ -1,8 +1,9 @@
 /* Flash check: the external SPI NOR flash answers with a known JEDEC ID, and the size its
  * SFDP table reports (read by the driver at boot) matches that part. Read-only.
  *
- * `flash rw` goes further: it erases the last 4 KB sector, writes a pattern, reads it back
- * and erases it again. That is the one scratch sector the design allows bring-up to change.
+ * `flash rw` goes further: it takes an erased 4 KB sector, writes a pattern, reads it back
+ * and erases it again, leaving it as it was. The sector comes from the recording partition
+ * (the flash's last MB holds saved swim reports), so no stored data is touched.
  */
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 #include <zephyr/shell/shell.h>
 
 #include "checks.h"
+#include "rec.h"
 
 #define FLASH_NODE DT_COMPAT_GET_ANY_STATUS_OKAY(jedec_spi_nor)
 
@@ -86,7 +88,7 @@ enum check_result check_flash_run(char *detail, size_t len)
 	return CHECK_FAIL;
 }
 
-/* Erase, write, read back and erase the last sector. 0, or a negative error with *what set. */
+/* Erase, write, read back and erase the sector at `at`. 0, or a negative error with *what set. */
 static int scratch_rw(off_t at, const char **what)
 {
 	static uint8_t wr[RW_LEN], rd[RW_LEN];
@@ -180,9 +182,55 @@ static int cmd_flash_probe(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* The highest sector the test may use: erased, and not one the reports own. After `rec erase`
+ * the first sector always is. -ENOSPC when there is none, or a recording may write any time.
+ */
+static int scratch_sector(off_t *at)
+{
+#if DT_HAS_CHOSEN(zephyr_rec_partition)
+	off_t end = DT_REG_ADDR(DT_CHOSEN(zephyr_rec_partition)) +
+		    DT_REG_SIZE(DT_CHOSEN(zephyr_rec_partition));
+	off_t start = DT_REG_ADDR(DT_CHOSEN(zephyr_rec_partition));
+	uint8_t buf[64];
+
+	if (rec_is_recording()) {
+		return -EBUSY;
+	}
+	for (off_t s = end - SECTOR; s >= start; s -= SECTOR) {
+		size_t done = 0;
+
+		for (; done < SECTOR; done += sizeof(buf)) {
+			size_t i = 0;
+
+			if (flash_read(dev, s + done, buf, sizeof(buf)) != 0) {
+				return -EIO;
+			}
+			while (i < sizeof(buf) && buf[i] == 0xFF) {
+				i++;
+			}
+			if (i < sizeof(buf)) {
+				break;
+			}
+		}
+		if (done == SECTOR) {
+			*at = s;
+			return 0;
+		}
+	}
+	return -ENOSPC;
+#else
+	uint64_t size = 0;
+
+	if (flash_get_size(dev, &size) != 0 || size < SECTOR) {
+		return -EIO;
+	}
+	*at = (off_t)(size - SECTOR);
+	return 0;
+#endif
+}
+
 static int cmd_flash_rw(const struct shell *sh, size_t argc, char **argv)
 {
-	uint64_t size = 0;
 	const char *what = "";
 	int64_t t0;
 	off_t at;
@@ -191,11 +239,18 @@ static int cmd_flash_rw(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
 
-	if (!device_is_ready(dev) || flash_get_size(dev, &size) != 0 || size < SECTOR) {
+	if (!device_is_ready(dev)) {
 		shell_print(sh, "flash: error, not ready");
 		return -ENODEV;
 	}
-	at = (off_t)(size - SECTOR);
+	err = scratch_sector(&at);
+	if (err != 0) {
+		shell_print(sh, "flash: error, %s",
+			    err == -EBUSY    ? "recording"
+			    : err == -ENOSPC ? "no erased sector (rec erase)"
+					     : "read failed");
+		return err;
+	}
 	t0 = k_uptime_get();
 	err = scratch_rw(at, &what);
 	if (err != 0) {
@@ -208,7 +263,7 @@ static int cmd_flash_rw(const struct shell *sh, size_t argc, char **argv)
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(flash_cmds,
-	SHELL_CMD_ARG(rw, NULL, "Erase, write, read back and erase the last 4 KB sector",
+	SHELL_CMD_ARG(rw, NULL, "Erase, write, read back and erase an unused 4 KB sector",
 		      cmd_flash_rw, 1, 0),
 	SHELL_CMD_ARG(probe, NULL, "Reset and wake the chip, read its ID and status, raw SPI",
 		      cmd_flash_probe, 1, 0),
