@@ -7,6 +7,7 @@ import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
 import { readSwimReport, swimPool, swimRest, reportSummary, fillReportTable } from './swim.js';
 import { SavedReports, setClock, readTemp, liveTempText } from './reports.js';
+import { downloadReport } from './report-csv.js';
 
 const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
@@ -113,7 +114,7 @@ export class BoardSession {
       transfer: q('.transfer'), fill: q('.rope-fill'), rope: q('.rope'), transferText: q('.transfer-text'),
       error: q('.error'),
       pool: q('.pool'), rest: q('.rest'), position: q('.position'), refresh: q('.refresh'), reportNote: q('.report-note'),
-      reportSummary: q('.report-summary'),
+      reportSummary: q('.report-summary'), reportCsv: q('.report-csv'),
       reportError: q('.report-error'), reportScroll: q('.report-scroll'),
       reportHead: q('.report-table thead tr'), reportBody: q('.report-table tbody'),
       temps: q('.temps'),
@@ -123,6 +124,8 @@ export class BoardSession {
       connected: () => this.connected,
       recording: () => this.recording,
       title: () => this.title,
+      name: this.name,
+      label: () => this.label,
     });
     this.ui.name.textContent = this.name;
     this.showLabel();
@@ -152,6 +155,7 @@ export class BoardSession {
     this.ui.pool.addEventListener('change', () => this.setPool());
     this.ui.rest.addEventListener('change', () => this.setRest());
     this.ui.refresh.addEventListener('click', () => this.readReport());
+    this.ui.reportCsv.addEventListener('click', () => downloadReport(this.name, this.label, { report: this.report }));
   }
 
   drawCharts() {
@@ -630,6 +634,7 @@ export class BoardSession {
     ui.reportNote.textContent = '';
     fillReportTable(ui.reportHead, ui.reportBody, this.report);
     ui.reportScroll.hidden = lengths.length === 0;
+    ui.reportCsv.hidden = false;
   }
 
   /* ---------- actions ---------- */

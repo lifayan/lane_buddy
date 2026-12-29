@@ -73,7 +73,7 @@ internal fun SavedReportsSection(hub: BoardHub, s: BoardSession, title: String, 
             },
         )
     }
-    state.opened?.let { Opened(s, it, enabled = idle) }
+    state.opened?.let { Opened(hub, s, it, enabled = idle) }
 }
 
 @Composable
@@ -93,7 +93,7 @@ private fun ReportRow(report: ReportListLine.Report, enabled: Boolean, onOpen: (
 
 /** An opened report: totals, temperatures, its pool length and the table. */
 @Composable
-private fun Opened(s: BoardSession, opened: OpenedReport, enabled: Boolean) {
+private fun Opened(hub: BoardHub, s: BoardSession, opened: OpenedReport, enabled: Boolean) {
     val (info, temp, report) = opened
     // the text while being edited, else the report's own pool length (so a refused value goes back)
     var typed by remember(s, info.number) { mutableStateOf<String?>(null) }
@@ -124,5 +124,6 @@ private fun Opened(s: BoardSession, opened: OpenedReport, enabled: Boolean) {
         Button(onClick = { save() }, enabled = editable) { Text("Save pool") }
     }
     if (report.lengths.isNotEmpty()) SwimTable(report)
+    DownloadCsvButton(hub, s, report, opened)
     TextButton(onClick = { s.closeReport() }) { Text("Close") }
 }

@@ -161,6 +161,7 @@ private fun SwimSection(hub: BoardHub, s: BoardSession, asker: Asker) {
             swim.report?.let { report ->
                 Text(swimSummary(report.end, DateFormat.getTimeInstance().format(Date(swim.readAt)), report.position))
                 if (report.lengths.isNotEmpty()) SwimTable(report)
+                DownloadCsvButton(hub, s, report)
             }
             HorizontalDivider()
             SavedReportsSection(hub, s, title, asker)

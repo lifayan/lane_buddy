@@ -1,0 +1,32 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { reportCsv, reportFileName } from '../js/report-csv.js';
+import { parseReportListLine, parseReportTempLine } from '../js/protocol.js';
+import { collectReport } from '../js/swim.js';
+
+const cases = JSON.parse(readFileSync(new URL('./protocol-cases.json', import.meta.url)));
+
+/** What the card holds after reading these lines: a saved report, or the live one. */
+function read(lines) {
+  return {
+    info: lines.map(parseReportListLine).find((l) => l?.kind === 'report'),
+    temp: lines.map(parseReportTempLine).find(Boolean),
+    report: collectReport(lines),
+  };
+}
+
+for (const c of cases.reportCsv) {
+  test(`report CSV: ${c.name}`, () => {
+    process.env.TZ = c.zone;
+    const opened = read(c.lines);
+    assert.equal(reportCsv(opened), c.csv);
+    assert.equal(reportFileName(c.board, c.label, opened, new Date(c.now)), c.file);
+  });
+}
+
+test('report CSV: a cell with a comma or a quote is quoted', () => {
+  const opened = read(cases.reportCsv.at(-1).lines);
+  opened.report.lengths[0].stroke = 'a,"b"';
+  assert.match(reportCsv(opened), /,0,"a,""b""",,50\n$/);
+});

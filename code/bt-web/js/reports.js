@@ -3,6 +3,7 @@
 import {
   parseClockLine, parseTempLine, parseReportListLine, parseReportTempLine, parseReportReply,
 } from './protocol.js';
+import { downloadReport } from './report-csv.js';
 import { collectReport, reportSummary, fillReportTable } from './swim.js';
 
 const NUMBER = /^\d+(\.\d+)?$/;
@@ -99,14 +100,14 @@ export function storageWarning(full, saving) {
 /* ---------- the card ---------- */
 
 export class SavedReports {
-  /** root: the card's .saved element. host: {shell, connected(), recording(), title()}. */
+  /** root: the card's .saved element. host: {shell, connected(), recording(), title(), name, label()}. */
   constructor(root, host) {
     this.host = host;
     const q = (sel) => root.querySelector(sel);
     this.ui = {
       refresh: q('.saved-refresh'), deleteAll: q('.saved-delete-all'), warning: q('.storage-warning'),
       note: q('.saved-note'), error: q('.saved-error'), list: q('.saved-list'), rows: q('.saved-list tbody'),
-      opened: q('.opened'), title: q('.opened-title'), close: q('.opened-close'),
+      opened: q('.opened'), title: q('.opened-title'), close: q('.opened-close'), csv: q('.opened-csv'),
       summary: q('.opened-summary'), temps: q('.opened-temps'), position: q('.opened-position'),
       pool: q('.opened-pool'), save: q('.opened-save'), scroll: q('.opened-scroll'),
       head: q('.opened thead tr'), body: q('.opened tbody'), reload: q('.saved-reload'),
@@ -124,6 +125,7 @@ export class SavedReports {
     this.ui.deleteAll.addEventListener('click', () => this.removeAll());
     this.ui.close.addEventListener('click', () => this.show(null));
     this.ui.save.addEventListener('click', () => this.savePool());
+    this.ui.csv.addEventListener('click', () => downloadReport(host.name, host.label(), this.opened));
     this.ui.pool.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') this.savePool();
     });
