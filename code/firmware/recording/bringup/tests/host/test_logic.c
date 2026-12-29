@@ -13,6 +13,7 @@
 #include "report_store.h"
 #include "clock_temp_fmt.h"
 #include "report_lines.h"
+#include "shake_check.h"
 
 static int failures;
 
@@ -1361,6 +1362,138 @@ static void report_reply_lines(void)
 	EXPECT_STR(b, "report: error, flash error (-16)");
 }
 
+/* The shake rule as the board uses it: 8 rad/s, 2 reversals, 1.5 s. */
+static const struct shake_cfg shake_c = {.rad_s = 8.0f, .reversals = 2, .window_ms = 1500};
+
+#define SHAKE_DT_MS 10u
+
+/* Feeds one sample with x and y rates, every SHAKE_DT_MS. */
+static enum shake_verdict shake_xy(struct shake_state *s, float x, float y)
+{
+	const float g[3] = {x, y, 0.0f};
+
+	return shake_feed(s, g, SHAKE_DT_MS);
+}
+
+/* A 4 Hz square-wave swing on x from from_ms, at rest before; feeds until the verdict is not
+ * SHAKE_MORE and returns it, with its time in *at_ms.
+ */
+static enum shake_verdict shake_swing(struct shake_state *s, float amp, uint32_t from_ms,
+				      uint32_t *at_ms)
+{
+	enum shake_verdict v = SHAKE_MORE;
+	uint32_t t = 0;
+
+	while (v == SHAKE_MORE && t < 3000) {
+		t += SHAKE_DT_MS;
+		float x = t <= from_ms ? 0.0f : (((t - from_ms - 1) / 125) % 2 ? -amp : amp);
+
+		v = shake_xy(s, x, 0.0f);
+	}
+	*at_ms = t;
+	return v;
+}
+
+static void shake_one_spin_is_no(void)
+{
+	struct shake_state s;
+	enum shake_verdict v = SHAKE_MORE;
+	uint32_t t = 0;
+
+	shake_reset(&s, &shake_c);
+	while (v == SHAKE_MORE && t < 3000) {
+		t += SHAKE_DT_MS;
+		v = shake_xy(&s, t <= 200 ? 12.0f : 0.0f, 0.0f);
+	}
+	EXPECT_TRUE(v == SHAKE_NO);
+	EXPECT_TRUE(t == 1500);
+	EXPECT_TRUE(shake_reversals(&s) == 0);
+}
+
+static void shake_bounce_is_no(void)
+{
+	struct shake_state s;
+	enum shake_verdict v = SHAKE_MORE;
+	uint32_t t = 0;
+
+	shake_reset(&s, &shake_c);
+	while (v == SHAKE_MORE && t < 3000) {
+		t += SHAKE_DT_MS;
+		v = shake_xy(&s, t <= 100 ? 12.0f : t <= 200 ? -9.0f : 0.0f, 0.0f);
+	}
+	EXPECT_TRUE(v == SHAKE_NO);
+	EXPECT_TRUE(t == 1500);
+	EXPECT_TRUE(shake_reversals(&s) == 1);
+}
+
+static void shake_back_and_forth_is_yes(void)
+{
+	struct shake_state s;
+	uint32_t t;
+
+	shake_reset(&s, &shake_c);
+	EXPECT_TRUE(shake_swing(&s, 12.0f, 0, &t) == SHAKE_YES);
+	EXPECT_TRUE(t < 1500);
+	EXPECT_TRUE(shake_reversals(&s) == 2);
+}
+
+static void shake_slow_swings_ignored(void)
+{
+	struct shake_state s;
+	uint32_t t;
+
+	shake_reset(&s, &shake_c);
+	EXPECT_TRUE(shake_swing(&s, 6.0f, 0, &t) == SHAKE_NO);
+	EXPECT_TRUE(shake_reversals(&s) == 0);
+}
+
+static void shake_axes_not_mixed(void)
+{
+	struct shake_state s;
+	enum shake_verdict v = SHAKE_MORE;
+	uint32_t t = 0;
+
+	shake_reset(&s, &shake_c);
+	while (v == SHAKE_MORE && t < 3000) {
+		t += SHAKE_DT_MS;
+		v = shake_xy(&s, t <= 100 ? 12.0f : 0.0f, t > 100 && t <= 200 ? -12.0f : 0.0f);
+	}
+	EXPECT_TRUE(v == SHAKE_NO);
+	EXPECT_TRUE(shake_reversals(&s) == 0);
+}
+
+static void shake_window_ends(void)
+{
+	struct shake_state s;
+	uint32_t t;
+
+	shake_reset(&s, &shake_c);
+	EXPECT_TRUE(shake_swing(&s, 12.0f, 1600, &t) == SHAKE_NO);
+	EXPECT_TRUE(t == 1500);
+	/* swings after the window change nothing */
+	for (int i = 0; i < 100; i++) {
+		EXPECT_TRUE(shake_xy(&s, (i / 10) % 2 ? -12.0f : 12.0f, 0.0f) == SHAKE_NO);
+	}
+	EXPECT_TRUE(shake_reversals(&s) == 0);
+}
+
+/* Counting goes on to the window's end after the verdict is known, as the replay counts. */
+static void shake_counts_on_after_yes(void)
+{
+	struct shake_state s;
+	uint32_t t;
+
+	shake_reset(&s, &shake_c);
+	EXPECT_TRUE(shake_swing(&s, 12.0f, 0, &t) == SHAKE_YES);
+	while (t < 1500) {
+		t += SHAKE_DT_MS;
+		EXPECT_TRUE(shake_xy(&s, ((t - 1) / 125) % 2 ? -12.0f : 12.0f, 0.0f) == SHAKE_YES);
+	}
+	EXPECT_TRUE(shake_reversals(&s) == 11);
+	EXPECT_TRUE(shake_xy(&s, -12.0f, 0.0f) == SHAKE_YES);
+	EXPECT_TRUE(shake_reversals(&s) == 11);
+}
+
 int main(void)
 {
 	label_is_trimmed_and_kept_byte_for_byte();
@@ -1417,6 +1550,13 @@ int main(void)
 	report_list_lines();
 	report_temp_lines();
 	report_reply_lines();
+	shake_one_spin_is_no();
+	shake_bounce_is_no();
+	shake_back_and_forth_is_yes();
+	shake_slow_swings_ignored();
+	shake_axes_not_mixed();
+	shake_window_ends();
+	shake_counts_on_after_yes();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);
