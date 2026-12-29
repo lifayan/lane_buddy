@@ -14,6 +14,11 @@ void gyro_2000dps_rad_s(const uint8_t raw[6], float g[3])
 	}
 }
 
+bool wake_usr_pressed(int pin_level, uint32_t latch)
+{
+	return pin_level != 0 || latch != 0;
+}
+
 void wake_stats_reject(struct wake_stats *w, int reversals, uint32_t first_ms)
 {
 	if (w->rejected < UINT16_MAX) {

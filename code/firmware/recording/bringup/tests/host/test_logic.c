@@ -1535,6 +1535,14 @@ static void wake_rejected_count_saturates(void)
 	EXPECT_TRUE(w.last_first_ms == 65535);
 }
 
+static void wake_usr_press_rules(void)
+{
+	EXPECT_TRUE(!wake_usr_pressed(0, 0));
+	EXPECT_TRUE(wake_usr_pressed(1, 0));      /* held */
+	EXPECT_TRUE(wake_usr_pressed(0, 1));      /* tapped and let go: the latch kept it */
+	EXPECT_TRUE(wake_usr_pressed(-5, 0));     /* can't read the pin: start */
+}
+
 static void wake_start_lines(void)
 {
 	struct wake_start s = {.how = WAKE_BY_SHAKE, .reversals = 4, .took_ms = 380,
@@ -1622,6 +1630,7 @@ int main(void)
 	wake_rejected_lines();
 	wake_rejected_count_saturates();
 	wake_start_lines();
+	wake_usr_press_rules();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);

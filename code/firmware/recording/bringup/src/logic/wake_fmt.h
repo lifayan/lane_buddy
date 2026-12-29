@@ -4,6 +4,7 @@
 #ifndef WAKE_FMT_H
 #define WAKE_FMT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -11,6 +12,12 @@
  * LSB) to rad/s, x y z.
  */
 void gyro_2000dps_rad_s(const uint8_t raw[6], float g[3]);
+
+/* Whether USR counts as pressed during the shake check: the pin reads pressed (pin_level 1,
+ * from gpio_pin_get), the pin can't be read (negative: start rather than go back to off), or
+ * the pin's GPIO latch caught a press already let go (latch non-zero).
+ */
+bool wake_usr_pressed(int pin_level, uint32_t latch);
 
 /* Wakes the shake check sent back to off since the board last started. */
 struct wake_stats {

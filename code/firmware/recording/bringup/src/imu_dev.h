@@ -33,11 +33,13 @@ int imu_dev_arm_wake(uint32_t threshold_mg);
  * (WAKE_UP_SRC WU_IA). Reading it clears the latch and lets INT1 go low.
  * imu_dev_gyro_start: gyro on at 104 Hz, +/-2000 dps, block data update on; the
  * accelerometer is left as it is.
+ * imu_dev_gyro_stop: gyro back to power-down (CTRL2_G 0), the accelerometer left as it is.
  * imu_dev_gyro_read: 1 with a new gyro sample's OUTX_L_G..OUTZ_H_G in raw, 0 when none is
  * ready yet (STATUS_REG GDA).
  */
 int imu_dev_wake_latched(bool *latched);
 int imu_dev_gyro_start(void);
+int imu_dev_gyro_stop(void);
 int imu_dev_gyro_read(uint8_t raw[6]);
 
 /* Held by whoever is using the sensor (the imu check, or the recorder while it records), so

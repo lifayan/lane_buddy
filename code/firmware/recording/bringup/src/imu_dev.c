@@ -124,6 +124,11 @@ int imu_dev_gyro_start(void)
 	return 0;
 }
 
+int imu_dev_gyro_stop(void)
+{
+	return i2c_reg_write_byte_dt(&imu_i2c, REG_CTRL2_G, 0x00) == 0 ? 0 : -EIO;
+}
+
 int imu_dev_gyro_read(uint8_t raw[6])
 {
 	uint8_t status;
@@ -154,6 +159,11 @@ int imu_dev_wake_latched(bool *latched)
 }
 
 int imu_dev_gyro_start(void)
+{
+	return -ENOTSUP;
+}
+
+int imu_dev_gyro_stop(void)
 {
 	return -ENOTSUP;
 }

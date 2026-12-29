@@ -140,28 +140,38 @@ static uint32_t ms_since_wake(void)
 	return (uint32_t)k_uptime_get();
 }
 
-/* The button pressed at the wake, or still held: a button wake. The GPIO latch (cleared by
- * power_enter_off before System OFF) shows a press that has already been let go, if the wake
- * kept it.
+static const struct gpio_dt_spec btn = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
+#define BTN_PSEL NRF_DT_GPIOS_TO_PSEL(DT_ALIAS(sw0), gpios)
+
+/* USR held now, or pressed since the latch was last cleared (power_enter_off clears it just
+ * before System OFF, nothing else here does). Set up by button_woke().
+ */
+static bool usr_pressed(void)
+{
+	return wake_usr_pressed(gpio_pin_get_dt(&btn), nrf_gpio_pin_latch_get(BTN_PSEL));
+}
+
+/* The button pressed at the wake, or still held: a button wake. The GPIO latch shows a press
+ * that has already been let go, if the wake kept it. Leaves the pin as an input with its
+ * pull-up and SENSE low, so the latch also catches a tap during the check.
  */
 static bool button_woke(void)
 {
-	static const struct gpio_dt_spec btn = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
-	const uint32_t psel = NRF_DT_GPIOS_TO_PSEL(DT_ALIAS(sw0), gpios);
-
-	if (nrf_gpio_pin_latch_get(psel) != 0) {
+	if (nrf_gpio_pin_latch_get(BTN_PSEL) != 0) {
 		return true;
 	}
 	if (!gpio_is_ready_dt(&btn) || gpio_pin_configure_dt(&btn, GPIO_INPUT) != 0) {
 		return true; /* can't tell: boot */
 	}
+	nrf_gpio_cfg_sense_set(BTN_PSEL, NRF_GPIO_PIN_SENSE_LOW);
 	k_busy_wait(50); /* the pull-up settles */
-	return gpio_pin_get_dt(&btn) != 0;
+	return usr_pressed();
 }
 
 enum check_result {
 	CHECK_SHAKE,
 	CHECK_NO_SHAKE,
+	CHECK_USR, /* USR pressed during the check: a button wake */
 	CHECK_FAILED, /* fail open; *why says what went wrong */
 };
 
@@ -196,9 +206,14 @@ static enum check_result run_check(int *reversals, uint32_t *first_ms, uint32_t 
 	while (v == SHAKE_MORE) {
 		uint8_t raw[6];
 		float g[3];
-		int got = imu_dev_gyro_read(raw);
-		int64_t now = k_uptime_get();
+		int got;
+		int64_t now;
 
+		if (usr_pressed()) {
+			return CHECK_USR;
+		}
+		got = imu_dev_gyro_read(raw);
+		now = k_uptime_get();
 		if (got < 0) {
 			*why = "gyro read error";
 			return CHECK_FAILED;
@@ -239,6 +254,7 @@ static enum check_result run_check(int *reversals, uint32_t *first_ms, uint32_t 
 
 static void unchecked(const char *why)
 {
+	(void)imu_dev_gyro_stop(); /* about 0.45 mA until imu_dev_get otherwise */
 	printk("power: shake check skipped, %s, starting anyway\n", why);
 	start = (struct wake_start){.how = WAKE_BY_SHAKE_UNCHECKED, .skipped = why};
 }
@@ -274,8 +290,18 @@ static void check_shake_wake(struct wake_stats *rejected)
 		unchecked(why);
 		return;
 	}
+	if (r == CHECK_NO_SHAKE && usr_pressed()) {
+		r = CHECK_USR; /* a tap in the last sample's gap */
+	}
+	if (r == CHECK_USR) {
+		(void)imu_dev_gyro_stop();
+		printk("power: shake check stopped, USR pressed\n");
+		start.how = WAKE_BY_BUTTON;
+		return;
+	}
 	printk("power: shake check took %u ms to the first gyro sample\n", (unsigned int)first_ms);
 	if (r == CHECK_SHAKE) {
+		(void)imu_dev_gyro_stop();
 		printk("power: shake check passed, %d reversals in %u ms\n", reversals,
 		       (unsigned int)took_ms);
 		start = (struct wake_start){.how = WAKE_BY_SHAKE, .reversals = reversals,
