@@ -1,4 +1,5 @@
 /* Host unit tests for the plain-C logic in src/logic/. Run with tests/host/run.sh. */
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 #include "rec_format.h"
 #include "swim_cfg.h"
 #include "label_text.h"
+#include "report_store.h"
 
 static int failures;
 
@@ -405,6 +407,604 @@ static void label_takes_40_bytes_and_no_control_characters(void)
 	EXPECT_STR(b, in);
 }
 
+/* ---- report store, over a RAM flash: 0xFF erased, writes clear bits only, and a power cut
+ * after a set number of units (one per byte written, two per erase; a cut erase leaves half
+ * the sector erased). */
+
+static uint8_t ff_mem[REPORT_MAX_SECTORS * REPORT_SECTOR_SIZE];
+static long ff_budget = -1; /* units left before the cut; -1: no cut */
+static long ff_used;	    /* units used since ff_reset */
+static bool ff_stuck;	    /* writes report success but change nothing */
+
+static int ff_read(void *ctx, uint32_t off, void *buf, size_t len)
+{
+	(void)ctx;
+	if (off + len > sizeof ff_mem) {
+		return -EINVAL;
+	}
+	memcpy(buf, ff_mem + off, len);
+	return 0;
+}
+
+static int ff_write(void *ctx, uint32_t off, const void *buf, size_t len)
+{
+	const uint8_t *b = buf;
+
+	(void)ctx;
+	if (off + len > sizeof ff_mem) {
+		return -EINVAL;
+	}
+	if (ff_stuck) {
+		return 0;
+	}
+	for (size_t i = 0; i < len; i++) {
+		if (ff_budget == 0) {
+			return -EIO;
+		}
+		ff_mem[off + i] &= b[i];
+		ff_used++;
+		if (ff_budget > 0) {
+			ff_budget--;
+		}
+	}
+	return 0;
+}
+
+static int ff_erase(void *ctx, uint32_t sector)
+{
+	uint8_t *p = ff_mem + (size_t)sector * REPORT_SECTOR_SIZE;
+
+	(void)ctx;
+	if (ff_budget == 0) {
+		return -EIO;
+	}
+	if (ff_budget == 1) {
+		memset(p + REPORT_SECTOR_SIZE / 2, 0xFF, REPORT_SECTOR_SIZE / 2);
+		ff_budget = 0;
+		ff_used++;
+		return -EIO;
+	}
+	memset(p, 0xFF, REPORT_SECTOR_SIZE);
+	ff_used += 2;
+	if (ff_budget > 0) {
+		ff_budget -= 2;
+	}
+	return 0;
+}
+
+static struct report_flash ff = {ff_read, ff_write, ff_erase, NULL, REPORT_MAX_SECTORS};
+static struct report_store rs;
+
+static void ff_reset(uint16_t sectors)
+{
+	memset(ff_mem, 0xFF, sizeof ff_mem);
+	ff.sectors = sectors;
+	ff_budget = -1;
+	ff_used = 0;
+}
+
+/* Power back on: no cut, mount again. */
+static int ff_remount(void)
+{
+	ff_budget = -1;
+	return report_store_mount(&rs, &ff);
+}
+
+static struct swim_length mk_len(int i)
+{
+	struct swim_length l = {0};
+
+	l.set = (uint16_t)(1 + i / 10);
+	l.start = 10.0f * i + 0.25f;
+	l.end = 10.0f * i + 8.5f;
+	l.cycles = (uint16_t)(20 + i);
+	l.full = i % 3 != 0;
+	l.stops = (uint8_t)(i % 2);
+	l.stroke = SWIM_STROKE_FREE;
+	l.breaths = (int16_t)(i % 5 - 1);
+	l.final_at = l.end + 20.0f;
+	return l;
+}
+
+static bool len_eq(const struct swim_length *a, const struct swim_length *b)
+{
+	return a->set == b->set && a->start == b->start && a->end == b->end &&
+	       a->cycles == b->cycles && a->full == b->full && a->stops == b->stops &&
+	       a->stroke == b->stroke && a->breaths == b->breaths && a->final_at == b->final_at;
+}
+
+static int begin50(void)
+{
+	struct report_meta m = {0};
+
+	m.start_unix = 1767000000;
+	m.pool_m = 50.0f;
+	m.rest_s = 15.0f;
+	m.rate_hz = 104.5f;
+	m.clock_f = 1.0048f;
+	return report_store_begin(&rs, &m);
+}
+
+/* Lengths collected by report_store_lengths. */
+static struct swim_length got[600];
+static int got_n;
+static bool got_in_order;
+
+static int collect(int i, const struct swim_length *l, void *ctx)
+{
+	(void)ctx;
+	if (i != got_n) {
+		got_in_order = false;
+	}
+	if (got_n < (int)(sizeof got / sizeof got[0])) {
+		got[got_n++] = *l;
+	}
+	return 0;
+}
+
+static int read_lengths(uint32_t number, enum swim_pos *pos)
+{
+	got_n = 0;
+	got_in_order = true;
+	return report_store_lengths(&rs, number, pos, collect, NULL);
+}
+
+static int list_n;
+static struct report_meta list_last;
+
+static int count_list(const struct report_meta *m, void *ctx)
+{
+	(void)ctx;
+	list_n++;
+	list_last = *m;
+	return 0;
+}
+
+static int list_count(void)
+{
+	list_n = 0;
+	EXPECT_TRUE(report_store_list(&rs, count_list, NULL) == list_n);
+	return list_n;
+}
+
+/* A finished report with n wrist lengths (one sector for n up to 125). */
+static int quick_report(int n)
+{
+	int num = begin50();
+
+	for (int i = 0; i < n; i++) {
+		report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){.set = 1});
+	}
+	report_store_finish(&rs, SWIM_POS_WRIST, 0, false);
+	return num;
+}
+
+/* Fails if the store kept fewer, reordered or changed lengths, mixed the methods, lost the
+ * header fields, or summarised temperatures wrongly. */
+static void report_round_trip(void)
+{
+	struct report_meta m;
+	struct report_temps t;
+	enum swim_pos pos;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	EXPECT_TRUE(report_store_mount(&rs, &ff) == 0);
+	EXPECT_TRUE(begin50() == 1);
+	for (int i = 0; i < 3; i++) {
+		struct swim_length l = mk_len(i);
+
+		EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &l) == 0);
+	}
+	EXPECT_TRUE(report_store_add_temp(&rs, 20.0f, 25.0f) == 0);
+	EXPECT_TRUE(report_store_add_temp(&rs, 21.0f, NAN) == 0);
+	EXPECT_TRUE(report_store_add_temp(&rs, 22.0f, 26.0f) == 0);
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 7, false) == 0);
+
+	for (int pass = 0; pass < 2; pass++) { /* before and after a reboot */
+		EXPECT_TRUE(list_count() == 1);
+		m = list_last;
+		EXPECT_TRUE(m.number == 1 && m.start_unix == 1767000000);
+		EXPECT_TRUE(m.pool_m == 50.0f && m.rest_s == 15.0f && m.rate_hz == 104.5f &&
+			    m.clock_f == 1.0048f);
+		EXPECT_TRUE(m.status == REPORT_COMPLETE && m.pos == SWIM_POS_WRIST);
+		EXPECT_TRUE(m.lengths == 3 && m.full == 2); /* 3 x 50 m = 150 m */
+		EXPECT_TRUE(m.dropped == 7 && !m.truncated);
+		EXPECT_TRUE(read_lengths(1, &pos) == 3 && pos == SWIM_POS_WRIST && got_in_order);
+		for (int i = 0; i < 3; i++) {
+			struct swim_length l = mk_len(i);
+
+			EXPECT_TRUE(len_eq(&got[i], &l));
+		}
+		EXPECT_TRUE(report_store_temps(&rs, 1, &t) == 0);
+		EXPECT_TRUE(t.imu.start == 20.0f && t.imu.end == 22.0f && t.imu.count == 3);
+		EXPECT_TRUE(fabsf(t.imu.median - 21.0f) < 1e-4f);
+		EXPECT_TRUE(t.chip.start == 25.0f && t.chip.end == 26.0f && t.chip.count == 2);
+		EXPECT_TRUE(fabsf(t.chip.median - 25.5f) < 1e-4f);
+		EXPECT_TRUE(ff_remount() == 0);
+	}
+	EXPECT_TRUE(report_store_temps(&rs, 2, &t) == -ENOENT);
+	EXPECT_TRUE(report_store_meta(&rs, 2, &m) == -ENOENT);
+}
+
+/* Fails if report_store_lengths returns the other method's lengths, or both. */
+static void report_both_methods_until_settled(void)
+{
+	enum swim_pos pos;
+	struct report_meta m;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	for (int i = 0; i < 3; i++) {
+		struct swim_length w = mk_len(i), h = mk_len(100 + i);
+
+		EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &w) == 0);
+		EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_HEAD, &h) == 0);
+	}
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){0}) == 0);
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_UNKNOWN, &(struct swim_length){0}) ==
+		    -EINVAL);
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_HEAD, 0, true) == 0);
+	EXPECT_TRUE(read_lengths(1, &pos) == 3 && pos == SWIM_POS_HEAD);
+	for (int i = 0; i < 3; i++) {
+		struct swim_length h = mk_len(100 + i);
+
+		EXPECT_TRUE(len_eq(&got[i], &h));
+	}
+	EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
+	EXPECT_TRUE(m.lengths == 3 && m.pos == SWIM_POS_HEAD && m.truncated);
+}
+
+/* Fails if a report finished with the position unknown is erased, or yields lengths. */
+static void report_unknown_position_kept(void)
+{
+	enum swim_pos pos = SWIM_POS_WRIST;
+	struct report_meta m;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	report_store_add_length(&rs, SWIM_POS_HEAD, &(struct swim_length){.set = 1});
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_UNKNOWN, 0, false) == 0);
+	EXPECT_TRUE(list_count() == 1);
+	EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
+	EXPECT_TRUE(m.status == REPORT_COMPLETE && m.pos == SWIM_POS_UNKNOWN && m.lengths == 0);
+	EXPECT_TRUE(read_lengths(1, &pos) == 0 && pos == SWIM_POS_UNKNOWN);
+}
+
+/* Fails if a half-written length is read back, hides the ones before it, or the report is
+ * not marked incomplete after the power loss. */
+static void report_power_cut_append(void)
+{
+	for (long cut = 0; cut < 32; cut++) {
+		enum swim_pos pos;
+
+		ff_reset(REPORT_MAX_SECTORS);
+		report_store_mount(&rs, &ff);
+		begin50();
+		for (int i = 0; i < 2; i++) {
+			struct swim_length l = mk_len(i);
+
+			report_store_add_length(&rs, SWIM_POS_WRIST, &l);
+		}
+		ff_budget = cut;
+		struct swim_length l3 = mk_len(2);
+
+		report_store_add_length(&rs, SWIM_POS_WRIST, &l3);
+		EXPECT_TRUE(ff_remount() == 0);
+		EXPECT_TRUE(list_count() == 1);
+		EXPECT_TRUE(list_last.status == REPORT_INCOMPLETE && list_last.lengths == 2);
+		EXPECT_TRUE(read_lengths(1, &pos) == 2 && pos == SWIM_POS_WRIST);
+		struct swim_length l1 = mk_len(1);
+
+		EXPECT_TRUE(len_eq(&got[1], &l1));
+	}
+}
+
+/* Fails if a cut pool correction can leave a value that is neither the old nor the new one,
+ * or if a torn record blocks the next correction. */
+static void report_power_cut_pool(void)
+{
+	for (long cut = 0; cut <= 40; cut++) {
+		struct report_meta m;
+
+		ff_reset(REPORT_MAX_SECTORS);
+		report_store_mount(&rs, &ff);
+		quick_report(2);
+		ff_budget = cut;
+		report_store_set_pool(&rs, 1, 25.0f);
+		EXPECT_TRUE(ff_remount() == 0);
+		EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
+		EXPECT_TRUE(m.pool_m == 50.0f || m.pool_m == 25.0f);
+		if (cut >= 32) {
+			EXPECT_TRUE(m.pool_m == 25.0f);
+		}
+		EXPECT_TRUE(report_store_set_pool(&rs, 1, 0.0f) == 0);
+		EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0 && m.pool_m == 0.0f);
+		EXPECT_TRUE(m.status == REPORT_COMPLETE && m.lengths == 2);
+	}
+	EXPECT_TRUE(report_store_set_pool(&rs, 9, 25.0f) == -ENOENT);
+	EXPECT_TRUE(report_store_set_pool(&rs, 1, -1.0f) == -EINVAL);
+}
+
+/* Fails if a cut delete can leave part of a report (a two-sector one here), touch another
+ * report, or let the deleted number be handed out again. */
+static void report_power_cut_delete(void)
+{
+	bool seen_kept = false, seen_gone = false;
+
+	for (long cut = 0; cut <= 120; cut++) {
+		enum swim_pos pos;
+		struct report_meta m;
+		int r;
+
+		ff_reset(REPORT_MAX_SECTORS);
+		report_store_mount(&rs, &ff);
+		quick_report(1);
+		begin50();
+		for (int i = 0; i < 200; i++) {
+			struct swim_length l = mk_len(i);
+
+			report_store_add_length(&rs, SWIM_POS_WRIST, &l);
+		}
+		report_store_finish(&rs, SWIM_POS_WRIST, 0, false);
+		ff_budget = cut;
+		report_store_delete(&rs, 2);
+		EXPECT_TRUE(ff_remount() == 0);
+		r = report_store_meta(&rs, 2, &m);
+		if (r == 0) {
+			seen_kept = true;
+			EXPECT_TRUE(m.status == REPORT_COMPLETE && m.lengths == 200);
+			EXPECT_TRUE(read_lengths(2, &pos) == 200);
+			struct swim_length l = mk_len(199);
+
+			EXPECT_TRUE(len_eq(&got[199], &l));
+			EXPECT_TRUE(report_store_free(&rs) == REPORT_MAX_SECTORS - 4);
+		} else {
+			seen_gone = true;
+			EXPECT_TRUE(r == -ENOENT);
+			EXPECT_TRUE(report_store_free(&rs) == REPORT_MAX_SECTORS - 2);
+		}
+		EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0 && m.lengths == 1);
+		EXPECT_TRUE(begin50() == 3);
+	}
+	EXPECT_TRUE(seen_kept && seen_gone);
+}
+
+/* Fails if a report with no length is kept, its sectors are not freed, or an unfinished one
+ * with no length survives a reboot. */
+static void report_zero_lengths_erased(void)
+{
+	int free0;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	free0 = report_store_free(&rs);
+	EXPECT_TRUE(free0 == REPORT_MAX_SECTORS - 1); /* one sector keeps the number floor */
+	begin50();
+	report_store_add_temp(&rs, 20.0f, 21.0f);
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 0, false) == 0);
+	EXPECT_TRUE(list_count() == 0 && report_store_free(&rs) == free0);
+	EXPECT_TRUE(ff_remount() == 0 && list_count() == 0);
+	begin50(); /* the power goes before the first length */
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(list_count() == 0 && report_store_free(&rs) == free0);
+}
+
+/* Fails if a full area overwrites or drops a report, or begin does not refuse. */
+static void report_full_keeps_all(void)
+{
+	int n = 0;
+	enum swim_pos pos;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	while (n < REPORT_MAX_SECTORS && quick_report(1) > 0) {
+		n++;
+	}
+	EXPECT_TRUE(n == REPORT_MAX_SECTORS - 1);
+	EXPECT_TRUE(report_store_free(&rs) == 0);
+	EXPECT_TRUE(begin50() == -ENOSPC);
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){0}) ==
+		    -EINVAL);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(list_count() == n && list_last.number == (uint32_t)n);
+	EXPECT_TRUE(read_lengths(1, &pos) == 1 && read_lengths((uint32_t)n, &pos) == 1);
+	/* Deleting the newest in a full area still keeps its number used. */
+	EXPECT_TRUE(report_store_delete(&rs, (uint32_t)n) == 0);
+	EXPECT_TRUE(begin50() == n + 1);
+}
+
+/* Fails if a report cannot continue into further sectors, reads them out of order, or a report
+ * that runs out of space is lost or left without its position. */
+static void report_long_swim_spans_sectors(void)
+{
+	enum swim_pos pos;
+	struct report_meta m;
+	struct report_temps t;
+	int k = -1, num;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	for (int i = 0; i < 450; i++) {
+		struct swim_length l = mk_len(i);
+
+		EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &l) == 0);
+		if (i % 15 == 0 && i < 900) {
+			report_store_add_temp(&rs, 20.0f + i / 100.0f, 30.0f);
+			report_store_add_temp(&rs, 20.0f + i / 100.0f, 30.0f);
+		}
+	}
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 0, false) == 0);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(read_lengths(1, &pos) == 450 && got_in_order);
+	for (int i = 0; i < 450; i++) {
+		struct swim_length l = mk_len(i);
+
+		if (!len_eq(&got[i], &l)) {
+			printf("FAIL length %d differs\n", i);
+			failures++;
+			break;
+		}
+	}
+	EXPECT_TRUE(report_store_temps(&rs, 1, &t) == 0 && t.imu.count == 60);
+	EXPECT_TRUE(t.imu.start == 20.0f && t.imu.end == 20.0f + 435 / 100.0f);
+	EXPECT_TRUE(report_store_free(&rs) == REPORT_MAX_SECTORS - 1 - 5);
+
+	/* Only one sector left: the report closes as incomplete when it fills. */
+	while (report_store_free(&rs) > 1) {
+		quick_report(1);
+	}
+	num = begin50();
+	for (int i = 0; i < 200; i++) {
+		struct swim_length l = mk_len(i);
+		int r = report_store_add_length(&rs, SWIM_POS_WRIST, &l);
+
+		if (r != 0) {
+			EXPECT_TRUE(r == -ENOSPC);
+			if (k < 0) {
+				k = i;
+			}
+		}
+	}
+	EXPECT_TRUE(k == 125); /* 127 record slots, one kept for the end */
+	EXPECT_TRUE(report_store_add_temp(&rs, 20.0f, 20.0f) == -ENOSPC);
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 3, false) == -ENOSPC);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(report_store_meta(&rs, (uint32_t)num, &m) == 0);
+	EXPECT_TRUE(m.status == REPORT_INCOMPLETE && m.pos == SWIM_POS_WRIST && m.lengths == 125);
+	EXPECT_TRUE(m.dropped == 3);
+	EXPECT_TRUE(read_lengths((uint32_t)num, &pos) == 125);
+}
+
+/* Fails if a number is handed out twice: after deleting the newest, after delete all and a
+ * reboot, or after a report with no length was erased. */
+static void report_numbers_never_reused(void)
+{
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	EXPECT_TRUE(quick_report(1) == 1 && quick_report(1) == 2 && quick_report(1) == 3);
+	EXPECT_TRUE(report_store_delete(&rs, 3) == 0);
+	EXPECT_TRUE(report_store_delete(&rs, 3) == -ENOENT);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(quick_report(1) == 4);
+	EXPECT_TRUE(report_store_delete_all(&rs) == 3);
+	EXPECT_TRUE(list_count() == 0 && report_store_free(&rs) == REPORT_MAX_SECTORS - 1);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(quick_report(0) == 5); /* no length: erased */
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(begin50() == 6);
+	/* More floor records than one sector holds. */
+	for (int i = 0; i < 300; i++) {
+		report_store_finish(&rs, SWIM_POS_WRIST, 0, false);
+		begin50();
+	}
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(begin50() == 307);
+}
+
+/* Fails if the report being written can be deleted, corrected, or a second one begun. */
+static void report_delete_in_progress_refused(void)
+{
+	int num;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	quick_report(1);
+	num = begin50();
+	EXPECT_TRUE(report_store_delete(&rs, (uint32_t)num) == -EBUSY);
+	EXPECT_TRUE(report_store_set_pool(&rs, (uint32_t)num, 25.0f) == -EBUSY);
+	EXPECT_TRUE(begin50() == -EBUSY);
+	EXPECT_TRUE(report_store_delete_all(&rs) == 1);
+	EXPECT_TRUE(list_count() == 1 && list_last.status == REPORT_IN_PROGRESS);
+}
+
+/* Fails if a write the flash did not keep is taken as done: the report must stop taking
+ * records (no gap) and read as incomplete. */
+static void report_write_not_kept_is_an_error(void)
+{
+	struct report_meta m;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){.set = 1});
+	ff_stuck = true;
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){0}) == -EIO);
+	ff_stuck = false;
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){0}) ==
+		    -ENOSPC);
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 0, false) == -EIO);
+	EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
+	EXPECT_TRUE(m.status == REPORT_INCOMPLETE && m.lengths == 1);
+}
+
+/* A whole swim cut at every unit, on a small area: after the reboot there is never more than
+ * the one report, its lengths are a prefix of what was written, it reads complete only when
+ * every length is there, and no sector is lost. Fails if any write step (begin, append,
+ * continuation, temperature, finish, pool) can leave anything else. */
+static void report_power_cut_anywhere(void)
+{
+	const int n = 300;
+	long total = 0;
+
+	for (long cut = -1;; cut++) {
+		enum swim_pos pos;
+		struct report_meta m;
+
+		ff_reset(8);
+		report_store_mount(&rs, &ff);
+		ff_used = 0;
+		ff_budget = cut;
+		begin50();
+		for (int i = 0; i < n; i++) {
+			struct swim_length l = mk_len(i);
+
+			report_store_add_length(&rs, i % 2 ? SWIM_POS_HEAD : SWIM_POS_WRIST, &l);
+			if (i % 20 == 0) {
+				report_store_add_temp(&rs, 20.0f, 21.0f);
+			}
+		}
+		report_store_finish(&rs, SWIM_POS_WRIST, 0, false);
+		report_store_set_pool(&rs, 1, 25.0f);
+		if (cut < 0) {
+			total = ff_used;
+			continue;
+		}
+		if (cut > total) {
+			break;
+		}
+		EXPECT_TRUE(ff_remount() == 0);
+		int count = list_count();
+
+		EXPECT_TRUE(count <= 1);
+		if (count == 1) {
+			int k;
+
+			EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
+			k = read_lengths(1, &pos);
+			EXPECT_TRUE(k >= 1 && pos == SWIM_POS_WRIST);
+			for (int i = 0; i < k; i++) {
+				struct swim_length l = mk_len(2 * i);
+
+				if (!len_eq(&got[i], &l)) {
+					printf("FAIL cut %ld: length %d differs\n", cut, i);
+					failures++;
+					break;
+				}
+			}
+			EXPECT_TRUE(m.status != REPORT_COMPLETE || k == n / 2);
+			EXPECT_TRUE(m.pool_m == 50.0f || m.pool_m == 25.0f);
+		}
+		EXPECT_TRUE(report_store_delete_all(&rs) == count);
+		if (report_store_free(&rs) != 7) {
+			printf("FAIL cut %ld: free %d\n", cut, report_store_free(&rs));
+			failures++;
+		}
+	}
+}
+
 int main(void)
 {
 	label_is_trimmed_and_kept_byte_for_byte();
@@ -434,6 +1034,19 @@ int main(void)
 	data_line_format();
 	status_lines();
 	status_shows_dropped();
+	report_round_trip();
+	report_both_methods_until_settled();
+	report_unknown_position_kept();
+	report_power_cut_append();
+	report_power_cut_pool();
+	report_power_cut_delete();
+	report_zero_lengths_erased();
+	report_full_keeps_all();
+	report_long_swim_spans_sectors();
+	report_numbers_never_reused();
+	report_delete_in_progress_refused();
+	report_write_not_kept_is_an_error();
+	report_power_cut_anywhere();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);
