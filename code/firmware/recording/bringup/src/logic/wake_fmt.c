@@ -30,16 +30,32 @@ void wake_stats_reject(struct wake_stats *w, int reversals, uint32_t first_ms)
 	w->last_first_ms = (uint16_t)(first_ms > UINT16_MAX ? UINT16_MAX : first_ms);
 }
 
+void wake_stats_arm_retries(struct wake_stats *w, int n)
+{
+	if (n > 0) {
+		uint32_t sum = (uint32_t)w->arm_retries + (uint32_t)n;
+
+		w->arm_retries = (uint16_t)(sum > UINT16_MAX ? UINT16_MAX : sum);
+	}
+}
+
 int wake_rejected_format(char *out, size_t cap, const struct wake_stats *w)
 {
+	char retries[32] = "";
+
+	if (w->arm_retries > 0) {
+		(void)snprintf(retries, sizeof retries, ", %u arm retries",
+			       (unsigned int)w->arm_retries);
+	}
 	if (w->rejected == 0) {
-		return snprintf(out, cap, "power: no wakes rejected since the last start");
+		return snprintf(out, cap, "power: no wakes rejected since the last start%s",
+				retries);
 	}
 	return snprintf(out, cap,
 			"power: %u wake%s rejected since the last start, last %u reversals, first "
-			"gyro sample after %u ms",
+			"gyro sample after %u ms%s",
 			(unsigned int)w->rejected, w->rejected == 1 ? "" : "s",
-			(unsigned int)w->last_reversals, (unsigned int)w->last_first_ms);
+			(unsigned int)w->last_reversals, (unsigned int)w->last_first_ms, retries);
 }
 
 int wake_start_format(char *out, size_t cap, const struct wake_start *s)

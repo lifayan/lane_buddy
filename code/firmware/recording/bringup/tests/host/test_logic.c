@@ -1535,6 +1535,26 @@ static void wake_rejected_count_saturates(void)
 	EXPECT_TRUE(w.last_first_ms == 65535);
 }
 
+static void wake_arm_retry_lines(void)
+{
+	struct wake_stats w = {0};
+	char b[128];
+
+	wake_stats_arm_retries(&w, 2);
+	wake_rejected_format(b, sizeof b, &w);
+	EXPECT_STR(b, "power: no wakes rejected since the last start, 2 arm retries");
+	wake_stats_reject(&w, 1, 412);
+	wake_stats_arm_retries(&w, 3);
+	wake_rejected_format(b, sizeof b, &w);
+	EXPECT_STR(b, "power: 1 wake rejected since the last start, last 1 reversals, first gyro "
+		      "sample after 412 ms, 5 arm retries");
+	w.arm_retries = 65534;
+	wake_stats_arm_retries(&w, 3);
+	EXPECT_TRUE(w.arm_retries == 65535);
+	wake_stats_arm_retries(&w, -1);
+	EXPECT_TRUE(w.arm_retries == 65535);
+}
+
 static void wake_usr_press_rules(void)
 {
 	EXPECT_TRUE(!wake_usr_pressed(0, 0));
@@ -1631,6 +1651,7 @@ int main(void)
 	wake_rejected_count_saturates();
 	wake_start_lines();
 	wake_usr_press_rules();
+	wake_arm_retry_lines();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);

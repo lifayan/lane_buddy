@@ -49,6 +49,9 @@
 #define FLASH_NODE    DT_COMPAT_GET_ANY_STATUS_OKAY(jedec_spi_nor)
 #define IMU_PWR_NODE  DT_NODELABEL(pdm_imu_pwr)
 #define IMU_NODE      DT_ALIAS(imu0)
+/* Re-arming the shake watch on a moving board: this many more tries, this far apart. */
+#define ARM_RETRIES   3
+#define ARM_RETRY_MS  1000
 
 static const struct gpio_dt_spec btn = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 static struct gpio_callback btn_cb;
@@ -143,8 +146,30 @@ void power_enter_off(void)
 		bool shake = false;
 
 		if (CONFIG_BRINGUP_SHAKE_WAKE_MG > 0) {
-			shake = imu_dev_arm_wake(CONFIG_BRINGUP_SHAKE_WAKE_MG) == 0;
-			printk("power: shake to wake %s\n", shake ? "armed" : "unavailable");
+			int err = imu_dev_arm_wake(CONFIG_BRINGUP_SHAKE_WAKE_MG);
+			int retries = 0;
+
+			/* -EBUSY: the board is moving (INT1 won't stay low). Give it a few more
+			 * seconds to settle.
+			 */
+			while (err == -EBUSY && retries < ARM_RETRIES) {
+				k_msleep(ARM_RETRY_MS);
+				retries++;
+				err = imu_dev_arm_wake(CONFIG_BRINGUP_SHAKE_WAKE_MG);
+			}
+			if (retries > 0) {
+				shake_wake_arm_retries(retries);
+			}
+			/* Still moving: keep the watch anyway (its registers are set, the wake
+			 * latched as always). The board wakes straight back into the gyro check
+			 * (src/shake_wake.c), which keeps it on only for a real shake. Each such
+			 * wake still goes through System OFF and the whole check.
+			 */
+			shake = err == 0 || err == -EBUSY;
+			printk("power: shake to wake %s\n",
+			       err == 0	       ? "armed"
+			       : err == -EBUSY ? "armed, the board is still moving"
+					       : "unavailable");
 		}
 		if (shake) {
 			/* INT1 goes high and stays high on a strong shake. */
@@ -274,7 +299,7 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_wakes(const struct shell *sh, size_t argc, char **argv)
 {
-	char rejected[112];
+	char rejected[144];
 	char start[112];
 
 	ARG_UNUSED(argc);

@@ -24,13 +24,18 @@ struct wake_stats {
 	uint16_t rejected;      /* saturates at 65535 */
 	uint8_t last_reversals; /* of the last rejected wake, up to 255 */
 	uint16_t last_first_ms; /* its wake to first gyro sample, up to 65535 */
+	uint16_t arm_retries;   /* re-arms of the shake watch that met a moving board, saturates */
 };
 
 /* Counts one more rejected wake, with its reversals and time to the first gyro sample. */
 void wake_stats_reject(struct wake_stats *w, int reversals, uint32_t first_ms);
 
+/* Counts n more retries of the shake watch's arming (n <= 0: none). */
+void wake_stats_arm_retries(struct wake_stats *w, int n);
+
 /* "power: 3 wakes rejected since the last start, last 1 reversals, first gyro sample after
- * 412 ms" ("1 wake", or "power: no wakes rejected since the last start"). snprintf semantics.
+ * 412 ms" ("1 wake", or "power: no wakes rejected since the last start"), then
+ * ", N arm retries" when there were any. snprintf semantics.
  */
 int wake_rejected_format(char *out, size_t cap, const struct wake_stats *w);
 

@@ -26,8 +26,11 @@ config BRINGUP_SHAKE_WAKE_MG
 	help
 	  While off, the IMU watches in low-power mode (about 10-30 uA) and wakes the board
 	  when the acceleration on any axis changes by more than this between two samples
-	  (26 Hz, 125 mg steps). 2000 mg needs a deliberate shake; a bump or a bag should not
-	  wake it. 0 cuts the IMU's power instead and only the USR button wakes the board.
+	  (26 Hz, 125 mg steps). A bump or a bag can pass this; the gyro check right after
+	  the wake (BRINGUP_SHAKE_REVERSALS, BRINGUP_SHAKE_RAD_S_X10, BRINGUP_SHAKE_WINDOW_MS)
+	  rejects those and sends the board straight back to off, so only a real back-and-forth
+	  shake turns it on. 0 cuts the IMU's power instead and only the USR button wakes the
+	  board.
 
 config BRINGUP_SHAKE_REVERSALS
 	int "A shake wake stays on after this many rotation reversals"

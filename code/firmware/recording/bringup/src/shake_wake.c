@@ -61,7 +61,7 @@ static struct wake_start start;
 
 /* --- The rejected-wake counts, kept across System OFF ---------------------------------- */
 
-#define WAKE_LOG_MAGIC 0x53484B31u /* "SHK1" */
+#define WAKE_LOG_MAGIC 0x53484B32u /* "SHK2" */
 
 struct wake_log {
 	uint32_t magic;
@@ -115,6 +115,14 @@ static void wake_log_store(const struct wake_stats *stats)
 	volatile_log.stats = *stats;
 }
 #endif
+
+void shake_wake_arm_retries(int n)
+{
+	struct wake_stats stats = wake_log_load();
+
+	wake_stats_arm_retries(&stats, n);
+	wake_log_store(&stats);
+}
 
 void shake_wake_lines(char *rejected, size_t rejected_cap, char *start_line, size_t start_cap)
 {
@@ -281,10 +289,12 @@ static void check_shake_wake(struct wake_stats *rejected)
 	 * up (main.c). A reset before that, a wake from off included, makes MCUboot swap the
 	 * previous image back: never go back to off unconfirmed.
 	 */
+#if defined(CONFIG_MCUBOOT_IMG_MANAGER)
 	if (!boot_is_img_confirmed()) {
 		unchecked("firmware update not confirmed yet");
 		return;
 	}
+#endif /* no MCUboot image management: the image counts as confirmed */
 	r = run_check(&reversals, &first_ms, &took_ms, &why);
 	if (r == CHECK_FAILED) {
 		unchecked(why);

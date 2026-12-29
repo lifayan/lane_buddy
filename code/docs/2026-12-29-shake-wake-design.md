@@ -37,16 +37,21 @@ setting it down hard, carrying it in a bag, and real wake shakes of different st
 reversal count, speed threshold and window from those, so every drop fails and every shake passes,
 with margin.
 
-## Open (for the build)
+## Open (for the build): answered
 
-Exact thresholds and window; whether to log rejected wakes (count) for tuning; how long stage 2
-may take before giving up.
+- Thresholds and window: 2 reversals faster than 8 rad/s within 1.5 s (data below), kept after
+  the board test.
+- Logging rejected wakes: yes, counted across System OFF in retained RAM and shown by
+  `power wakes`.
+- How long stage 2 may take: the window plus 300 ms after the first gyro sample, or 300 ms with
+  no sample. Past that the board starts anyway (fails open), so a dead gyro never keeps it off.
 
 ## Data, 2026-12-29 (XIAO-7D74, 104 Hz; files in records/records/29_dec_shake/, not committed)
 
 A: 8 drops (5 on the table from 10–20 cm, 3 on a cushion). B: 3 hard put-downs, 3 sharp taps, 20 s
 walking. C: 5 wake shakes (2 strong, 2 gentle, 1 normal), 1–2 s each. Stage 1 emulated as today
-(26 Hz, any axis jumps > 2 g): 11 drop/knock events and all 5 shakes trigger it; walking never did.
+(26 Hz, any axis jumps > 2 g): 12 drop/knock events (as `code/scripts/shake_replay.py` finds
+them) and all 5 shakes trigger it; walking never did.
 
 Stage 2 measure: on any gyro axis, the number of direction reversals between swings faster than a
 threshold, in a window starting when the gyro is ready after the wake.
@@ -63,4 +68,11 @@ is the weak case, so the guidance becomes "shake for about 2 s". First build ste
 from a System OFF wake to the first gyro sample (MCUboot + init); if it is well over 0.3 s, the check
 must start earlier (e.g. the IMU's own gyro turned on by the app before System OFF is too costly —
 so instead shorten boot to the check, or lengthen the window and ask for a longer shake).
-Only 5 shakes and 11 knocks from one person: thresholds get a second data round before release.
+Only 5 shakes and 12 knocks from one person: thresholds get a second data round before release.
+
+## Board test, 2026-12-29
+
+XIAO-7D74 on battery, sealed in a box. The first gyro sample came 102 ms after the wake. 11
+drops and knocks were all rejected. Normal, gentle and strong 2 s shakes were accepted, in
+0.34–0.45 s, often after 1–2 rejected wakes from picking the box up. A 1 s shake was rejected.
+USR was not tested (sealed box). Ryan kept the rule: "do not want it easier to wake".
