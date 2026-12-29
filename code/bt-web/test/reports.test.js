@@ -244,3 +244,39 @@ test('the opened report carries its readings to the CSV, also after a pool save'
   await saved.savePool('25');
   assert.equal(saved.opened.readings.length, 2);
 });
+
+test('the report shows as soon as report show is read; the readings follow', async () => {
+  const saved = boardWith({ ...SAVED(), 'report temps 7': READINGS });
+  const shell = saved.host.shell;
+  const command = shell.command.bind(shell);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let asked;
+  const asking = new Promise((resolve) => { asked = resolve; });
+  shell.command = async (text, isDone) => {
+    if (text === 'report temps 7') {
+      asked();
+      await held; // the board still sending its readings
+    }
+    return command(text, isDone);
+  };
+  const opening = saved.open(7);
+  await asking;
+  assert.equal(saved.opened?.info.number, 7);
+  assert.equal(saved.opened.readings ?? null, null);
+  release();
+  await opening;
+  assert.equal(saved.opened.readings.length, 2);
+});
+
+test('readings that arrive after Back and another report opened are not added to it', async () => {
+  const saved = boardWith({ ...SAVED(), 'report temps 7': READINGS, 'report temps 8': ['report: command not found'] });
+  const shell = saved.host.shell;
+  const command = shell.command.bind(shell);
+  shell.command = async (text, isDone) => {
+    if (text === 'report temps 7') { saved.show(null); saved.wanted = 8; }
+    return command(text, isDone);
+  };
+  await saved.open(7);
+  assert.equal(saved.opened, null);
+});

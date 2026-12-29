@@ -43,6 +43,10 @@ test('no lengths, no shading', () => {
 test('the section: heading, legend with both sensors and the lengths, end labels, the table', () => {
   const html = tempsSectionHtml(READINGS, LENGTHS);
   assert.match(html, /<h3[^>]*>Temperatures<\/h3>/);
+  assert.match(html, /<th scope="col">From start<\/th>/);
+  assert.match(html, /class="temps-chart" tabindex="0" role="group" aria-label="Temperature chart, use the arrow keys"/);
+  assert.match(html, /class="sr temps-live" role="status"/);
+  assert.doesNotMatch(html, /class="temps-tip"[^>]*role=/); // the pointer's tooltip is not announced
   assert.deepEqual(all(html, /class="temps-key-name">([^<]*)</g), ['IMU', 'Chip', 'Swim lengths']);
   assert.equal(all(html, /class="temps-band"/g).length, 2);
   assert.match(html, />°C</);

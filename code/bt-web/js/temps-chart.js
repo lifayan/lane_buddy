@@ -133,7 +133,7 @@ function tableHtml(readings, lengths) {
     return `<tr class="temps-row"><td>${clockText(r.t)}</td><td>${degrees(r.imu)}</td><td>${degrees(r.chip)}</td><td>${n ?? ''}</td></tr>`;
   }).join('');
   return '<div class="temps-scroll"><table class="report-table temps-table">' +
-    '<thead><tr><th scope="col">Time</th><th scope="col">IMU °C</th><th scope="col">Chip °C</th><th scope="col">Length</th></tr></thead>' +
+    '<thead><tr><th scope="col">From start</th><th scope="col">IMU °C</th><th scope="col">Chip °C</th><th scope="col">Length</th></tr></thead>' +
     `<tbody>${rows}</tbody></table></div>`;
 }
 
@@ -144,15 +144,24 @@ export function tempsSectionHtml(readings, lengths) {
   const count = `${readings.length} ${readings.length === 1 ? 'reading' : 'readings'}`;
   return '<h3 class="temps-title">Temperatures</h3>' +
     `<p class="temps-note">${count}, minutes from the start</p>` + LEGEND +
-    `<div class="temps-chart" tabindex="0" aria-describedby="temps-tip">${svgHtml(tempsChart(readings, lengths))}` +
-    '<div class="temps-tip" id="temps-tip" role="status" hidden></div></div>' +
+    `<div class="temps-chart" tabindex="0" role="group" aria-label="Temperature chart, use the arrow keys">${svgHtml(tempsChart(readings, lengths))}` +
+    '<div class="temps-tip" aria-hidden="true" hidden></div><p class="sr temps-live" role="status"></p></div>' +
     tableHtml(readings, lengths);
 }
 
-/* The readout of reading i: the time, then a row per sensor, value first. */
-function tipHtml(r, lengths) {
+/* The time of a reading as the readout gives it: from the start, not a time of day. */
+const fromStart = (r, lengths) => {
   const n = lengthAt(r.t, lengths);
-  return `<p class="temps-tip-time">${clockText(r.t)}${n === null ? '' : ` · length ${n}`}</p>` +
+  return `+${clockText(r.t)} from start${n === null ? '' : ` · length ${n}`}`;
+};
+
+/* What the keyboard's readout says of a reading. */
+const spoken = (r, lengths) =>
+  `${SERIES.map((s) => `${s.name} ${degrees(r[s.key])} °C`).join(', ')}, ${fromStart(r, lengths)}`;
+
+/* The pointer's tooltip of a reading: the time, then a row per sensor, value first. */
+function tipHtml(r, lengths) {
+  return `<p class="temps-tip-time">${fromStart(r, lengths)}</p>` +
     SERIES.map((s) => `<p><span class="temps-tipkey temps-key-${s.key}" aria-hidden="true"></span>` +
       `<strong>${degrees(r[s.key])}°</strong> <span class="temps-tip-name">${s.name}</span></p>`).join('');
 }
@@ -167,11 +176,12 @@ export function showTemps(el, readings, lengths) {
   const box = el.querySelector('.temps-chart');
   const svg = box.querySelector('svg');
   const tip = box.querySelector('.temps-tip');
+  const live = box.querySelector('.temps-live'); // announced on keyboard moves only
   const cross = svg.querySelector('.temps-cross');
   const marks = [...svg.querySelectorAll('.temps-hover')];
   let at = -1;
 
-  const point = (i) => {
+  const point = (i, keyboard = false) => {
     at = Math.max(0, Math.min(readings.length - 1, i));
     const r = readings[at];
     const cx = chart.x(r.t);
@@ -187,6 +197,7 @@ export function showTemps(el, readings, lengths) {
       }
     });
     tip.innerHTML = tipHtml(r, lengths);
+    if (keyboard) live.textContent = spoken(r, lengths);
     tip.hidden = false;
     const scale = svg.getBoundingClientRect().width / W;
     const px = cx * scale;
@@ -211,12 +222,12 @@ export function showTemps(el, readings, lengths) {
   };
   box.addEventListener('pointermove', (e) => point(nearest(e.clientX)));
   box.addEventListener('pointerleave', () => { if (document.activeElement !== box) hide(); });
-  box.addEventListener('focus', () => point(at < 0 ? readings.length - 1 : at));
+  box.addEventListener('focus', () => point(at < 0 ? readings.length - 1 : at, true));
   box.addEventListener('blur', hide);
   box.addEventListener('keydown', (e) => {
     const step = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity }[e.key];
     if (step === undefined) return;
     e.preventDefault();
-    point(Number.isFinite(step) ? at + step : step < 0 ? 0 : readings.length - 1);
+    point(Number.isFinite(step) ? at + step : step < 0 ? 0 : readings.length - 1, true);
   });
 }

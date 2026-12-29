@@ -209,8 +209,14 @@ export class SavedReports {
     try {
       const opened = await readSavedReport(this.host.shell, number);
       if (this.wanted !== number) return;
+      // shown now; the readings follow (a re-read keeps the ones it had until then)
+      const had = this.opened?.info.number === number ? this.opened.readings : null;
+      this.show({ ...opened, readings: had ?? null });
       const readings = await readReportTemps(this.host.shell, number);
-      if (this.wanted === number) this.show({ ...opened, readings });
+      if (this.wanted === number && this.opened?.info.number === number) {
+        this.opened = { ...this.opened, readings };
+        this.render();
+      }
     } catch (e) {
       if (isChanged(e) && this.wanted === number) this.reloadable = number;
       throw e;

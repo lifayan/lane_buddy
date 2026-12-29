@@ -253,8 +253,15 @@ class BoardReports(
         try {
             val opened = readSavedReport(shell, number)
             if (wanted != number) return
+            // shown now; the readings follow (a re-read keeps the ones it had until then)
+            _state.update { s ->
+                val had = s.opened?.takeIf { it.info.number == number }?.readings
+                s.copy(opened = opened.copy(readings = had), changed = null)
+            }
             val readings = readReportTemps(shell, number)
-            if (wanted == number) _state.update { it.copy(opened = opened.copy(readings = readings), changed = null) }
+            if (wanted == number) {
+                _state.update { s -> s.copy(opened = s.opened?.takeIf { it.info.number == number }?.copy(readings = readings) ?: s.opened) }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

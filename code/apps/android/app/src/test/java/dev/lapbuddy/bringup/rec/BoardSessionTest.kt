@@ -464,6 +464,22 @@ class BoardSessionTest {
     }
 
     @Test
+    fun the_report_shows_as_soon_as_report_show_is_read_and_the_readings_follow() {
+        val replies = saved()
+        replies["report temps 7"] = emptyList() // the board still sending its readings
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)
+            delay(500)
+            assertEquals(7, s.reports.value.opened!!.info.number)
+            assertNull(s.reports.value.opened!!.readings)
+            t.board(readingLines.joinToString("") { "$it\r\n" })
+            delay(300)
+            assertEquals(2, s.reports.value.opened!!.readings!!.size)
+        }
+    }
+
+    @Test
     fun without_report_temps_the_report_still_opens_with_no_readings_and_no_error() {
         val replies = saved() // the board answers `report temps` with command not found
         val t = board(replies)

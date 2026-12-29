@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,15 +67,26 @@ private val SENSORS = listOf<Pair<String, (TempReading) -> Double?>>("IMU" to { 
 private fun degrees(c: Double?) = if (c == null) "—" else String.format(Locale.US, "%.1f", c)
 private fun tick(v: Double) = if (v % 1.0 == 0.0) "${v.toLong()}" else "$v"
 
-/** The section's rows in a LazyColumn: the heading, legend and chart, then a row per reading.
+/** The section in a LazyColumn: the heading, legend and chart, then the readings table in a box
+ *  of its own that scrolls inside (as the page's), so the screen's item gaps stay out of it.
  *  Nothing without readings (older firmware, or none saved). */
 fun LazyListScope.tempsSection(readings: List<TempReading>?, lengths: List<SwimLine.Length>) {
     if (readings.isNullOrEmpty()) return
     item(key = "temps-chart") { TempsChart(readings, lengths) }
-    item(key = "temps-head") { TempsRow("Time", "IMU °C", "Chip °C", "Length", head = true) }
-    items(readings.size, key = { "temp-$it" }) { i ->
-        val r = readings[i]
-        TempsRow(clockText(r.t), degrees(r.imu), degrees(r.chip), lengthAt(r.t, lengths)?.toString() ?: "")
+    item(key = "temps-table") { TempsTable(readings, lengths) }
+}
+
+/* The header, then up to about ten rows in view; more scroll inside, laid out lazily. */
+@Composable
+private fun TempsTable(readings: List<TempReading>, lengths: List<SwimLine.Length>) {
+    Column {
+        TempsRow("From start", "IMU °C", "Chip °C", "Length", head = true)
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+            items(readings.size, key = { it }) { i ->
+                val r = readings[i]
+                TempsRow(clockText(r.t), degrees(r.imu), degrees(r.chip), lengthAt(r.t, lengths)?.toString() ?: "")
+            }
+        }
     }
 }
 
@@ -122,7 +135,7 @@ private fun TempsChart(readings: List<TempReading>, lengths: List<SwimLine.Lengt
         val r = at?.let { readings[it] }
         Text(
             if (r == null) "Touch the chart to read a time."
-            else "${degrees(r.imu)}° IMU · ${degrees(r.chip)}° chip — ${clockText(r.t)}" +
+            else "${degrees(r.imu)}° IMU · ${degrees(r.chip)}° chip — +${clockText(r.t)} from start" +
                 (lengthAt(r.t, lengths)?.let { ", length $it" } ?: ""),
             color = if (r == null) c.muted else c.ink, fontSize = 14.sp,
             fontWeight = if (r == null) FontWeight.Normal else FontWeight.SemiBold,
