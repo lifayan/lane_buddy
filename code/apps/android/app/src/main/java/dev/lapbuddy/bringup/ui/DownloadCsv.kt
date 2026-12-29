@@ -32,8 +32,11 @@ internal fun rememberDownload(hub: BoardHub, s: BoardSession, report: SwimReport
     val context = LocalContext.current.applicationContext
     return {
         hub.launch {
-            // a saved report waits for its readings, still on their way just after it opened
-            val opened = saved?.let { s.reportForDownload()?.takeIf { o -> o.info.number == it.info.number } ?: it }
+            // a saved report waits for its readings, still on their way just after it opened;
+            // closed or switched meanwhile → no file, rather than one without its readings
+            val opened = saved?.let {
+                s.reportForDownload()?.takeIf { o -> o.info.number == it.info.number } ?: return@launch
+            }
             val csv = if (opened != null) savedReportCsv(opened) else reportCsv(report)
             val name = reportFileName(s.name, s.label, opened?.info, System.currentTimeMillis())
             val message = try {
