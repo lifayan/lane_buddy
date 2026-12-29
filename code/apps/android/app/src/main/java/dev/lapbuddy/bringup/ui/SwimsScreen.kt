@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -47,6 +48,7 @@ import dev.lapbuddy.bringup.rec.BoardSession
 import dev.lapbuddy.bringup.rec.SwimReport
 import dev.lapbuddy.bringup.rec.metresText
 import dev.lapbuddy.bringup.rec.positionText
+import dev.lapbuddy.bringup.rec.reportRests
 import dev.lapbuddy.bringup.rec.reportSummary
 import dev.lapbuddy.bringup.rec.swimColumns
 import dev.lapbuddy.bringup.rec.swimSummary
@@ -192,6 +194,7 @@ private fun SwimSection(hub: BoardHub, s: BoardSession) {
 @Composable
 internal fun SwimTable(report: SwimReport) {
     val columns = swimColumns(report.position)
+    val rests = remember(report) { reportRests(report.lengths).associateBy { it.afterLength } }
     val scroll = rememberScrollState()
     val bg = MaterialTheme.colorScheme.surface
     Column(
@@ -219,6 +222,16 @@ internal fun SwimTable(report: SwimReport) {
                 for (c in columns) {
                     Text(c.value(length), style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(c.width.dp))
                 }
+            }
+            // a rest between sets: one full-width muted row
+            rests[length.n]?.let {
+                Text(
+                    "Rest ${it.text}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontStyle = FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(columns.sumOf { c -> c.width }.dp).padding(vertical = 4.dp),
+                )
             }
         }
     }

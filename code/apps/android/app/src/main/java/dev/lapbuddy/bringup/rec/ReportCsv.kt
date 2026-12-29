@@ -10,7 +10,7 @@ import java.util.Locale
 // code/bt-web/test/protocol-cases.json.
 
 private val COLUMNS =
-    listOf("length", "set", "start s", "time s", "strokes", "full", "stops", "stroke", "breaths", "distance m")
+    listOf("length", "set", "start s", "time s", "strokes", "full", "stops", "stroke", "breaths", "distance m", "rest after s")
 private val DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 private val STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm", Locale.US)
 private val UNSAFE = Regex("[^A-Za-z0-9_-]+")
@@ -41,6 +41,8 @@ fun reportCsv(
     zone: ZoneId = ZoneId.systemDefault(),
 ): String {
     val end = report.end
+    val rests = reportRests(report.lengths)
+    val restAfter = rests.associateBy { it.afterLength }
     val summary = buildList {
         if (info != null) {
             add("report" to "${info.number}")
@@ -52,6 +54,7 @@ fun reportCsv(
         add("lengths" to "${end.lengths}")
         add("full lengths" to "${end.full}")
         add("distance m" to (metres(end.metres) ?: ""))
+        add("rest time" to restTotal(rests))
         add("dropped samples" to "${end.dropped}")
         if (end.truncated) add("truncated" to "yes")
         if (info != null && temp != null) {
@@ -63,7 +66,7 @@ fun reportCsv(
         listOf(
             "${l.n}", "${l.set}", decimal(l.start), decimal(l.secs), "${l.strokes}",
             if (l.full) "full" else "part", "${l.stops}", l.stroke, l.breaths?.toString() ?: "",
-            metres(l.metres) ?: "",
+            metres(l.metres) ?: "", decimal(restAfter[l.n]?.seconds),
         )
     }
     val table = summary.map { listOf(it.first, it.second) } + listOf(emptyList(), COLUMNS) + rows

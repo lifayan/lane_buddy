@@ -19,7 +19,16 @@ data class TimeSpan(val from: String, val to: String)
 
 data class SummaryTile(val key: String, val label: String, val value: String, val unit: String, val sub: String? = null)
 
-data class ReportSummary(val strokes: List<StrokeDistance>, val span: TimeSpan?, val tiles: List<SummaryTile>)
+/** The rest after length [afterLength], before the next set: [seconds], and [text] as `M:SS`, or
+ *  `H:MM:SS` from an hour. */
+data class SetRest(val afterLength: Int, val seconds: Double, val text: String)
+
+data class ReportSummary(
+    val strokes: List<StrokeDistance>,
+    val span: TimeSpan?,
+    val rests: List<SetRest>,
+    val tiles: List<SummaryTile>,
+)
 
 private const val UNKNOWN = "—"
 private val CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
@@ -39,6 +48,23 @@ private fun duration(tenths: Long): String {
     val s = (tenths + 5) / 10
     return String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
 }
+
+/* M:SS under an hour, H:MM:SS from an hour. */
+private fun restText(tenths: Long): String {
+    val s = (tenths + 5) / 10
+    return if (s >= 3600) duration(tenths) else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
+}
+
+/** The rests between sets: wherever the set number changes, from the end of the set's last length
+ *  (start + time) to the start of the next set's first length. */
+fun reportRests(lengths: List<SwimLine.Length>): List<SetRest> =
+    lengths.zipWithNext().filter { (a, b) -> a.set != b.set }.map { (a, b) ->
+        val gap = (tenths(b.start) - tenths(a.start) - tenths(a.secs)).coerceAtLeast(0)
+        SetRest(a.n, gap / 10.0, restText(gap))
+    }
+
+/** The sum of the rests, as the Total rest tile shows it. */
+fun restTotal(rests: List<SetRest>): String = restText(rests.sumOf { tenths(it.seconds) })
 
 /* The largest distance first; by lengths without a pool length. */
 private fun strokeList(lengths: List<SwimLine.Length>) =
@@ -66,6 +92,7 @@ fun reportSummary(
     val lastEnd = lengths.lastOrNull()?.let { tenths(it.start) + tenths(it.secs) } ?: 0
     val swim = lengths.sumOf { tenths(it.secs) }
     val full = lengths.filter { it.full }
+    val rests = reportRests(lengths)
     // seconds per 100 m
     val pace = metres?.takeIf { it > 0 }?.let { (swim * 10 / it).roundToInt() }
 
@@ -76,12 +103,13 @@ fun reportSummary(
         tile("pace", "Avg. pace", pace?.let { String.format(Locale.US, "%d'%02d\"", it / 60, it % 60) }, "/100m"),
         tile("lengths", "Lengths", "${lengths.size}"),
         tile("pool", "Pool length", report.pool?.let { metresText(it, grouped = true) }, "M"),
+        tile("sets", "Sets", "${lengths.distinctBy { it.set }.size}"),
+        tile("rest", "Total rest", restTotal(rests)),
         tile(
             "strokes", "Avg. strokes",
             full.takeIf { it.isNotEmpty() }?.let { of -> "${of.map { it.strokes }.average().roundToInt()}" },
             "/length",
         ),
-        tile("sets", "Sets", "${lengths.distinctBy { it.set }.size}"),
     )
     val imu = temps?.imu
     if (imu?.median != null) {
@@ -93,5 +121,5 @@ fun reportSummary(
     fun clock(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).format(CLOCK)
     val span = if (startMs == null || first == null) null
     else TimeSpan(clock(startMs + tenths(first.start) * 100), clock(startMs + lastEnd * 100))
-    return ReportSummary(strokeList(lengths), span, tiles)
+    return ReportSummary(strokeList(lengths), span, rests, tiles)
 }

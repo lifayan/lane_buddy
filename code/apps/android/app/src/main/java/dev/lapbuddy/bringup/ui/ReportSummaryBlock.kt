@@ -34,6 +34,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lapbuddy.bringup.rec.ReportSummary
+import dev.lapbuddy.bringup.rec.SetRest
 import dev.lapbuddy.bringup.rec.StrokeDistance
 import dev.lapbuddy.bringup.rec.SummaryTile
 import dev.lapbuddy.bringup.rec.TimeSpan
@@ -135,6 +136,7 @@ private fun Tile(tile: SummaryTile, c: ReportColors) {
 private val PREVIEW = ReportSummary(
     strokes = listOf(StrokeDistance("Freestyle", 450.0), StrokeDistance("Backstroke", 50.0)),
     span = TimeSpan("18:13", "18:41"),
+    rests = listOf(SetRest(5, 1105.0, "18:25")),
     tiles = listOf(
         SummaryTile("swim", "Swim time", "0:09:51", ""),
         SummaryTile("elapsed", "Elapsed time", "0:28:16", ""),
@@ -142,8 +144,9 @@ private val PREVIEW = ReportSummary(
         SummaryTile("pace", "Avg. pace", "1'58\"", "/100m"),
         SummaryTile("lengths", "Lengths", "10", ""),
         SummaryTile("pool", "Pool length", "50", "M"),
-        SummaryTile("strokes", "Avg. strokes", "22", "/length"),
         SummaryTile("sets", "Sets", "2", ""),
+        SummaryTile("rest", "Total rest", "18:25", ""),
+        SummaryTile("strokes", "Avg. strokes", "22", "/length"),
         SummaryTile("temp", "Board temp", "21.4°", "", "start 21.4, end 21.5, chip 31.8°"),
     ),
 )

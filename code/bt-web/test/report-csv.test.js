@@ -28,5 +28,5 @@ for (const c of cases.reportCsv) {
 test('report CSV: a cell with a comma or a quote is quoted', () => {
   const opened = read(cases.reportCsv.at(-1).lines);
   opened.report.lengths[0].stroke = 'a,"b"';
-  assert.match(reportCsv(opened), /,0,"a,""b""",,50\n$/);
+  assert.match(reportCsv(opened), /,0,"a,""b""",,50,\n$/);
 });

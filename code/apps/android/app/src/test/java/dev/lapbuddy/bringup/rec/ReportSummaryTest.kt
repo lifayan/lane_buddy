@@ -23,6 +23,7 @@ class ReportSummaryTest {
             StrokeDistance(it.getString("name"), if (it.isNull("metres")) null else it.getDouble("metres"))
         },
         span = if (o.isNull("span")) null else o.getJSONObject("span").let { TimeSpan(it.getString("from"), it.getString("to")) },
+        rests = list(o, "rests") { SetRest(it.getInt("afterLength"), it.getDouble("seconds"), it.getString("text")) },
         tiles = list(o, "tiles") {
             SummaryTile(it.getString("key"), it.getString("label"), it.getString("value"), it.getString("unit"), text(it, "sub"))
         },

@@ -26,12 +26,12 @@ test('summary block: ten lengths has the tiles in order with their labels and va
   const html = summaryHtml(summary, { position: report.position });
   assert.deepEqual(all(html, /<dt>([^<]*)<\/dt>/g), [
     'Swim time', 'Elapsed time', 'Distance', 'Avg. pace', 'Lengths', 'Pool length',
-    'Avg. strokes', 'Sets', 'Board temp',
+    'Sets', 'Total rest', 'Avg. strokes', 'Board temp',
   ]);
   assert.deepEqual(all(html, /class="tile tile-(\w+)"/g),
-    ['swim', 'elapsed', 'distance', 'pace', 'lengths', 'pool', 'strokes', 'sets', 'temp']);
+    ['swim', 'elapsed', 'distance', 'pace', 'lengths', 'pool', 'sets', 'rest', 'strokes', 'temp']);
   assert.deepEqual(all(html, /<span class="tile-value">([^<]*)<\/span>/g),
-    ['0:09:51', '0:28:16', '500', '1&#39;58&quot;', '10', '50', '22', '2', '21.4°']);
+    ['0:09:51', '0:28:16', '500', '1&#39;58&quot;', '10', '50', '2', '18:25', '22', '21.4°']);
   assert.match(html, /<span class="tile-value">500<\/span> <span class="tile-unit">M<\/span>/);
   assert.match(html, /<span class="tile-unit">\/100m<\/span>/);
   assert.match(html, /<span class="tile-unit">\/length<\/span>/);

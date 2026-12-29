@@ -37,6 +37,6 @@ class ReportCsvTest {
     fun `a cell with a comma or a quote is quoted`() {
         val report = collectReport(lines(cases.last()))!!
         val odd = report.copy(lengths = listOf(report.lengths[0].copy(stroke = "a,\"b\"")))
-        assertTrue(reportCsv(odd).endsWith(",0,\"a,\"\"b\"\"\",,50\n"))
+        assertTrue(reportCsv(odd).endsWith(",0,\"a,\"\"b\"\"\",,50,\n"))
     }
 }

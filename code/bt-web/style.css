@@ -553,6 +553,9 @@ button.play { min-width: 7.5rem; }
 .rs .quiet, .rs .pick { color: var(--rs-muted); }
 .rs .report-table th, .rs .report-table td { border-bottom-color: var(--rs-line); }
 .rs .report-table th { color: var(--rs-muted); }
+/* A rest between sets: one full-width muted row. */
+.report-table .rest-row td { text-align: left; color: var(--muted); font-size: 0.875rem; font-style: italic; }
+.rs .report-table .rest-row td { color: var(--rs-muted); }
 
 /* The summary block: a round swim icon with the strokes and span, then two columns of tiles,
  * label above a big coloured number with a small unit, thin lines between the rows. */

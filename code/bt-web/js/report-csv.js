@@ -1,8 +1,9 @@
 // A swim report as CSV, live or saved: `key,value` summary lines, an empty line, then one row per
 // length. The app's rec/ReportCsv.kt writes the same text; the shared cases are "reportCsv" in
 // test/protocol-cases.json.
+import { reportRests, restTotal } from './report-summary.js';
 
-const COLUMNS = ['length', 'set', 'start s', 'time s', 'strokes', 'full', 'stops', 'stroke', 'breaths', 'distance m'];
+const COLUMNS = ['length', 'set', 'start s', 'time s', 'strokes', 'full', 'stops', 'stroke', 'breaths', 'distance m', 'rest after s'];
 const two = (n) => String(n).padStart(2, '0');
 const cell = (value) => {
   const text = String(value ?? '');
@@ -29,6 +30,8 @@ function sensorRows(name, sensor) {
  *  readSavedReport gives them. */
 export function reportCsv({ info, temp, report }) {
   const { position, pool, lengths, end } = report;
+  const rests = reportRests(lengths);
+  const restAfter = new Map(rests.map((r) => [r.afterLength, r.seconds.toFixed(1)]));
   const summary = [];
   if (info) {
     const at = info.time === null ? null : local(info.time);
@@ -37,11 +40,12 @@ export function reportCsv({ info, temp, report }) {
       ['status', info.status]);
   }
   summary.push(['position', position], ['pool m', pool ?? 'unset'], ['lengths', end.lengths],
-    ['full lengths', end.full], ['distance m', end.metres], ['dropped samples', end.dropped]);
+    ['full lengths', end.full], ['distance m', end.metres], ['rest time', restTotal(rests)],
+    ['dropped samples', end.dropped]);
   if (end.truncated) summary.push(['truncated', 'yes']);
   if (info && temp) summary.push(...sensorRows('imu', temp.imu), ...sensorRows('chip', temp.chip));
   const rows = lengths.map((l) => [l.n, l.set, l.start.toFixed(1), l.secs.toFixed(1), l.strokes,
-    l.full ? 'full' : 'part', l.stops, l.stroke, l.breaths, l.metres]);
+    l.full ? 'full' : 'part', l.stops, l.stroke, l.breaths, l.metres, restAfter.get(l.n)]);
   return [...summary, [], COLUMNS, ...rows].map((row) => row.map(cell).join(',')).join('\n') + '\n';
 }
 

@@ -22,6 +22,29 @@ function clock(ms) {
   return `${two(at.getHours())}:${two(at.getMinutes())}`;
 }
 
+/* M:SS under an hour, H:MM:SS from an hour. */
+function restText(t) {
+  const s = Math.round(t / 10);
+  return s >= 3600 ? duration(t) : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+
+/** The rests between sets, [{afterLength, seconds, text}]: wherever the set number changes, from
+ *  the end of the set's last length (start + time) to the start of the next set's first length. */
+export function reportRests(lengths) {
+  const rests = [];
+  for (let i = 1; i < lengths.length; i++) {
+    const a = lengths[i - 1];
+    const b = lengths[i];
+    if (a.set === b.set) continue;
+    const gap = Math.max(0, tenths(b.start) - tenths(a.start) - tenths(a.secs));
+    rests.push({ afterLength: a.n, seconds: gap / 10, text: restText(gap) });
+  }
+  return rests;
+}
+
+/** The sum of the rests, as the Total rest tile shows it. */
+export const restTotal = (rests) => restText(rests.reduce((sum, r) => sum + tenths(r.seconds), 0));
+
 /* {name, metres} per stroke, the largest distance first; by lengths without a pool length. */
 function strokeList(lengths) {
   const got = new Map();
@@ -36,7 +59,7 @@ function strokeList(lengths) {
     .map(([stroke, s]) => ({ name: STROKES[stroke], metres: s.tenths === null ? null : s.tenths / 10 }));
 }
 
-/** {strokes, span, tiles} of a report as collectReport gives it. startMs: when the report
+/** {strokes, span, rests, tiles} of a report as collectReport gives it. startMs: when the report
  *  started, null when unknown; temps: a saved report's {imu, chip}. */
 export function reportSummary({ pool, lengths, end }, { startMs = null, temps = null } = {}) {
   const first = lengths[0];
@@ -44,6 +67,7 @@ export function reportSummary({ pool, lengths, end }, { startMs = null, temps = 
   const lastEnd = last && tenths(last.start) + tenths(last.secs);
   const swim = lengths.reduce((sum, l) => sum + tenths(l.secs), 0);
   const full = lengths.filter((l) => l.full);
+  const rests = reportRests(lengths);
   const pace = end.metres ? Math.round(swim * 10 / end.metres) : null; // seconds per 100 m
 
   const tile = (key, label, value, unit = '') =>
@@ -55,10 +79,11 @@ export function reportSummary({ pool, lengths, end }, { startMs = null, temps = 
     tile('pace', 'Avg. pace', pace === null ? null : `${Math.floor(pace / 60)}'${two(pace % 60)}"`, '/100m'),
     tile('lengths', 'Lengths', String(lengths.length)),
     tile('pool', 'Pool length', pool === null ? null : metresText(pool), 'M'),
+    tile('sets', 'Sets', String(new Set(lengths.map((l) => l.set)).size)),
+    tile('rest', 'Total rest', restTotal(rests)),
     tile('strokes', 'Avg. strokes',
       full.length ? String(Math.round(full.reduce((sum, l) => sum + l.strokes, 0) / full.length)) : null,
       '/length'),
-    tile('sets', 'Sets', String(new Set(lengths.map((l) => l.set)).size)),
   ];
   const imu = temps?.imu;
   if (imu && imu.median !== null) {
@@ -70,5 +95,5 @@ export function reportSummary({ pool, lengths, end }, { startMs = null, temps = 
 
   const span = startMs === null || !first ? null
     : { from: clock(startMs + tenths(first.start) * 100), to: clock(startMs + lastEnd * 100) };
-  return { strokes: strokeList(lengths), span, tiles };
+  return { strokes: strokeList(lengths), span, rests, tiles };
 }
