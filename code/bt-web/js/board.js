@@ -1,12 +1,16 @@
 // One connected board: its link, recording status, live charts, battery, download and swim
-// report, shown as a card built from <template id="board-card">. The page (app.js) holds one BoardSession per board.
+// report, shown as a card built from <template id="board-card">; its saved reports are on the
+// Reports tab. The page (app.js) holds one BoardSession per board.
 import { BoardLink } from './ble.js';
 import { parseStatus, parseError, parseLiveLine, parseBattery, parseTempLine, parseLabel, parseLabelError, labelCommand, decodeSamples, SAMPLE_SIZE } from './protocol.js';
 import { LiveStore, LivePanel } from './chart.js';
 import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
-import { readSwimReport, swimPool, swimRest, reportSummary, fillReportTable } from './swim.js';
+import { readSwimReport, swimPool, swimRest, reportSummary as reportLine, fillReportTable } from './swim.js';
+import { reportSummary } from './report-summary.js';
+import { summaryHtml } from './report-view.js';
 import { SavedReports, setClock, readTemp, liveTempText } from './reports.js';
+import { downloadReport } from './report-csv.js';
 
 const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
@@ -45,7 +49,8 @@ const percentOf = (v) => Math.max(0, Math.min(100, Math.round(((v - 3.3) / (4.2 
 const labelKey = (name) => `board-label:${name}`;
 
 export class BoardSession {
-  /** link: a BoardLink that is not connected yet. host: {rate(), log(text, kind), changed()}. */
+  /** link: a BoardLink that is not connected yet. host: {rate(), log(text, kind), changed(),
+   *  reports} with reports the Reports tab (a ReportsView). */
   constructor(link, host) {
     this.link = link;
     this.host = host;
@@ -113,17 +118,24 @@ export class BoardSession {
       transfer: q('.transfer'), fill: q('.rope-fill'), rope: q('.rope'), transferText: q('.transfer-text'),
       error: q('.error'),
       pool: q('.pool'), rest: q('.rest'), position: q('.position'), refresh: q('.refresh'), reportNote: q('.report-note'),
-      reportSummary: q('.report-summary'),
-      reportError: q('.report-error'), reportScroll: q('.report-scroll'),
+      reportBlock: q('.report-block'), reportSummary: q('.report-summary'), reportCsv: q('.report-csv'),
+      reportError: q('.report-error'), reportStorage: q('.report-storage'), reportScroll: q('.report-scroll'),
       reportHead: q('.report-table thead tr'), reportBody: q('.report-table tbody'),
       temps: q('.temps'),
     };
-    this.saved = new SavedReports(q('.saved'), {
+    this.saved = new SavedReports({
       shell: this.link,
       connected: () => this.connected,
       recording: () => this.recording,
       title: () => this.title,
-    });
+      name: this.name,
+      label: () => this.label,
+      changed: () => {
+        this.showStorage();
+        this.host.reports.render();
+      },
+    }, this.id);
+    this.host.reports.add(this.saved);
     this.ui.name.textContent = this.name;
     this.showLabel();
     this.ui.label.addEventListener('input', () => (this.labelTyped = true));
@@ -152,6 +164,7 @@ export class BoardSession {
     this.ui.pool.addEventListener('change', () => this.setPool());
     this.ui.rest.addEventListener('change', () => this.setRest());
     this.ui.refresh.addEventListener('click', () => this.readReport());
+    this.ui.reportCsv.addEventListener('click', () => downloadReport(this.name, this.label, { report: this.report }));
   }
 
   drawCharts() {
@@ -301,6 +314,7 @@ export class BoardSession {
     this.pollTimer = 0;
     clearInterval(this.tempTimer);
     this.saved.close();
+    this.host.reports.remove(this.saved);
     this.link.disconnect();
     this.card.remove();
   }
@@ -619,6 +633,13 @@ export class BoardSession {
     }
   }
 
+  /** The saved reports' storage warning, as one line under the live report. */
+  showStorage() {
+    const warning = this.saved?.warning ?? null;
+    this.ui.reportStorage.textContent = warning ?? '';
+    this.ui.reportStorage.hidden = !warning;
+  }
+
   /** Shows this.report. The only writer of the summary, so a table that is kept keeps its
    *  totals and warnings; status messages go to the note. */
   showReport() {
@@ -626,10 +647,13 @@ export class BoardSession {
     const { position, pool, lengths } = this.report;
     this.showPool(pool);
     ui.position.textContent = position === '?' ? 'Position not detected yet' : `Position: ${position}`;
-    ui.reportSummary.textContent = reportSummary(this.report, new Date().toLocaleTimeString());
+    ui.reportBlock.innerHTML = summaryHtml(reportSummary(this.report), { position });
+    ui.reportBlock.hidden = false;
+    ui.reportSummary.textContent = reportLine(this.report, new Date().toLocaleTimeString());
     ui.reportNote.textContent = '';
     fillReportTable(ui.reportHead, ui.reportBody, this.report);
     ui.reportScroll.hidden = lengths.length === 0;
+    ui.reportCsv.hidden = false;
   }
 
   /* ---------- actions ---------- */

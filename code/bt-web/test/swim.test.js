@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readSwimReport, swimPool, swimRest, swimQuiet, positionNote } from '../js/swim.js';
+import { readSwimReport, swimPool, swimRest, swimQuiet, positionNote, tableRows, collectReport } from '../js/swim.js';
 
 /** A shell that answers each command with the given lines, as BoardLink.command would: the
  *  lines up to the first one isDone accepts, else it rejects. */
@@ -102,4 +102,19 @@ test('a head report says head counting is experimental; others say nothing', () 
   assert.equal(positionNote('head'), 'Head position: experimental, counts may be off.');
   assert.equal(positionNote('wrist'), '');
   assert.equal(positionNote('?'), '');
+});
+
+test('the table has a rest row wherever the set changes', () => {
+  const report = collectReport([
+    'swim position wrist', 'swim pool 50 m',
+    'swim len 1: set 1, 0.0 s, 60.0 s, 20 strokes, full, stops 0, stroke freestyle, 50 m',
+    'swim len 2: set 2, 3785.5 s, 60.0 s, 20 strokes, full, stops 0, stroke freestyle, 50 m',
+    'swim len 3: set 2, 3850.0 s, 60.0 s, 20 strokes, full, stops 0, stroke freestyle, 50 m',
+    'swim len 4: set 3, 3975.0 s, 60.0 s, 20 strokes, full, stops 0, stroke freestyle, 50 m',
+    'swim end 4 lengths, 4 full, 200 m, dropped 0',
+  ]);
+  const rows = tableRows(report);
+  assert.deepEqual(rows.map((r) => (r.rest ?? r.cells[0])), [1, 'Rest 1:02:06', 2, 3, 'Rest 1:05', 4]);
+  assert.deepEqual(rows[0].cells, [1, 1, 'freestyle', '60.0 s', 20, 'full', 0, '50 m']);
+  assert.deepEqual(tableRows({ ...report, lengths: [] }), []);
 });

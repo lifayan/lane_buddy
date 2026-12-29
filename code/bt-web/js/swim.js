@@ -1,6 +1,7 @@
 // The board's `swim` shell commands: the report, collected up to its `swim end` line, and the
 // pool length and rest threshold. Line formats are in protocol.js (parseSwimLine, parseSwimRest).
 import { parseSwimLine, parseSwimRest, parseSwimSaving } from './protocol.js';
+import { reportRests } from './report-summary.js';
 
 /* "swim: error, <reason>", or the shell's own reply from firmware without the command. */
 const FAILED = /^swim: (?:error, (.*)|(command not found))$/;
@@ -60,28 +61,48 @@ export function reportSummary({ position, end }, readAt) {
   return text;
 }
 
-/** Fills a report table's header row and body with one row per length. */
-export function fillReportTable(headRow, body, { position, lengths }) {
-  const columns = [
-    ['Length', (l) => l.n],
-    ['Set', (l) => l.set],
-    ['Stroke', (l) => l.stroke],
-    ['Time', (l) => `${l.secs.toFixed(1)} s`],
-    ['Strokes', (l) => l.strokes],
-    ['Full/part', (l) => (l.full ? 'full' : 'part')],
-    ['Stops', (l) => l.stops],
-    ...(position === 'head' ? [['Breaths', (l) => l.breaths ?? '–']] : []),
-    ['Distance', (l) => (l.metres === null ? '–' : `${l.metres} m`)],
-  ];
+/* The table's columns: title and value of a length. */
+const columnsFor = (position) => [
+  ['Length', (l) => l.n],
+  ['Set', (l) => l.set],
+  ['Stroke', (l) => l.stroke],
+  ['Time', (l) => `${l.secs.toFixed(1)} s`],
+  ['Strokes', (l) => l.strokes],
+  ['Full/part', (l) => (l.full ? 'full' : 'part')],
+  ['Stops', (l) => l.stops],
+  ...(position === 'head' ? [['Breaths', (l) => l.breaths ?? '–']] : []),
+  ['Distance', (l) => (l.metres === null ? '–' : `${l.metres} m`)],
+];
+
+/** The table's rows: {cells} per length, and {rest: 'Rest 1:05'} wherever the set changes. */
+export function tableRows({ position, lengths }) {
+  const columns = columnsFor(position);
+  const rests = new Map(reportRests(lengths).map((r) => [r.afterLength, r.text]));
+  return lengths.flatMap((l) => {
+    const row = { cells: columns.map(([, value]) => value(l)) };
+    return rests.has(l.n) ? [row, { rest: `Rest ${rests.get(l.n)}` }] : [row];
+  });
+}
+
+/** Fills a report table's header row and body: one row per length, a rest row between sets. */
+export function fillReportTable(headRow, body, report) {
+  const columns = columnsFor(report.position);
   const cell = (tag, text) => {
     const el = document.createElement(tag);
     el.textContent = text;
     return el;
   };
   headRow.replaceChildren(...columns.map(([title]) => cell('th', title)));
-  body.replaceChildren(...lengths.map((l) => {
+  body.replaceChildren(...tableRows(report).map((r) => {
     const row = document.createElement('tr');
-    row.append(...columns.map(([, value]) => cell('td', value(l))));
+    if (r.rest) { // a full-width muted row between sets
+      row.className = 'rest-row';
+      const td = cell('td', r.rest);
+      td.colSpan = columns.length;
+      row.append(td);
+    } else {
+      row.append(...r.cells.map((text) => cell('td', text)));
+    }
     return row;
   }));
 }

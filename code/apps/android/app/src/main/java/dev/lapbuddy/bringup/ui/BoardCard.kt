@@ -49,6 +49,8 @@ import dev.lapbuddy.bringup.rec.powerOffQuestion
 import dev.lapbuddy.bringup.rec.statusText
 import kotlinx.coroutines.delay
 
+/** The Stop buttons' fill (white text on it is 5.62:1); the recording time and the card's
+ *  border use statusColors().recording, which is lighter in dark mode. */
 val RECORDING_RED = Color(0xFFC62828)
 
 /** One board: name, label, battery, signal, what it holds, its buttons and, while recording, live charts. */
@@ -100,7 +102,7 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
 
     OutlinedCard(
         Modifier.fillMaxWidth().alpha(if (on || card.conn == ConnState.CONNECTING) 1f else 0.6f),
-        border = BorderStroke(if (recording) 2.dp else 1.dp, if (recording) RECORDING_RED else MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(if (recording) 2.dp else 1.dp, if (recording) statusColors().recording else MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -139,7 +141,7 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
             if (on) card.battery?.let { Text(batteryText(it), style = MaterialTheme.typography.bodySmall) }
             if (on) {
                 Text(if (st == null) "Asking the board…" else statusText(st))
-                st?.let { elapsedText(it, rate) }?.let { Text(it, color = RECORDING_RED, fontWeight = FontWeight.Bold) }
+                st?.let { elapsedText(it, rate) }?.let { Text(it, color = statusColors().recording, fontWeight = FontWeight.Bold) }
                 card.temps?.let { Text(liveTempText(it), style = MaterialTheme.typography.bodySmall) }
             }
             if (recording) {

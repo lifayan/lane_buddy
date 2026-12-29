@@ -27,8 +27,6 @@ import kotlin.math.max
 
 /** Series colours for x, y, z: the web page's, checked for colour-blind separation on white. */
 val AXIS_COLORS = listOf(Color(0xFF257DE0), Color(0xFFF47230), Color(0xFF00B894))
-private val GRID = Color(0xFFE6F0F2)
-private val ZERO = Color(0xFFB9D6DB)
 
 /**
  * The last [LiveBuffer.windowS] seconds of three columns (x, y, z from [offset]), newest at the
@@ -38,12 +36,14 @@ private val ZERO = Color(0xFFB9D6DB)
 fun LiveChart(live: LiveBuffer, tick: Int, offset: Int, unit: String, minSpan: Float, label: String) {
     val rows = live.rows()
     val newest = rows.lastOrNull()
+    val grid = MaterialTheme.colorScheme.outlineVariant // light or dark
+    val zero = MaterialTheme.colorScheme.outline
     Column(Modifier.fillMaxWidth()) {
         Canvas(
             Modifier.fillMaxWidth().height(120.dp).semantics { contentDescription = "$label x, y and z over the last ${live.windowS} seconds" },
         ) {
             @Suppress("UNUSED_EXPRESSION") tick // redraw when the buffer changes
-            drawRect(GRID, style = Stroke(1f))
+            drawRect(grid, style = Stroke(1f))
             if (rows.isEmpty()) return@Canvas
             var lo = Float.MAX_VALUE
             var hi = -Float.MAX_VALUE
@@ -59,7 +59,7 @@ fun LiveChart(live: LiveBuffer, tick: Int, offset: Int, unit: String, minSpan: F
             val last = rows.last().first
             fun x(i: Int) = size.width * (1f - (last - i) / span)
             fun y(v: Float) = size.height * (1f - (v - lo) / (hi - lo))
-            if (lo < 0 && hi > 0) drawLine(ZERO, Offset(0f, y(0f)), Offset(size.width, y(0f)), 1f)
+            if (lo < 0 && hi > 0) drawLine(zero, Offset(0f, y(0f)), Offset(size.width, y(0f)), 1f)
             for (k in 0..2) {
                 val path = Path()
                 rows.forEachIndexed { n, (i, v) ->

@@ -2,6 +2,7 @@
 // Stop all for recording them together and one shell that talks to the board picked in it.
 import { BoardLink } from './ble.js';
 import { BoardSession } from './board.js';
+import { ReportsView } from './report-view.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -96,6 +97,7 @@ const shellBoard = () => connected().find((s) => s.id === ui.target.value) ?? co
 
 const host = {
   rate,
+  reports: new ReportsView(),
   log,
   changed: renderPage,
   remove(session) {

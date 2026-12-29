@@ -1,9 +1,11 @@
 // The board's saved swim reports (`report list|show|delete|pool`), its clock and temperature:
-// the commands, and the "Saved reports" part of a board's card. Line formats are in protocol.js.
+// the commands, and SavedReports, which the Reports tab shows (report-view.js). Line formats are
+// in protocol.js.
 import {
   parseClockLine, parseTempLine, parseReportListLine, parseReportTempLine, parseReportReply,
 } from './protocol.js';
-import { collectReport, reportSummary, fillReportTable } from './swim.js';
+import { downloadReport } from './report-csv.js';
+import { collectReport } from './swim.js';
 
 const NUMBER = /^\d+(\.\d+)?$/;
 const QUIET_MS = 10000;
@@ -96,43 +98,46 @@ export function storageWarning(full, saving) {
   return saving === 'error' ? 'Report not saved (storage error)' : '';
 }
 
-/* ---------- the card ---------- */
+/* ---------- one board's saved reports ---------- */
 
+/** A board's saved reports: the list, the opened report and the tasks on them, one at a time.
+ *  No DOM of its own: the Reports tab (report-view.js) shows it and is told of every change. */
 export class SavedReports {
-  /** root: the card's .saved element. host: {shell, connected(), recording(), title()}. */
-  constructor(root, host) {
+  /** host: {shell, connected(), recording(), title(), name, label(), changed()}; key: the board's id. */
+  constructor(host, key) {
     this.host = host;
-    const q = (sel) => root.querySelector(sel);
-    this.ui = {
-      refresh: q('.saved-refresh'), deleteAll: q('.saved-delete-all'), warning: q('.storage-warning'),
-      note: q('.saved-note'), error: q('.saved-error'), list: q('.saved-list'), rows: q('.saved-list tbody'),
-      opened: q('.opened'), title: q('.opened-title'), close: q('.opened-close'),
-      summary: q('.opened-summary'), temps: q('.opened-temps'), position: q('.opened-position'),
-      pool: q('.opened-pool'), save: q('.opened-save'), scroll: q('.opened-scroll'),
-      head: q('.opened thead tr'), body: q('.opened tbody'), reload: q('.saved-reload'),
-    };
+    this.key = key;
     this.reports = null; // the last complete list
     this.full = false;
     this.saving = null;  // 'saving' | 'full' | 'error' from `swim report`
     this.opened = null;  // what readSavedReport gave
-    this.changed = 0;    // the report to offer a reload of
+    this.reloadable = 0; // the report to offer a reload of
+    this.wanted = null;  // the report open or opening: a read that ends later shows only this one
+    this.note = '';      // what is being done
+    this.error = '';
     this.pending = 0;    // tasks queued or running
     this.queue = Promise.resolve();
     this.timer = 0;
     this.retries = 0;
-    this.ui.refresh.addEventListener('click', () => this.load());
-    this.ui.deleteAll.addEventListener('click', () => this.removeAll());
-    this.ui.close.addEventListener('click', () => this.show(null));
-    this.ui.save.addEventListener('click', () => this.savePool());
-    this.ui.pool.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') this.savePool();
-    });
-    this.ui.reload.addEventListener('click', () => this.open(this.changed));
   }
 
-  /** Stops the retry timer; the card is going away. */
+  /** True while the board can take no command: not connected, or a task running. */
+  get off() {
+    return !this.host.connected() || this.pending > 0;
+  }
+
+  get warning() {
+    return storageWarning(this.full, this.saving);
+  }
+
+  /** Stops the retry timer; the board is going away. */
   close() {
     clearTimeout(this.timer);
+  }
+
+  /** Tells the Reports tab to draw again. */
+  render() {
+    this.host.changed();
   }
 
   /* One task at a time, with the buttons locked; an error is shown after `failed`. */
@@ -140,23 +145,18 @@ export class SavedReports {
     this.pending++;
     this.render();
     this.queue = this.queue.then(async () => {
-      this.showError('');
+      this.error = '';
       try {
         if (this.host.connected()) await fn();
       } catch (e) {
-        if (this.host.connected()) this.showError(`${failed}: ${e.message}.`);
+        if (this.host.connected()) this.error = `${failed}: ${e.message}.`;
       } finally {
         this.pending--;
-        this.ui.note.textContent = '';
+        this.note = '';
         this.render();
       }
     });
     return this.queue;
-  }
-
-  showError(msg) {
-    this.ui.error.textContent = msg;
-    this.ui.error.hidden = !msg;
   }
 
   setSaving(state) {
@@ -175,7 +175,7 @@ export class SavedReports {
     this.full = full;
     if (!full && this.saving === 'full') this.saving = null; // there is room again
     if (this.opened && !reports.some((r) => r.number === this.opened.info.number)) this.show(null);
-    this.showRows();
+    this.render();
     clearTimeout(this.timer);
     if (!this.host.recording() && reports.some((r) => r.status === 'in progress') && this.retries++ < RETRIES) {
       this.timer = setTimeout(() => this.load(), RETRY_MS);
@@ -185,59 +185,62 @@ export class SavedReports {
   }
 
   open(number) {
-    this.ui.note.textContent = `Reading report ${number}…`;
-    this.ui.reload.hidden = true;
+    this.wanted = number;
+    this.note = `Reading report ${number}…`;
+    this.reloadable = 0;
     return this.task('Could not open the report', () => this.fetchReport(number));
   }
 
   async fetchReport(number) {
     try {
-      this.show(await readSavedReport(this.host.shell, number));
+      const opened = await readSavedReport(this.host.shell, number);
+      if (this.wanted === number) this.show(opened);
     } catch (e) {
-      if (isChanged(e)) {
-        this.changed = number;
-        this.ui.reload.hidden = false;
-      }
+      if (isChanged(e) && this.wanted === number) this.reloadable = number;
       throw e;
     }
   }
 
-  /** Shows an opened report, or with null closes it. */
+  /** Shows an opened report, or with null closes it (a report offered for a reload stays offered). */
   show(opened) {
-    const { ui } = this;
     this.opened = opened;
-    ui.opened.hidden = !opened;
-    ui.reload.hidden = true;
-    this.showRows();
-    if (!opened) return;
-    const { info, temp, report } = opened;
-    ui.title.textContent = `Report ${info.number}: ${whenText(info.time)}, ${info.status}`;
-    ui.summary.textContent = reportSummary(report);
-    ui.temps.textContent = tempText(temp);
-    ui.position.textContent = report.position === '?' ? 'Position not detected' : `Position: ${report.position}`;
-    ui.pool.value = report.pool ?? '';
-    fillReportTable(ui.head, ui.body, report);
-    ui.scroll.hidden = report.lengths.length === 0;
+    if (opened) this.reloadable = 0;
+    else this.wanted = null;
+    this.render();
   }
 
-  savePool() {
-    if (!this.opened || this.ui.save.disabled) return undefined;
-    const { info, report } = this.opened;
-    const text = this.ui.pool.value;
+  /** Saves the opened report's CSV as a file. Needs no board. */
+  download() {
+    if (this.opened) downloadReport(this.host.name, this.host.label(), this.opened);
+  }
+
+  /** Sets the opened report's pool from the text typed ('' forgets it), then reads it again.
+   *  Resolves true when the board took the value, even if the re-read failed. */
+  savePool(text) {
+    if (!this.opened) return Promise.resolve(false);
+    const { number } = this.opened.info;
+    let set = false;
     return this.task('Could not set the pool length', async () => {
-      try {
-        await setReportPool(this.host.shell, info.number, text);
-      } catch (e) {
-        this.ui.pool.value = report.pool ?? ''; // not the value that was refused
-        throw e;
+      const metres = await setReportPool(this.host.shell, number, text);
+      set = true;
+      if (this.opened?.info.number === number) {
+        this.opened = { ...this.opened, report: { ...this.opened.report, pool: metres } };
       }
-      await this.fetchReport(info.number); // the distances changed
+      try {
+        await this.fetchReport(number); // the distances changed
+      } catch (e) {
+        this.error = `Pool length set, but the report could not be read again: ${e.message}.`;
+      }
       await this.fetchList();
-    });
+    }).then(() => set);
   }
 
-  remove(r) {
-    if (!confirm(`Delete report ${r.number} (${whenText(r.time)}) from ${this.host.title()}?`)) return undefined;
+  remove(number) {
+    const r = this.reports?.find((x) => x.number === number) ??
+      (this.opened?.info.number === number ? this.opened.info : null);
+    if (!r || !confirm(`Delete report ${r.number} (${whenText(r.time)}) from ${this.host.title()}?`)) {
+      return Promise.resolve();
+    }
     return this.task('Could not delete the report', async () => {
       await deleteReport(this.host.shell, r.number);
       if (this.opened?.info.number === r.number) this.show(null);
@@ -246,9 +249,9 @@ export class SavedReports {
   }
 
   removeAll() {
-    if (!confirm(`Delete all saved reports from ${this.host.title()}?`)) return undefined;
+    if (!confirm(`Delete all saved reports from ${this.host.title()}?`)) return Promise.resolve();
     return this.task('Could not delete the reports', async () => {
-      this.ui.note.textContent = 'Deleting…';
+      this.note = 'Deleting…';
       try {
         await deleteReport(this.host.shell, 'all');
         this.show(null);
@@ -256,50 +259,5 @@ export class SavedReports {
         await this.fetchList(); // some may be gone even when it failed
       }
     });
-  }
-
-  showRows() {
-    const cell = (content) => {
-      const td = document.createElement('td');
-      td.append(content);
-      return td;
-    };
-    const button = (text, act, kind = '') => {
-      const b = document.createElement('button');
-      b.textContent = text;
-      b.className = kind;
-      b.addEventListener('click', act);
-      return b;
-    };
-    const reports = this.reports ?? [];
-    this.ui.rows.replaceChildren(...[...reports].reverse().map((r) => { // newest first
-      const row = document.createElement('tr');
-      row.classList.toggle('open', this.opened?.info.number === r.number);
-      const actions = document.createElement('div');
-      actions.className = 'actions';
-      const del = button('Delete', () => this.remove(r), 'danger');
-      if (r.status === 'in progress') del.dataset.locked = 'true'; // the board refuses
-      actions.append(button('Open', () => this.open(r.number)), del);
-      row.append(cell(whenText(r.time)), cell(r.status), cell(String(r.lengths)),
-        cell(r.metres === null ? '–' : `${r.metres.toLocaleString('en-US')} m`), cell(actions));
-      return row;
-    }));
-    this.ui.list.hidden = reports.length === 0;
-    this.render();
-  }
-
-  render() {
-    const { ui } = this;
-    const off = !this.host.connected() || this.pending > 0;
-    ui.refresh.disabled = off;
-    ui.deleteAll.disabled = off || !this.reports?.length;
-    ui.rows.querySelectorAll('button').forEach((b) => { b.disabled = off || b.dataset.locked === 'true'; });
-    ui.save.disabled = off || this.opened?.info.status === 'in progress';
-    ui.pool.disabled = ui.save.disabled;
-    ui.reload.disabled = off;
-    const warning = storageWarning(this.full, this.saving);
-    ui.warning.textContent = warning;
-    ui.warning.hidden = !warning;
-    if (this.reports?.length === 0 && !ui.note.textContent) ui.note.textContent = 'No saved reports.';
   }
 }

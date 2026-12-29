@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   readReportList, readSavedReport, deleteReport, setReportPool, setClock, readTemp,
-  whenText, tempText, storageWarning, isChanged,
+  whenText, tempText, storageWarning, isChanged, SavedReports,
 } from '../js/reports.js';
 import { readSwimReport } from '../js/swim.js';
 
@@ -120,4 +120,72 @@ test('texts', () => {
   assert.equal(storageWarning(false, 'full'), 'Report storage full — delete some reports');
   assert.equal(storageWarning(false, 'error'), 'Report not saved (storage error)');
   assert.equal(storageWarning(false, 'saving'), '');
+});
+
+/* A connected board whose shell answers each command from replies (a command's lines, up to the
+ * one isDone accepts). */
+function boardWith(replies) {
+  const shell = {
+    sent: [],
+    async command(text, isDone) {
+      shell.sent.push(text);
+      const lines = replies[text] ?? [];
+      const end = lines.findIndex(isDone);
+      if (end < 0) throw new Error(`no reply to '${text}'`);
+      return lines.slice(0, end + 1);
+    },
+  };
+  const host = {
+    shell, connected: () => true, recording: () => false, title: () => 'XIAO', name: 'XIAO',
+    label: () => '', changed() {},
+  };
+  return new SavedReports(host, 'XIAO');
+}
+
+const R8 = 'report 8: 2026-12-29T10:00:00Z, complete, 2 lengths, 100 m';
+const SAVED = () => ({
+  'report list': [R7, R8, 'report end 2 reports, 240 free'],
+  'report show 7': [R7, TEMP, ...BODY, END],
+  'report show 8': [R8, TEMP, ...BODY, END],
+  'report pool 7 25': ['report 7 pool 25 m'],
+});
+
+test('a re-read after Back does not bring the closed report back', async () => {
+  const saved = boardWith(SAVED());
+  await saved.open(7);
+  assert.equal(saved.opened.info.number, 7);
+  const saving = saved.savePool('25'); // queued: sets the pool, then reads report 7 again
+  saved.show(null);                    // Back
+  const opening = saved.open(8);
+  await saving;
+  assert.equal(saved.opened?.info.number ?? null, null); // not report 7 again
+  await opening;
+  assert.equal(saved.opened.info.number, 8);
+});
+
+test('a pool save says whether the board took the value; a failed re-read keeps it', async () => {
+  const replies = SAVED();
+  const saved = boardWith(replies);
+  await saved.open(7);
+  replies['report show 7'] = ['report: error, flash error (-5)'];
+  assert.equal(await saved.savePool('25'), true);
+  assert.equal(saved.opened.report.pool, 25);
+  assert.equal(saved.error, 'Pool length set, but the report could not be read again: flash error (-5).');
+  replies['report pool 7 200'] = ['report: error, pool must be 5 to 100 m, or off'];
+  assert.equal(await saved.savePool('200'), false);
+  assert.equal(saved.error, 'Could not set the pool length: pool must be 5 to 100 m, or off.');
+});
+
+test('a changed report stays offered for a reload after Back, only for the wanted report', async () => {
+  const replies = SAVED();
+  replies['report show 7'] = ['report: error, report changed, run report show again'];
+  const saved = boardWith(replies);
+  await saved.open(7);
+  assert.equal(saved.reloadable, 7);
+  saved.show(null);
+  assert.equal(saved.reloadable, 7);
+  replies['report show 7'] = [R7, TEMP, ...BODY, END];
+  await saved.open(7);
+  assert.equal(saved.reloadable, 0);
+  assert.equal(saved.opened.info.number, 7);
 });
