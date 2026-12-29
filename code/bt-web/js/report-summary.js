@@ -60,8 +60,10 @@ function strokeList(lengths) {
 }
 
 /** {strokes, span, rests, tiles} of a report as collectReport gives it. startMs: when the report
- *  started, null when unknown; temps: a saved report's {imu, chip}. */
-export function reportSummary({ pool, lengths, end }, { startMs = null, temps = null } = {}) {
+ *  started, null when unknown; temps: a saved report's {imu, chip}; water: its estimated water
+ *  temperature (waterTemp in report-temps.js), null without one. The temp tile is Water temp
+ *  with an estimate, else Board temp with the board's median. */
+export function reportSummary({ pool, lengths, end }, { startMs = null, temps = null, water = null } = {}) {
   const first = lengths[0];
   const last = lengths.at(-1);
   const lastEnd = last && tenths(last.start) + tenths(last.secs);
@@ -86,11 +88,15 @@ export function reportSummary({ pool, lengths, end }, { startMs = null, temps = 
       '/length'),
   ];
   const imu = temps?.imu;
-  if (imu && imu.median !== null) {
-    let sub = `start ${degrees(imu.start)}, end ${degrees(imu.end)}`;
-    const chip = temps.chip?.median ?? null;
-    if (chip !== null) sub += `, chip ${degrees(chip)}°`;
-    tiles.push({ ...tile('temp', 'Board temp', `${degrees(imu.median)}°`), sub });
+  const chip = temps?.chip?.median ?? null;
+  const board = imu && imu.median !== null ? `start ${degrees(imu.start)}, end ${degrees(imu.end)}` : '';
+  const chipText = chip === null ? '' : `chip ${degrees(chip)}°`;
+  if (water !== null) {
+    const parts = [board && `board median ${degrees(imu.median)}°, ${board}`, chipText].filter(Boolean);
+    const sub = ['estimated', parts.join(', ')].filter(Boolean).join(' · ');
+    tiles.push({ ...tile('temp', 'Water temp', `${degrees(water)}°`), sub });
+  } else if (board) {
+    tiles.push({ ...tile('temp', 'Board temp', `${degrees(imu.median)}°`), sub: [board, chipText].filter(Boolean).join(', ') });
   }
 
   const span = startMs === null || !first ? null

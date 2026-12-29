@@ -79,12 +79,14 @@ private fun tile(key: String, label: String, value: String?, unit: String = "") 
     if (value == null) SummaryTile(key, label, UNKNOWN, "") else SummaryTile(key, label, value, unit)
 
 /** The summary of [report]. [startMs] is when it started, null when unknown; [temps] are a saved
- *  report's. */
+ *  report's; [water] its estimated water temperature ([waterTemp]), null without one. The temp
+ *  tile is Water temp with an estimate, else Board temp with the board's median. */
 fun reportSummary(
     report: SwimReport,
     startMs: Long?,
     temps: ReportTemps?,
     zone: ZoneId = ZoneId.systemDefault(),
+    water: Double? = null,
 ): ReportSummary {
     val lengths = report.lengths
     val metres = report.end.metres
@@ -112,10 +114,14 @@ fun reportSummary(
         ),
     )
     val imu = temps?.imu
-    if (imu?.median != null) {
-        val chip = temps.chip?.median?.let { ", chip ${degrees(it)}°" } ?: ""
-        val sub = "start ${degrees(imu.start)}, end ${degrees(imu.end)}$chip"
-        tiles += tile("temp", "Board temp", "${degrees(imu.median)}°").copy(sub = sub)
+    val board = imu?.median?.let { "start ${degrees(imu.start)}, end ${degrees(imu.end)}" }
+    val chip = temps?.chip?.median?.let { "chip ${degrees(it)}°" }
+    if (water != null) {
+        val parts = listOfNotNull(board?.let { "board median ${degrees(imu.median)}°, $it" }, chip).joinToString(", ")
+        val sub = listOf("estimated", parts).filter { it.isNotEmpty() }.joinToString(" · ")
+        tiles += tile("temp", "Water temp", "${degrees(water)}°").copy(sub = sub)
+    } else if (board != null) {
+        tiles += tile("temp", "Board temp", "${degrees(imu.median)}°").copy(sub = listOfNotNull(board, chip).joinToString(", "))
     }
 
     fun clock(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).format(CLOCK)

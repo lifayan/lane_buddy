@@ -14,6 +14,7 @@ import dev.lapbuddy.bringup.rec.OpenedReport
 import dev.lapbuddy.bringup.rec.SwimReport
 import dev.lapbuddy.bringup.rec.reportCsv
 import dev.lapbuddy.bringup.rec.reportFileName
+import dev.lapbuddy.bringup.rec.savedReportCsv
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,7 +31,7 @@ internal fun DownloadCsvButton(hub: BoardHub, s: BoardSession, report: SwimRepor
 internal fun rememberDownload(hub: BoardHub, s: BoardSession, report: SwimReport, saved: OpenedReport? = null): () -> Unit {
     val context = LocalContext.current.applicationContext
     return {
-        val csv = reportCsv(report, saved?.info, saved?.temp)
+        val csv = if (saved != null) savedReportCsv(saved) else reportCsv(report)
         val name = reportFileName(s.name, s.label, saved?.info, System.currentTimeMillis())
         hub.launch {
             val message = try {

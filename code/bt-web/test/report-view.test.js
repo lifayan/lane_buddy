@@ -121,3 +121,16 @@ test('the list locks its buttons when the board is off or busy, and an in-progre
   assert.match(live, /<button[^>]*data-delete="9"[^>]*disabled/);
   assert.doesNotMatch(live, /<button[^>]*data-open="9"[^>]*disabled/);
 });
+
+test('summary block: the temp tile is Water temp only with an estimate', () => {
+  const c = named('ten_lengths_freestyle_and_back');
+  process.env.TZ = c.zone;
+  const temps = parseReportTempLine(c.temps);
+  const report = collectReport(c.lines);
+  const water = summaryHtml(reportSummary(report, { startMs: c.startMs, temps, water: 21.6 }), report);
+  assert.match(water, /tile-temp"><dt>Water temp<\/dt><dd><span class="tile-value">21\.6°<\/span>/);
+  assert.match(water, /class="tile-sub">estimated · board median 21\.4°, start 21\.4, end 21\.5, chip 31\.8°</);
+  const board = summaryHtml(reportSummary(report, { startMs: c.startMs, temps, water: null }), report);
+  assert.match(board, /<dt>Board temp<\/dt>/);
+  assert.doesNotMatch(board, /Water temp|estimated/);
+});

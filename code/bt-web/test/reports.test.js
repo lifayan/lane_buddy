@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  readReportList, readSavedReport, deleteReport, setReportPool, setClock, readTemp,
+  readReportList, readSavedReport, readReportTemps, deleteReport, setReportPool, setClock, readTemp,
   whenText, tempText, storageWarning, isChanged, SavedReports,
 } from '../js/reports.js';
 import { readSwimReport } from '../js/swim.js';
+import { reportCsv } from '../js/report-csv.js';
 
 /** As in swim.test.js: replies up to the first line isDone accepts, else rejects. */
 function shellWith(lines) {
@@ -188,4 +189,58 @@ test('a changed report stays offered for a reload after Back, only for the wante
   await saved.open(7);
   assert.equal(saved.reloadable, 0);
   assert.equal(saved.opened.info.number, 7);
+});
+
+/* ---------- report temps ---------- */
+
+const READINGS = ['report temp 1: 0.0 s, imu 25.0 C, chip 34.2 C', 'report temp 2: 30.0 s, imu ? C, chip 33.0 C',
+  'report temps end 2'];
+
+test('report temps gives the readings; an error, old firmware or no reply give null', async () => {
+  const shell = shellWith(['$ report temps 7', ...READINGS, 'later']);
+  assert.deepEqual(await readReportTemps(shell, 7),
+    [{ t: 0, imu: 25, chip: 34.2 }, { t: 30, imu: null, chip: 33 }]);
+  assert.deepEqual(shell.sent, ['report temps 7']);
+  assert.equal(await readReportTemps(shellWith(['report: command not found']), 7), null);
+  assert.equal(await readReportTemps(shellWith([READINGS[0], 'report: error, no report 7']), 7), null);
+  assert.equal(await readReportTemps(shellWith([READINGS[0], 'report temps end 2']), 7), null);
+  assert.equal(await readReportTemps(shellWith([]), 7), null); // the shell gave up waiting
+});
+
+test('opening a report reads its temperatures next, in the same queue', async () => {
+  const replies = { ...SAVED(), 'report temps 7': READINGS };
+  const saved = boardWith(replies);
+  await Promise.all([saved.open(7), saved.load()]);
+  assert.deepEqual(saved.host.shell.sent, ['report show 7', 'report temps 7', 'report list']);
+  assert.equal(saved.opened.readings.length, 2);
+  assert.equal(saved.error, '');
+});
+
+test('without report temps the report still opens, with no readings and no error', async () => {
+  const replies = { ...SAVED(), 'report temps 7': ['report: command not found'] };
+  const saved = boardWith(replies);
+  await saved.open(7);
+  assert.equal(saved.opened.info.number, 7);
+  assert.equal(saved.opened.readings, null);
+  assert.equal(saved.error, '');
+});
+
+test('a report closed while its temperatures are read is not shown', async () => {
+  const saved = boardWith({ ...SAVED(), 'report temps 7': READINGS });
+  const shell = saved.host.shell;
+  const command = shell.command.bind(shell);
+  shell.command = async (text, isDone) => {
+    if (text === 'report temps 7') saved.show(null); // Back while the readings come
+    return command(text, isDone);
+  };
+  await saved.open(7);
+  assert.equal(saved.opened, null);
+});
+
+test('the opened report carries its readings to the CSV, also after a pool save', async () => {
+  const saved = boardWith({ ...SAVED(), 'report temps 7': READINGS });
+  await saved.open(7);
+  assert.match(reportCsv(saved.opened), /\ntime s,imu C,chip C\n0\.0,25\.0,34\.2\n30\.0,,33\.0\n$/);
+  await saved.savePool('25');
+  assert.equal(saved.opened.readings.length, 2);
 });

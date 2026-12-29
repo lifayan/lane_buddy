@@ -65,6 +65,7 @@ import dev.lapbuddy.bringup.rec.reportSummary
 import dev.lapbuddy.bringup.rec.screenTitle
 import dev.lapbuddy.bringup.rec.swimSummary
 import dev.lapbuddy.bringup.rec.tempText
+import dev.lapbuddy.bringup.rec.waterTemp
 import dev.lapbuddy.bringup.rec.whenText
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
@@ -214,7 +215,7 @@ private fun ReportRow(report: ReportListLine.Report, enabled: Boolean, onOpen: (
 /* ---------- the report screen ---------- */
 
 /** An opened report: back, date and share; the summary; the pool length, Download report and
- *  Delete; the table. */
+ *  Delete; the table; the Temperatures section when the board gave readings. */
 @Composable
 private fun ReportScreen(hub: BoardHub, asker: Asker, board: Board, onBack: () -> Unit) {
     val c = reportColors()
@@ -222,7 +223,9 @@ private fun ReportScreen(hub: BoardHub, asker: Asker, board: Board, onBack: () -
     val state = board.reports
     val opened = state.opened ?: return
     val (info, temp, report) = opened
-    val summary = remember(opened) { reportSummary(report, reportStartMs(info), temp) }
+    val summary = remember(opened) {
+        reportSummary(report, reportStartMs(info), temp, water = waterTemp(opened.readings, report.lengths))
+    }
     val enabled = board.on && !state.busy
     val editable = enabled && info.status != "in progress"
     // the text while being edited, else the report's own pool length (so a refused value goes back)
@@ -296,6 +299,7 @@ private fun ReportScreen(hub: BoardHub, asker: Asker, board: Board, onBack: () -
             }
         }
         if (report.lengths.isNotEmpty()) item { SwimTable(report) }
+        tempsSection(opened.readings, report.lengths)
     }
 }
 

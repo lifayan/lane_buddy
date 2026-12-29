@@ -95,3 +95,7 @@ fun reportFileName(
     val who = safe(label).ifEmpty { safe(board) }
     return "lanebuddy-$who-$what-${at?.format(STAMP) ?: "time-unknown"}.csv"
 }
+
+/** The CSV of an opened saved report, its readings included. */
+fun savedReportCsv(opened: OpenedReport, zone: ZoneId = ZoneId.systemDefault()): String =
+    reportCsv(opened.report, opened.info, opened.temp, zone, opened.readings)
