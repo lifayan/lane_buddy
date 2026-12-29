@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  summaryHtml, headerDate, screenTitle, reportStart, reportGroups, listHtml,
+  summaryHtml, headerDate, screenTitle, reportStart, reportGroups, listHtml, screenUpdate,
 } from '../js/report-view.js';
 import { reportSummary } from '../js/report-summary.js';
 import { parseReportTempLine, parseReportListLine } from '../js/protocol.js';
@@ -133,4 +133,21 @@ test('summary block: the temp tile is Water temp only with an estimate', () => {
   const board = summaryHtml(reportSummary(report, { startMs: c.startMs, temps, water: null }), report);
   assert.match(board, /<dt>Board temp<\/dt>/);
   assert.doesNotMatch(board, /Water temp|estimated/);
+});
+
+test('the report screen redraws only what changed: readings arriving leave the pool field alone', () => {
+  const report = { pool: 50, lengths: [] };
+  const info = { number: 7 };
+  const first = { info, temp: null, report, readings: null };
+  assert.deepEqual(screenUpdate(null, first), { report: true, pool: true, temps: true });
+  const withReadings = { ...first, readings: [{ t: 0, imu: 25, chip: 34 }] };
+  assert.deepEqual(screenUpdate(first, withReadings), { report: false, pool: false, temps: true });
+  // a re-read after a pool save: a new report with the new pool, the readings kept
+  const reread = { ...withReadings, report: { pool: 25, lengths: [] } };
+  assert.deepEqual(screenUpdate(withReadings, reread), { report: true, pool: true, temps: false });
+  // a re-read with the same pool (the typed text stays), the readings kept
+  const again = { ...reread, info: { number: 7 }, report: { pool: 25, lengths: [] } };
+  assert.deepEqual(screenUpdate(reread, again), { report: true, pool: false, temps: false });
+  // another report
+  assert.deepEqual(screenUpdate(again, { ...again, info: { number: 8 } }), { report: true, pool: true, temps: true });
 });

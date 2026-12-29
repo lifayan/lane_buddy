@@ -31,9 +31,11 @@ internal fun DownloadCsvButton(hub: BoardHub, s: BoardSession, report: SwimRepor
 internal fun rememberDownload(hub: BoardHub, s: BoardSession, report: SwimReport, saved: OpenedReport? = null): () -> Unit {
     val context = LocalContext.current.applicationContext
     return {
-        val csv = if (saved != null) savedReportCsv(saved) else reportCsv(report)
-        val name = reportFileName(s.name, s.label, saved?.info, System.currentTimeMillis())
         hub.launch {
+            // a saved report waits for its readings, still on their way just after it opened
+            val opened = saved?.let { s.reportForDownload()?.takeIf { o -> o.info.number == it.info.number } ?: it }
+            val csv = if (opened != null) savedReportCsv(opened) else reportCsv(report)
+            val name = reportFileName(s.name, s.label, opened?.info, System.currentTimeMillis())
             val message = try {
                 val stored = withContext(Dispatchers.IO) { saveToDownloads(context.contentResolver, name, csv) }
                 "Saved $stored to Downloads"

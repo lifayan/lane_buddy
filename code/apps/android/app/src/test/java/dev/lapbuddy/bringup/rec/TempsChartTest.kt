@@ -44,4 +44,11 @@ class TempsChartTest {
         assertEquals(listOf(0.0, 0.5, 1.0, 1.5, 2.0), minuteTicks(120.0))
         assertEquals(listOf(0.0, 5.0, 10.0, 15.0, 20.0, 25.0), minuteTicks(1725.0))
     }
+
+    @Test
+    fun `the readout, the same words as the page`() {
+        val lengths = listOf(length(3, 1100.0, 60.0))
+        assertEquals("IMU 21.5 °C, Chip 34.2 °C, +18:30 from start, length 3", readoutText(r(1110.0, 21.5, 34.2), lengths))
+        assertEquals("IMU —, Chip 34.2 °C, +0:30 from start", readoutText(r(30.0, null, 34.2), lengths))
+    }
 }

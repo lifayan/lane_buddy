@@ -53,6 +53,7 @@ import dev.lapbuddy.bringup.rec.clockText
 import dev.lapbuddy.bringup.rec.degreeTicks
 import dev.lapbuddy.bringup.rec.lengthAt
 import dev.lapbuddy.bringup.rec.minuteTicks
+import dev.lapbuddy.bringup.rec.readoutText
 import dev.lapbuddy.bringup.rec.tempRuns
 import dev.lapbuddy.bringup.rec.tempsSpan
 import java.util.Locale
@@ -135,8 +136,7 @@ private fun TempsChart(readings: List<TempReading>, lengths: List<SwimLine.Lengt
         val r = at?.let { readings[it] }
         Text(
             if (r == null) "Touch the chart to read a time."
-            else "${degrees(r.imu)}° IMU · ${degrees(r.chip)}° chip — +${clockText(r.t)} from start" +
-                (lengthAt(r.t, lengths)?.let { ", length $it" } ?: ""),
+            else readoutText(r, lengths),
             color = if (r == null) c.muted else c.ink, fontSize = 14.sp,
             fontWeight = if (r == null) FontWeight.Normal else FontWeight.SemiBold,
         )

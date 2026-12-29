@@ -128,6 +128,7 @@ export class SavedReports {
     this.reloadable = 0; // the report to offer a reload of
     this.wanted = null;  // the report open or opening: a read that ends later shows only this one
     this.note = '';      // what is being done
+    this.reading = null; // the opened report's `report temps`, while on its way
     this.error = '';
     this.pending = 0;    // tasks queued or running
     this.queue = Promise.resolve();
@@ -210,12 +211,20 @@ export class SavedReports {
       const opened = await readSavedReport(this.host.shell, number);
       if (this.wanted !== number) return;
       // shown now; the readings follow (a re-read keeps the ones it had until then)
-      const had = this.opened?.info.number === number ? this.opened.readings : null;
-      this.show({ ...opened, readings: had ?? null });
-      const readings = await readReportTemps(this.host.shell, number);
-      if (this.wanted === number && this.opened?.info.number === number) {
-        this.opened = { ...this.opened, readings };
-        this.render();
+      const had = this.opened?.info.number === number ? this.opened.readings ?? null : null;
+      this.show({ ...opened, readings: had });
+      const reading = readReportTemps(this.host.shell, number).then((readings) => {
+        // a failed re-read keeps the readings shown
+        if (this.wanted === number && this.opened?.info.number === number && (readings ?? had) !== had) {
+          this.opened = { ...this.opened, readings: readings ?? had };
+          this.render();
+        }
+      });
+      this.reading = reading;
+      try {
+        await reading;
+      } finally {
+        if (this.reading === reading) this.reading = null;
       }
     } catch (e) {
       if (isChanged(e) && this.wanted === number) this.reloadable = number;
@@ -233,7 +242,17 @@ export class SavedReports {
 
   /** Saves the opened report's CSV, its readings included, as a file. Needs no board. */
   download() {
-    if (this.opened) downloadReport(this.host.name, this.host.label(), this.opened);
+    return this.readyToDownload().then((opened) => {
+      if (opened) downloadReport(this.host.name, this.host.label(), opened);
+    });
+  }
+
+  /** The opened report once its readings are in: a CSV built before would look like one from
+   *  firmware without them. Resolves at once when none are on their way. */
+  async readyToDownload() {
+    const number = this.opened?.info.number;
+    if (this.reading) await this.reading;
+    return this.opened?.info.number === number ? this.opened : null;
   }
 
   /** Sets the opened report's pool from the text typed ('' forgets it), then reads it again.

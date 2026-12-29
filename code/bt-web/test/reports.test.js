@@ -280,3 +280,39 @@ test('readings that arrive after Back and another report opened are not added to
   await saved.open(7);
   assert.equal(saved.opened, null);
 });
+
+test('Download waits for readings still on their way', async () => {
+  const saved = boardWith({ ...SAVED(), 'report temps 7': READINGS });
+  const shell = saved.host.shell;
+  const command = shell.command.bind(shell);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let asked;
+  const asking = new Promise((resolve) => { asked = resolve; });
+  shell.command = async (text, isDone) => {
+    if (text === 'report temps 7') { asked(); await held; }
+    return command(text, isDone);
+  };
+  const opening = saved.open(7);
+  await asking;
+  let got = null;
+  const ready = saved.readyToDownload().then((o) => { got = o; });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(got, null); // not built from the report without its readings
+  release();
+  await ready;
+  assert.equal(got.readings.length, 2);
+  assert.match(reportCsv(got), /time s,imu C,chip C/);
+  await opening;
+  assert.equal((await saved.readyToDownload()).readings.length, 2); // nothing pending: at once
+});
+
+test('a re-read whose report temps fails keeps the readings shown', async () => {
+  const replies = { ...SAVED(), 'report temps 7': READINGS };
+  const saved = boardWith(replies);
+  await saved.open(7);
+  replies['report temps 7'] = ['report: error, flash error (-5)'];
+  await saved.savePool('25');
+  assert.equal(saved.opened.readings.length, 2);
+  assert.equal(saved.error, '');
+});

@@ -61,6 +61,19 @@ export function headerDate(ms) {
 /** The report screen's heading: its date, or "Report N" when the time is unknown. */
 export const screenTitle = (info) => (info.time === null ? `Report ${info.number}` : headerDate(reportStart(info)));
 
+/** What the report screen redraws when the opened report changes from shown to opened: the
+ *  report (title, lengths table), the pool field (another report, or the board's pool changed:
+ *  never over text being typed otherwise) and the Temperatures section (the readings changed,
+ *  or another report). The summary follows any of them. */
+export function screenUpdate(shown, opened) {
+  if (!shown || shown.info.number !== opened.info.number) return { report: true, pool: true, temps: true };
+  return {
+    report: shown.report !== opened.report || shown.info !== opened.info,
+    pool: shown.report.pool !== opened.report.pool,
+    temps: (shown.readings ?? null) !== (opened.readings ?? null),
+  };
+}
+
 /* ---------- the list ---------- */
 
 /** One group per board, titled by its label or else its name, reports newest first. Each board is
@@ -210,19 +223,22 @@ export class ReportsView {
     const { ui } = this;
     const opened = saved.opened;
     const { info, temp, report, readings = null } = opened;
-    if (opened !== this.shown) {
+    const update = screenUpdate(this.shown, opened);
+    if (update.report || update.temps) {
       const fresh = this.shown === null;
       this.shown = opened;
       const water = waterTemp(readings, report.lengths);
       const summary = reportSummary(report, { startMs: reportStart(info), temps: temp, water });
-      ui.title.textContent = screenTitle(info);
       ui.summary.innerHTML = summaryHtml(summary, { position: report.position });
       const temps = summary.tiles.some((t) => t.key === 'temp') ? '' : ` ${tempText(temp)}`;
       ui.detail.textContent = `${reportLine(report)}${temps}`;
-      ui.pool.value = report.pool ?? '';
-      fillReportTable(ui.head, ui.body, report);
-      ui.scroll.hidden = report.lengths.length === 0;
-      showTemps(ui.temps, readings, report.lengths);
+      if (update.report) {
+        ui.title.textContent = screenTitle(info);
+        fillReportTable(ui.head, ui.body, report);
+        ui.scroll.hidden = report.lengths.length === 0;
+      }
+      if (update.pool) ui.pool.value = report.pool ?? ''; // not over the text being typed
+      if (update.temps) showTemps(ui.temps, readings, report.lengths);
       if (fresh) ui.title.focus();
     }
     ui.board.textContent = `${saved.host.title()} · report ${info.number}, ${info.status}` +

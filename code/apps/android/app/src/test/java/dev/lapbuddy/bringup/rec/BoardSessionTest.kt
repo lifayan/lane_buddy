@@ -3,6 +3,7 @@ package dev.lapbuddy.bringup.rec
 import dev.lapbuddy.bringup.ble.ConnState
 import dev.lapbuddy.bringup.ble.FakeTransport
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -476,6 +477,39 @@ class BoardSessionTest {
             t.board(readingLines.joinToString("") { "$it\r\n" })
             delay(300)
             assertEquals(2, s.reports.value.opened!!.readings!!.size)
+        }
+    }
+
+    @Test
+    fun download_waits_for_readings_still_on_their_way() {
+        val replies = saved()
+        replies["report temps 7"] = emptyList() // the board still sending its readings
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)
+            delay(500)
+            val ready = async { s.reportForDownload() }
+            delay(200)
+            assertFalse(ready.isCompleted) // not built from the report without its readings
+            t.board(readingLines.joinToString("") { "$it\r\n" })
+            val opened = ready.await()!!
+            assertEquals(2, opened.readings!!.size)
+            assertEquals(2, s.reportForDownload()!!.readings!!.size) // nothing pending: at once
+        }
+    }
+
+    @Test
+    fun a_reread_whose_report_temps_fails_keeps_the_readings_shown() {
+        val replies = saved()
+        replies["report temps 7"] = readingLines
+        replies["report pool 7 25"] = listOf("report 7 pool 25 m")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            replies["report temps 7"] = listOf("report: error, flash error (-5)")
+            s.setReportPool("25")!!.join()
+            assertEquals(2, s.reports.value.opened!!.readings!!.size)
+            assertNull(s.reports.value.error)
         }
     }
 

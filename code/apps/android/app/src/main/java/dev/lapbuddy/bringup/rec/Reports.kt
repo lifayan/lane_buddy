@@ -6,6 +6,7 @@ import java.time.Instant
 import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -172,6 +173,8 @@ class BoardReports(
     /* The report the user has open or is opening, set by open and cleared by close: a read that
      * finishes later (a pool save's re-read after Back) shows only this one. */
     private var wanted: Int? = null
+    /* The opened report's `report temps`, while on its way. */
+    @Volatile private var reading: CompletableDeferred<Unit>? = null
 
     fun setSaving(saving: SaveState?) = _state.update { it.copy(saving = saving) }
 
@@ -179,6 +182,14 @@ class BoardReports(
     fun close() {
         wanted = null
         _state.update { it.copy(opened = null, changed = null) }
+    }
+
+    /** The opened report once its readings are in: a CSV built before would look like one from
+     *  firmware without them. At once when none are on their way. */
+    suspend fun forDownload(): OpenedReport? {
+        val number = _state.value.opened?.info?.number
+        reading?.await()
+        return _state.value.opened?.takeIf { it.info.number == number }
     }
 
     fun load(): Job? {
@@ -258,9 +269,16 @@ class BoardReports(
                 val had = s.opened?.takeIf { it.info.number == number }?.readings
                 s.copy(opened = opened.copy(readings = had), changed = null)
             }
-            val readings = readReportTemps(shell, number)
-            if (wanted == number) {
-                _state.update { s -> s.copy(opened = s.opened?.takeIf { it.info.number == number }?.copy(readings = readings) ?: s.opened) }
+            val done = CompletableDeferred<Unit>()
+            reading = done
+            try {
+                val readings = readReportTemps(shell, number)
+                if (wanted == number && readings != null) { // a failed re-read keeps the readings shown
+                    _state.update { s -> s.copy(opened = s.opened?.takeIf { it.info.number == number }?.copy(readings = readings) ?: s.opened) }
+                }
+            } finally {
+                done.complete(Unit)
+                if (reading === done) reading = null
             }
         } catch (e: CancellationException) {
             throw e

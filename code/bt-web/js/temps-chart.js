@@ -149,21 +149,23 @@ export function tempsSectionHtml(readings, lengths) {
     tableHtml(readings, lengths);
 }
 
-/* The time of a reading as the readout gives it: from the start, not a time of day. */
-const fromStart = (r, lengths) => {
+/** The readout of a reading, the same words as the app's: the sensors, then the time from the
+ *  start (not a time of day) and the length it falls in. */
+export function readoutText(r, lengths) {
+  return readoutParts(r, lengths).join(', ');
+}
+
+function readoutParts(r, lengths) {
   const n = lengthAt(r.t, lengths);
-  return `+${clockText(r.t)} from start${n === null ? '' : ` · length ${n}`}`;
-};
+  return [...SERIES.map((s) => (r[s.key] === null ? `${s.name} —` : `${s.name} ${degrees(r[s.key])} °C`)),
+    `+${clockText(r.t)} from start${n === null ? '' : `, length ${n}`}`];
+}
 
-/* What the keyboard's readout says of a reading. */
-const spoken = (r, lengths) =>
-  `${SERIES.map((s) => `${s.name} ${degrees(r[s.key])} °C`).join(', ')}, ${fromStart(r, lengths)}`;
-
-/* The pointer's tooltip of a reading: the time, then a row per sensor, value first. */
+/* The pointer's tooltip: the readout's parts a line each, each sensor keyed by its line colour. */
 function tipHtml(r, lengths) {
-  return `<p class="temps-tip-time">${fromStart(r, lengths)}</p>` +
-    SERIES.map((s) => `<p><span class="temps-tipkey temps-key-${s.key}" aria-hidden="true"></span>` +
-      `<strong>${degrees(r[s.key])}°</strong> <span class="temps-tip-name">${s.name}</span></p>`).join('');
+  const parts = readoutParts(r, lengths);
+  return SERIES.map((s, k) => `<p><span class="temps-tipkey temps-key-${s.key}" aria-hidden="true"></span>${esc(parts[k])}</p>`).join('') +
+    `<p class="temps-tip-time">${esc(parts.at(-1))}</p>`;
 }
 
 /** Puts the section in el (hidden without readings), with a crosshair readout that follows the
@@ -197,7 +199,7 @@ export function showTemps(el, readings, lengths) {
       }
     });
     tip.innerHTML = tipHtml(r, lengths);
-    if (keyboard) live.textContent = spoken(r, lengths);
+    if (keyboard) live.textContent = readoutText(r, lengths);
     tip.hidden = false;
     const scale = svg.getBoundingClientRect().width / W;
     const px = cx * scale;

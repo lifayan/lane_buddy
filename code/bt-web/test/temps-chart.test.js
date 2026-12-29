@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tempsChart, tempsSectionHtml } from '../js/temps-chart.js';
+import { tempsChart, tempsSectionHtml, readoutText } from '../js/temps-chart.js';
 
 const R = (t, imu, chip) => ({ t, imu, chip });
 const READINGS = [R(0, 25, 34.2), R(30, 24, 33.5), R(60, null, 33), R(90, 22, null), R(120, 21.5, 31.8)];
@@ -73,4 +73,10 @@ test('one sensor with no good reading draws no line and no end label', () => {
   const html = tempsSectionHtml([R(0, null, 30), R(30, null, 31)], []);
   assert.doesNotMatch(html, /temps-line-imu/);
   assert.match(html, /temps-line-chip/);
+});
+
+test('the readout, the same words as the app', () => {
+  const lengths = [{ n: 3, start: 1100, secs: 60 }];
+  assert.equal(readoutText(R(1110, 21.5, 34.2), lengths), 'IMU 21.5 °C, Chip 34.2 °C, +18:30 from start, length 3');
+  assert.equal(readoutText(R(30, null, 34.2), lengths), 'IMU —, Chip 34.2 °C, +0:30 from start');
 });

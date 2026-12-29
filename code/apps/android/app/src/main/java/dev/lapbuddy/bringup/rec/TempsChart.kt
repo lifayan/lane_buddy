@@ -67,3 +67,11 @@ fun minuteTicks(tMax: Double): List<Double> {
 /** The chart's time span in seconds: the last reading or the last length's end, at least 60 s. */
 fun tempsSpan(readings: List<TempReading>, lengths: List<SwimLine.Length>): Double =
     maxOf(60.0, readings.lastOrNull()?.t ?: 0.0, lengths.lastOrNull()?.let { it.start + it.secs } ?: 0.0)
+
+private fun celsius(name: String, c: Double?) = if (c == null) "$name —" else String.format(Locale.US, "%s %.1f °C", name, c)
+
+/** The readout of a reading, the same words as the page's: the sensors, then the time from the
+ *  start (not a time of day) and the length it falls in. */
+fun readoutText(r: TempReading, lengths: List<SwimLine.Length>): String =
+    listOf(celsius("IMU", r.imu), celsius("Chip", r.chip), "+${clockText(r.t)} from start" + (lengthAt(r.t, lengths)?.let { ", length $it" } ?: ""))
+        .joinToString(", ")

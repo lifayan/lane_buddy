@@ -430,6 +430,8 @@ class BoardSession(
     fun refreshReports(): Job? = reportsCard.load()
     fun openReport(number: Int): Job? = reportsCard.open(number)
     fun closeReport() = reportsCard.close()
+    /** The opened report for Download report, once its readings are in. */
+    suspend fun reportForDownload(): OpenedReport? = reportsCard.forDownload()
     fun deleteReport(number: Int): Job? = reportsCard.delete(number)
     fun deleteAllReports(): Job? = reportsCard.deleteAll()
 
