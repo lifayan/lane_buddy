@@ -4,15 +4,18 @@ import { readFileSync } from 'node:fs';
 import { reportCsv, reportFileName } from '../js/report-csv.js';
 import { parseReportListLine, parseReportTempLine } from '../js/protocol.js';
 import { collectReport } from '../js/swim.js';
+import { collectReportTemps } from '../js/report-temps.js';
 
 const cases = JSON.parse(readFileSync(new URL('./protocol-cases.json', import.meta.url)));
 
-/** What the card holds after reading these lines: a saved report, or the live one. */
+/** What the card holds after reading these lines: a saved report (with its readings, when the
+ *  board listed them), or the live one. */
 function read(lines) {
   return {
     info: lines.map(parseReportListLine).find((l) => l?.kind === 'report'),
     temp: lines.map(parseReportTempLine).find(Boolean),
     report: collectReport(lines),
+    readings: collectReportTemps(lines),
   };
 }
 

@@ -247,6 +247,18 @@ export function parseReportTempLine(line) {
   return { imu: sensor(1), chip: sensor(4) };
 }
 
+const READING = new RegExp(`^report temp (\\d+): (\\d+\\.\\d) s, imu ${DEG} C, chip ${DEG} C$`);
+const TEMPS_END = /^report temps end (\d+)$/;
+
+/** A line of `report temps`, by kind: 'reading' (t in seconds from the recording's start, imu and
+ *  chip null for a failed sensor) or 'end'. null for any other line, an error among them. */
+export function parseReportTempsLine(line) {
+  let m = READING.exec(line);
+  if (m) return { kind: 'reading', n: Number(m[1]), t: Number(m[2]), imu: degrees(m[3]), chip: degrees(m[4]) };
+  m = TEMPS_END.exec(line);
+  return m ? { kind: 'end', count: Number(m[1]) } : null;
+}
+
 /** The reply to `report delete` or `report pool`, or any report error, by kind: 'deleted',
  *  'deletedAll', 'pool' or 'error'. null for any other line. */
 export function parseReportReply(line) {

@@ -75,6 +75,12 @@ data class SensorTemp(val median: Double?, val start: Double?, val end: Double?)
 /** `report show`'s temperature line; a sensor with nothing read is null. */
 data class ReportTemps(val imu: SensorTemp?, val chip: SensorTemp?)
 
+/** A line of `report temps`; an error is a [ReportReply.Error]. */
+sealed class TempsLine {
+    data class Reading(val n: Int, val reading: TempReading) : TempsLine()
+    data class End(val count: Int) : TempsLine()
+}
+
 /** The reply to `report delete` or `report pool`, or any report error. */
 sealed class ReportReply {
     data class Deleted(val number: Int) : ReportReply()
@@ -287,6 +293,18 @@ object Protocol {
             if (g[at] == "?") null
             else SensorTemp(g[at].toDoubleOrNull(), g[at + 1].toDoubleOrNull(), g[at + 2].toDoubleOrNull())
         return ReportTemps(sensor(1), sensor(4))
+    }
+
+    private val READING = Regex("^report temp (\\d+): (\\d+\\.\\d) s, imu $DEG C, chip $DEG C$")
+    private val TEMPS_END = Regex("^report temps end (\\d+)$")
+
+    /** A line of `report temps`, null for any other line. */
+    fun parseReportTempsLine(line: String): TempsLine? {
+        READING.find(line)?.let {
+            val g = it.groupValues
+            return TempsLine.Reading(g[1].toInt(), TempReading(g[2].toDouble(), g[3].toDoubleOrNull(), g[4].toDoubleOrNull()))
+        }
+        return TEMPS_END.find(line)?.let { TempsLine.End(it.groupValues[1].toInt()) }
     }
 
     private val REPORT_DELETED = Regex("^report (\\d+) deleted$")

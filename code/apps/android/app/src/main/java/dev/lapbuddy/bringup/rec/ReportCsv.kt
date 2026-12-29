@@ -6,11 +6,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 // A swim report as CSV, live or saved: `key,value` summary lines, an empty line, then one row per
-// length. The same text as code/bt-web/js/report-csv.js; the shared cases are "reportCsv" in
+// length, and for a saved report with temperature readings an empty line and one row each. The same text as code/bt-web/js/report-csv.js; the shared cases are "reportCsv" in
 // code/bt-web/test/protocol-cases.json.
 
 private val COLUMNS =
     listOf("length", "set", "start s", "time s", "strokes", "full", "stops", "stroke", "breaths", "distance m", "rest after s")
+private val TEMP_COLUMNS = listOf("time s", "imu C", "chip C")
 private val DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 private val STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm", Locale.US)
 private val UNSAFE = Regex("[^A-Za-z0-9_-]+")
@@ -33,12 +34,14 @@ private fun sensorRows(name: String, sensor: SensorTemp?) =
         "$name temp end C" to decimal(sensor.end),
     )
 
-/** The CSV of [report]; a saved report also has its [info] and [temp]. */
+/** The CSV of [report]; a saved report also has its [info] and [temp], and its [readings] (null
+ *  for firmware without `report temps`). */
 fun reportCsv(
     report: SwimReport,
     info: ReportListLine.Report? = null,
     temp: ReportTemps? = null,
     zone: ZoneId = ZoneId.systemDefault(),
+    readings: List<TempReading>? = null,
 ): String {
     val end = report.end
     val rests = reportRests(report.lengths)
@@ -61,6 +64,7 @@ fun reportCsv(
             addAll(sensorRows("imu", temp.imu))
             addAll(sensorRows("chip", temp.chip))
         }
+        if (info != null) add("water temp C" to decimal(waterTemp(readings, report.lengths)))
     }
     val rows = report.lengths.map { l ->
         listOf(
@@ -69,7 +73,9 @@ fun reportCsv(
             metres(l.metres) ?: "", decimal(restAfter[l.n]?.seconds),
         )
     }
-    val table = summary.map { listOf(it.first, it.second) } + listOf(emptyList(), COLUMNS) + rows
+    val temps = if (info == null || readings.isNullOrEmpty()) emptyList()
+    else listOf(emptyList(), TEMP_COLUMNS) + readings.map { listOf(decimal(it.t), decimal(it.imu), decimal(it.chip)) }
+    val table = summary.map { listOf(it.first, it.second) } + listOf(emptyList(), COLUMNS) + rows + temps
     return table.joinToString("") { row -> row.joinToString(",", transform = ::cell) + "\n" }
 }
 
