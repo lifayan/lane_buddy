@@ -415,6 +415,9 @@ static uint8_t ff_mem[REPORT_MAX_SECTORS * REPORT_SECTOR_SIZE];
 static long ff_budget = -1; /* units left before the cut; -1: no cut */
 static long ff_used;	    /* units used since ff_reset */
 static bool ff_stuck;	    /* writes report success but change nothing */
+static int ff_write_err;    /* every write fails with this, changing nothing */
+static bool ff_fail_zero;   /* writes of all-zero bytes fail, changing nothing */
+static int ff_erase_err;    /* every erase fails with this, changing nothing */
 
 static int ff_read(void *ctx, uint32_t off, void *buf, size_t len)
 {
@@ -437,6 +440,19 @@ static int ff_write(void *ctx, uint32_t off, const void *buf, size_t len)
 	if (ff_stuck) {
 		return 0;
 	}
+	if (ff_write_err) {
+		return ff_write_err;
+	}
+	if (ff_fail_zero) {
+		size_t z = 0;
+
+		while (z < len && b[z] == 0) {
+			z++;
+		}
+		if (z == len) {
+			return -EIO;
+		}
+	}
 	for (size_t i = 0; i < len; i++) {
 		if (ff_budget == 0) {
 			return -EIO;
@@ -455,6 +471,9 @@ static int ff_erase(void *ctx, uint32_t sector)
 	uint8_t *p = ff_mem + (size_t)sector * REPORT_SECTOR_SIZE;
 
 	(void)ctx;
+	if (ff_erase_err) {
+		return ff_erase_err;
+	}
 	if (ff_budget == 0) {
 		return -EIO;
 	}
@@ -481,6 +500,8 @@ static void ff_reset(uint16_t sectors)
 	ff.sectors = sectors;
 	ff_budget = -1;
 	ff_used = 0;
+	ff_stuck = ff_fail_zero = false;
+	ff_write_err = ff_erase_err = 0;
 }
 
 /* Power back on: no cut, mount again. */
@@ -682,6 +703,7 @@ static void report_power_cut_append(void)
 		ff_reset(REPORT_MAX_SECTORS);
 		report_store_mount(&rs, &ff);
 		begin50();
+		report_store_set_position(&rs, SWIM_POS_WRIST);
 		for (int i = 0; i < 2; i++) {
 			struct swim_length l = mk_len(i);
 
@@ -940,6 +962,85 @@ static void report_write_not_kept_is_an_error(void)
 	EXPECT_TRUE(m.status == REPORT_INCOMPLETE && m.lengths == 1);
 }
 
+/* Fails if a report cut by a power loss takes any position but the last one the live analysis
+ * settled on (here head, with more wrist lengths), shows lengths before any position was set,
+ * or a repeated position is written again. */
+static void report_power_cut_keeps_live_position(void)
+{
+	enum swim_pos pos;
+	struct report_meta m;
+	long used;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	EXPECT_TRUE(report_store_set_position(&rs, SWIM_POS_HEAD) == 0);
+	used = ff_used;
+	EXPECT_TRUE(report_store_set_position(&rs, SWIM_POS_HEAD) == 0 && ff_used == used);
+	for (int i = 0; i < 3; i++) {
+		struct swim_length l = mk_len(i);
+
+		report_store_add_length(&rs, SWIM_POS_WRIST, &l);
+	}
+	struct swim_length h = mk_len(50);
+
+	report_store_add_length(&rs, SWIM_POS_HEAD, &h);
+	EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0 && m.pos == SWIM_POS_HEAD);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
+	EXPECT_TRUE(m.status == REPORT_INCOMPLETE && m.pos == SWIM_POS_HEAD && m.lengths == 1);
+	EXPECT_TRUE(read_lengths(1, &pos) == 1 && pos == SWIM_POS_HEAD && len_eq(&got[0], &h));
+	EXPECT_TRUE(report_store_set_position(&rs, SWIM_POS_WRIST) == -EINVAL); /* none active */
+
+	begin50(); /* report 2: lengths but no position yet */
+	report_store_add_length(&rs, SWIM_POS_WRIST, &h);
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(report_store_meta(&rs, 2, &m) == 0);
+	EXPECT_TRUE(m.status == REPORT_INCOMPLETE && m.pos == SWIM_POS_UNKNOWN && m.lengths == 0);
+	EXPECT_TRUE(read_lengths(2, &pos) == 0 && pos == SWIM_POS_UNKNOWN);
+}
+
+/* Fails if a delete whose header-clearing write failed goes on to erase the report. */
+static void report_delete_stops_when_clearing_fails(void)
+{
+	enum swim_pos pos;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	quick_report(1);
+	quick_report(1); /* so deleting 1 needs no floor record */
+	ff_fail_zero = true;
+	EXPECT_TRUE(report_store_delete(&rs, 1) == -EIO);
+	ff_fail_zero = false;
+	EXPECT_TRUE(list_count() == 2 && read_lengths(1, &pos) == 1);
+	EXPECT_TRUE(ff_remount() == 0 && list_count() == 2 && read_lengths(1, &pos) == 1);
+}
+
+/* Fails if mount reports an error because erasing a newest report with no length failed. */
+static void report_mount_ignores_discard_erase_error(void)
+{
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	ff_erase_err = -EIO;
+	EXPECT_TRUE(ff_remount() == 0);
+	EXPECT_TRUE(list_count() == 0);
+	ff_erase_err = 0;
+	EXPECT_TRUE(begin50() == 2);
+}
+
+/* Fails if the error that closed a report is cut short before finish returns it. */
+static void report_finish_returns_the_whole_error(void)
+{
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	begin50();
+	report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){.set = 1});
+	ff_write_err = -300;
+	EXPECT_TRUE(report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){0}) == -300);
+	EXPECT_TRUE(report_store_finish(&rs, SWIM_POS_WRIST, 0, false) == -300);
+}
+
 /* A whole swim cut at every unit, on a small area: after the reboot there is never more than
  * the one report, its lengths are a prefix of what was written, it reads complete only when
  * every length is there, and no sector is lost. Fails if any write step (begin, append,
@@ -962,6 +1063,9 @@ static void report_power_cut_anywhere(void)
 			struct swim_length l = mk_len(i);
 
 			report_store_add_length(&rs, i % 2 ? SWIM_POS_HEAD : SWIM_POS_WRIST, &l);
+			if (i == 0) {
+				report_store_set_position(&rs, SWIM_POS_WRIST);
+			}
 			if (i % 20 == 0) {
 				report_store_add_temp(&rs, 20.0f, 21.0f);
 			}
@@ -984,7 +1088,8 @@ static void report_power_cut_anywhere(void)
 
 			EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
 			k = read_lengths(1, &pos);
-			EXPECT_TRUE(k >= 1 && pos == SWIM_POS_WRIST);
+			/* Cut before the position record: ? and no lengths, like the live report. */
+			EXPECT_TRUE(pos == SWIM_POS_WRIST ? k >= 1 : pos == SWIM_POS_UNKNOWN && k == 0);
 			for (int i = 0; i < k; i++) {
 				struct swim_length l = mk_len(2 * i);
 
@@ -1046,6 +1151,10 @@ int main(void)
 	report_numbers_never_reused();
 	report_delete_in_progress_refused();
 	report_write_not_kept_is_an_error();
+	report_power_cut_keeps_live_position();
+	report_delete_stops_when_clearing_fails();
+	report_mount_ignores_discard_erase_error();
+	report_finish_returns_the_whole_error();
 	report_power_cut_anywhere();
 
 	if (failures) {

@@ -10,8 +10,8 @@
  * payload and a CRC-32 of the first 28 bytes in the last 4. Slot 0 of a sector is its header:
  * magic, kind, report number and sequence (0 for a report's first sector, then 1, 2, ... for
  * the sectors it continues into). A report's first sector has its HEAD record in slot 1; then
- * come its lengths and temperatures in order, possibly continued in further sectors, then its
- * END and any POOL corrections. Lengths and temperatures never take a sector's last slot, so
+ * come its lengths, temperatures and live positions in order, possibly continued in further
+ * sectors, then its END and any POOL corrections. Lengths and temperatures never take a sector's last slot, so
  * END always has room. The floor sector holds FLOOR records: every number up to the largest
  * one has been used, which keeps numbers going up after reports are deleted.
  *
@@ -26,7 +26,7 @@
 #define MAGIC 0x31545052u /* "RPT1" little-endian */
 #define CHUNK 8		  /* slots read at a time */
 
-enum { T_SECTOR = 0x01, T_HEAD, T_LEN, T_TEMP, T_POOL, T_END, T_FLOOR };
+enum { T_SECTOR = 0x01, T_HEAD, T_LEN, T_TEMP, T_POOL, T_END, T_FLOOR, T_POS };
 enum { K_FREE, K_FIRST, K_CONT, K_FLOOR };
 
 #define KIND(s, i) ((s)->st[i] & 7)
@@ -276,7 +276,8 @@ struct summary {
 	int64_t start_unix;
 	float pool_m, rest_s, rate_hz, clock_f;
 	uint16_t n[2], full[2]; /* wrist, head */
-	uint8_t pos;
+	uint8_t pos;	   /* from END */
+	uint8_t live_pos; /* from the last POS record */
 	uint32_t dropped;
 };
 
@@ -302,6 +303,9 @@ static int sum_visit(const uint8_t *r, void *ctx)
 	case T_POOL:
 		u->pool_m = get_f32(r + 1);
 		break;
+	case T_POS:
+		u->live_pos = r[1] <= SWIM_POS_HEAD ? r[1] : SWIM_POS_UNKNOWN;
+		break;
 	case T_END:
 		u->end = true;
 		u->pos = r[1] <= SWIM_POS_HEAD ? r[1] : SWIM_POS_UNKNOWN;
@@ -322,16 +326,10 @@ static int summarise(struct report_store *s, uint32_t number, struct summary *u)
 	return e ? e : u->head ? 0 : -EIO;
 }
 
-/* The finish's position; for a report never finished, the method with more lengths. */
+/* The finish's position; for a report never finished, the live analysis's last one. */
 static uint8_t settled(const struct summary *u)
 {
-	if (u->end) {
-		return u->pos;
-	}
-	if (!u->n[0] && !u->n[1]) {
-		return SWIM_POS_UNKNOWN;
-	}
-	return u->n[0] >= u->n[1] ? SWIM_POS_WRIST : SWIM_POS_HEAD;
+	return u->end ? u->pos : u->live_pos;
 }
 
 /* ---- numbers and deleting */
@@ -396,7 +394,10 @@ static int erase_report(struct report_store *s, uint32_t number)
 			return e;
 		}
 	}
-	s->f->write(s->f->ctx, addr(first, 0), zero, REC_SZ); /* the erase below also removes it */
+	e = s->f->write(s->f->ctx, addr(first, 0), zero, REC_SZ);
+	if (e) {
+		return e; /* nothing erased: the report is whole, or gone if the clearing took */
+	}
 	s->st[first] = K_FREE;
 	for (int seq = 1; seq <= MAX_SEQ; seq++) {
 		int sec = sector_of(s, number, seq);
@@ -501,7 +502,7 @@ int report_store_mount(struct report_store *s, const struct report_flash *f)
 	}
 	/* The power went while the newest report was written, before its first length. */
 	if (newest && summarise(s, newest, &u) == 0 && !u.end && !u.n[0] && !u.n[1]) {
-		return erase_report(s, newest);
+		erase_report(s, newest); /* on failure it is left whole or gone, and RAM agrees */
 	}
 	return 0;
 }
@@ -541,6 +542,7 @@ int report_store_begin(struct report_store *s, const struct report_meta *m)
 	s->cur_seq = 0;
 	s->n_len[0] = s->n_len[1] = 0;
 	s->n_temp = 0;
+	s->cur_pos = SWIM_POS_UNKNOWN;
 	return (int)number;
 }
 
@@ -560,7 +562,7 @@ static int append(struct report_store *s, uint8_t *r)
 	if (s->cur_slot >= LAST_SLOT) {
 		e = s->cur_seq < MAX_SEQ ? new_sector(s, K_CONT, s->cur, s->cur_seq + 1) : -ENOSPC;
 		if (e < 0) {
-			s->lost = (int8_t)e;
+			s->lost = e;
 			return e;
 		}
 		s->cur_sec = (uint16_t)e;
@@ -569,7 +571,7 @@ static int append(struct report_store *s, uint8_t *r)
 	}
 	e = write_rec(s, s->cur_sec, s->cur_slot++, r);
 	if (e) {
-		s->lost = (int8_t)e;
+		s->lost = e;
 	}
 	return e;
 }
@@ -614,6 +616,26 @@ int report_store_add_temp(struct report_store *s, float imu_c, float chip_c)
 	e = append(s, r);
 	if (e == 0) {
 		s->n_temp++;
+	}
+	return e;
+}
+
+int report_store_set_position(struct report_store *s, enum swim_pos pos)
+{
+	uint8_t r[REC_SZ];
+	int e;
+
+	if (!s->active || pos > SWIM_POS_HEAD) {
+		return -EINVAL;
+	}
+	if (pos == s->cur_pos) {
+		return 0;
+	}
+	rec_init(r, T_POS);
+	r[1] = (uint8_t)pos;
+	e = append(s, r);
+	if (e == 0) {
+		s->cur_pos = (uint8_t)pos;
 	}
 	return e;
 }

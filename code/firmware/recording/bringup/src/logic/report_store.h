@@ -33,8 +33,8 @@ struct report_flash {
 enum report_status { REPORT_IN_PROGRESS, REPORT_COMPLETE, REPORT_INCOMPLETE };
 
 /* pos is the settled position (enum swim_pos): the one given at finish, or for a report that
- * was never finished (in progress, or cut by a power loss) the method with more lengths (wrist
- * on a tie, ? with none). lengths and full count that method's lengths (0 when pos is ?).
+ * was never finished (in progress, or cut by a power loss) the last one given to
+ * report_store_set_position (? when none). lengths and full count that method's lengths (0 when pos is ?).
  * pool_m 0 means unset. In report_store_begin only start_unix, pool_m, rest_s, rate_hz and
  * clock_f are used. */
 struct report_meta {
@@ -70,7 +70,8 @@ struct report_store {
 	uint16_t hint;			  /* where the next free-sector search starts */
 	/* The report being written. */
 	bool active;
-	int8_t lost; /* 0, or the error that closed it to further records */
+	int lost; /* 0, or the error that closed it to further records */
+	uint8_t cur_pos; /* the last position recorded */
 	uint32_t cur;
 	uint16_t cur_sec;
 	uint8_t cur_slot, cur_seq;
@@ -89,6 +90,10 @@ int report_store_begin(struct report_store *s, const struct report_meta *m);
 int report_store_add_length(struct report_store *s, int method, const struct swim_length *l);
 /* NAN for a sensor that failed. -ENOSPC past REPORT_MAX_TEMPS readings or out of space. */
 int report_store_add_temp(struct report_store *s, float imu_c, float chip_c);
+/* The position the live analysis has settled on (enum swim_pos); call it whenever it changes.
+ * A record is written only when the value differs from the last one. A report cut by a power
+ * loss reads with its last position, ? when none was set. */
+int report_store_set_position(struct report_store *s, enum swim_pos pos);
 /* Ends the report being written with the settled position. A report with no length in either
  * method is erased. -ENOSPC when lengths were lost for want of space (kept as incomplete). */
 int report_store_finish(struct report_store *s, enum swim_pos pos, uint32_t dropped,
@@ -97,7 +102,10 @@ int report_store_finish(struct report_store *s, enum swim_pos pos, uint32_t drop
 int report_store_delete(struct report_store *s, uint32_t number);
 /* Deletes every report except one being written; returns how many. */
 int report_store_delete_all(struct report_store *s);
-/* Corrects a saved report's pool length (0 = unset). -EBUSY for the report being written. */
+/* Corrects a saved report's pool length: 0 (unset) or a positive finite value, else -EINVAL;
+ * the 5 to 100 m, one-decimal rule is the caller's. -EBUSY for the report being written,
+ * -ENOENT for no such report, -ENOSPC when the report's last sector is full and no sector is
+ * free for the correction. */
 int report_store_set_pool(struct report_store *s, uint32_t number, float pool_m);
 /* Calls cb for each report, oldest first; a non-zero return from cb stops and is returned.
  * Returns the number of reports otherwise. */
