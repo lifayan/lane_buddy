@@ -2,7 +2,9 @@
  *
  * Off is the nRF54L15's System OFF: everything stops until sw0 is pressed, or the board is
  * shaken hard (CONFIG_BRINGUP_SHAKE_WAKE_MG; the IMU then stays on in a low-power watch mode
- * and wakes the board on INT1), which starts it again from reset. Before that the board saves
+ * and wakes the board on INT1), which starts it again from reset. A shake wake then stays on
+ * only if the gyro sees a real back-and-forth shake (src/shake_wake.c, before anything visible
+ * starts; `power wakes` shows the wakes it sent back to off). Before that the board saves
  * a running recording, disconnects BLE, stops the heartbeat LED, cuts the IMU's power (unless
  * it watches for a shake) and puts the external flash into deep power-down.
  *
@@ -35,7 +37,9 @@
 #include "ble_link.h"
 #include "heartbeat.h"
 #include "imu_dev.h"
+#include "power.h"
 #include "rec.h"
+#include "shake_wake.h"
 #include "swim_run.h"
 
 #if DT_NODE_EXISTS(DT_ALIAS(sw0))
@@ -121,14 +125,25 @@ static void power_off(void)
 	}
 	heartbeat_stop();
 #if DT_NODE_EXISTS(IMU_NODE) && DT_NODE_HAS_PROP(IMU_NODE, irq_gpios)
+	if (CONFIG_BRINGUP_SHAKE_WAKE_MG > 0) {
+		char why[48];
+
+		/* Started and soft-reset, so the watch is armed from the defaults. */
+		(void)imu_dev_get(why, sizeof why);
+	}
+#endif
+	power_enter_off();
+}
+
+void power_enter_off(void)
+{
+#if DT_NODE_EXISTS(IMU_NODE) && DT_NODE_HAS_PROP(IMU_NODE, irq_gpios)
 	{
 		const struct gpio_dt_spec irq = GPIO_DT_SPEC_GET(IMU_NODE, irq_gpios);
-		char why[48];
 		bool shake = false;
 
-		if (CONFIG_BRINGUP_SHAKE_WAKE_MG > 0 && imu_dev_get(why, sizeof why) != NULL) {
-			err = imu_dev_arm_wake(CONFIG_BRINGUP_SHAKE_WAKE_MG);
-			shake = err == 0;
+		if (CONFIG_BRINGUP_SHAKE_WAKE_MG > 0) {
+			shake = imu_dev_arm_wake(CONFIG_BRINGUP_SHAKE_WAKE_MG) == 0;
 			printk("power: shake to wake %s\n", shake ? "armed" : "unavailable");
 		}
 		if (shake) {
@@ -257,11 +272,26 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_wakes(const struct shell *sh, size_t argc, char **argv)
+{
+	char rejected[112];
+	char start[112];
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	shake_wake_lines(rejected, sizeof rejected, start, sizeof start);
+	shell_print(sh, "%s", rejected);
+	shell_print(sh, "%s", start);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(power_cmds,
 	SHELL_CMD_ARG(info, NULL, "Idle time and the power-off setting", cmd_info, 1, 0),
 	SHELL_CMD_ARG(off, NULL, "Power off now (press USR to turn on)", cmd_off, 1, 0),
+	SHELL_CMD_ARG(wakes, NULL, "Shake wakes sent back to off, and how this start came about",
+		      cmd_wakes, 1, 0),
 	SHELL_SUBCMD_SET_END);
 
-SHELL_CMD_REGISTER(power, &power_cmds, "Power: power [info|off]", NULL);
+SHELL_CMD_REGISTER(power, &power_cmds, "Power: power [info|off|wakes]", NULL);
 
 #endif

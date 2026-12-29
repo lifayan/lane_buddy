@@ -29,6 +29,31 @@ config BRINGUP_SHAKE_WAKE_MG
 	  (26 Hz, 125 mg steps). 2000 mg needs a deliberate shake; a bump or a bag should not
 	  wake it. 0 cuts the IMU's power instead and only the USR button wakes the board.
 
+config BRINGUP_SHAKE_REVERSALS
+	int "A shake wake stays on after this many rotation reversals"
+	default 2
+	range 1 20
+	help
+	  Right after a shake wakes the board from off, before anything visible starts, the
+	  gyro runs for up to BRINGUP_SHAKE_WINDOW_MS. The board stays on only if one gyro axis
+	  swings back and forth this many times, each swing faster than
+	  BRINGUP_SHAKE_RAD_S_X10; otherwise it goes straight back to off. A knock or a drop
+	  turns mostly one way and stops. Not used with BRINGUP_SHAKE_WAKE_MG 0.
+
+config BRINGUP_SHAKE_RAD_S_X10
+	int "A swing in the shake check is faster than this (tenths of rad/s)"
+	default 80
+	range 10 340
+	help
+	  80 is 8 rad/s (458 dps). See BRINGUP_SHAKE_REVERSALS.
+
+config BRINGUP_SHAKE_WINDOW_MS
+	int "The shake check watches the gyro for this long (ms)"
+	default 1500
+	range 200 5000
+	help
+	  Counted from the first gyro sample after the wake. See BRINGUP_SHAKE_REVERSALS.
+
 config BRINGUP_REC_AUTOSTART_HZ
 	int "Start recording at this rate when woken by USR or a shake (0: never)"
 	default 0

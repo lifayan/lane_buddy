@@ -2,6 +2,7 @@
 #ifndef IMU_DEV_H
 #define IMU_DEV_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,6 +25,20 @@ int imu_dev_set_rate(const struct device *dev, uint16_t hz);
  * undoes all of it with a software reset.
  */
 int imu_dev_arm_wake(uint32_t threshold_mg);
+
+/* LSM6DS3TR-C only, by raw register access with the driver not started (the shake check at
+ * wake, src/shake_wake.c). Each returns -ENOTSUP on other sensors and -EIO on a bus error.
+ *
+ * imu_dev_wake_latched: whether the wake-up event armed by imu_dev_arm_wake() has latched
+ * (WAKE_UP_SRC WU_IA). Reading it clears the latch and lets INT1 go low.
+ * imu_dev_gyro_start: gyro on at 104 Hz, +/-2000 dps, block data update on; the
+ * accelerometer is left as it is.
+ * imu_dev_gyro_read: 1 with a new gyro sample's OUTX_L_G..OUTZ_H_G in raw, 0 when none is
+ * ready yet (STATUS_REG GDA).
+ */
+int imu_dev_wake_latched(bool *latched);
+int imu_dev_gyro_start(void);
+int imu_dev_gyro_read(uint8_t raw[6]);
 
 /* Held by whoever is using the sensor (the imu check, or the recorder while it records), so
  * the two never drive it at the same time. Recursive, like every k_mutex.

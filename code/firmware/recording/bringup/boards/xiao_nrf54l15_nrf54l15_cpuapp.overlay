@@ -75,3 +75,27 @@
 		full-ohms = <2>;
 	};
 };
+
+/* The shake check's rejected-wake counts (src/shake_wake.c, `power wakes`) in RAM kept through
+ * System OFF: the top 1 KB, taken out of the app's SRAM. Zephyr turns off the retention of all
+ * other RAM before System OFF and keeps this block's (the retained_mem nRF RAM driver). MCUboot
+ * uses about 22 KB at the bottom of RAM and doesn't touch it.
+ */
+/ {
+	wake_ram: memory@2003fc00 {
+		compatible = "zephyr,memory-region", "mmio-sram";
+		reg = <0x2003fc00 0x400>;
+		zephyr,memory-region = "WakeRetained";
+		status = "okay";
+
+		wake_retained: retainedmem {
+			compatible = "zephyr,retained-ram";
+			status = "okay";
+		};
+	};
+};
+
+&cpuapp_sram {
+	reg = <0x20000000 0x3fc00>;
+	ranges = <0x0 0x20000000 0x3fc00>;
+};

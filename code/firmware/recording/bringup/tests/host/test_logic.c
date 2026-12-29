@@ -14,6 +14,7 @@
 #include "clock_temp_fmt.h"
 #include "report_lines.h"
 #include "shake_check.h"
+#include "wake_fmt.h"
 
 static int failures;
 
@@ -1494,6 +1495,66 @@ static void shake_counts_on_after_yes(void)
 	EXPECT_TRUE(shake_reversals(&s) == 11);
 }
 
+/* LSM6DS3TR-C gyro bytes at +/-2000 dps (70 mdps per LSB) to rad/s. */
+static void gyro_raw_to_rad_s(void)
+{
+	const uint8_t raw[6] = {0x0F, 0x01, 0xF1, 0xFE, 0xFF, 0x7F}; /* 271, -271, 32767 */
+	float g[3];
+
+	gyro_2000dps_rad_s(raw, g);
+	EXPECT_TRUE(fabsf(g[0] - 0.3311f) < 0.0001f);
+	EXPECT_TRUE(fabsf(g[1] + 0.3311f) < 0.0001f);
+	EXPECT_TRUE(fabsf(g[2] - 40.033f) < 0.001f);
+}
+
+static void wake_rejected_lines(void)
+{
+	struct wake_stats w = {0};
+	char b[112];
+
+	wake_rejected_format(b, sizeof b, &w);
+	EXPECT_STR(b, "power: no wakes rejected since the last start");
+	wake_stats_reject(&w, 2, 395);
+	wake_rejected_format(b, sizeof b, &w);
+	EXPECT_STR(b, "power: 1 wake rejected since the last start, last 2 reversals, first gyro "
+		      "sample after 395 ms");
+	wake_stats_reject(&w, 0, 420);
+	wake_stats_reject(&w, 1, 412);
+	wake_rejected_format(b, sizeof b, &w);
+	EXPECT_STR(b, "power: 3 wakes rejected since the last start, last 1 reversals, first gyro "
+		      "sample after 412 ms");
+}
+
+static void wake_rejected_count_saturates(void)
+{
+	struct wake_stats w = {.rejected = 65535};
+
+	wake_stats_reject(&w, 300, 70000);
+	EXPECT_TRUE(w.rejected == 65535);
+	EXPECT_TRUE(w.last_reversals == 255);
+	EXPECT_TRUE(w.last_first_ms == 65535);
+}
+
+static void wake_start_lines(void)
+{
+	struct wake_start s = {.how = WAKE_BY_SHAKE, .reversals = 4, .took_ms = 380,
+			       .first_ms = 410};
+	char b[112];
+
+	wake_start_format(b, sizeof b, &s);
+	EXPECT_STR(b, "power: started by a shake, 4 reversals in 380 ms, first gyro sample after "
+		      "410 ms");
+	s = (struct wake_start){.how = WAKE_BY_BUTTON};
+	wake_start_format(b, sizeof b, &s);
+	EXPECT_STR(b, "power: started by the button");
+	s = (struct wake_start){.how = WAKE_BY_RESET};
+	wake_start_format(b, sizeof b, &s);
+	EXPECT_STR(b, "power: started by power-up or reset");
+	s = (struct wake_start){.how = WAKE_BY_SHAKE_UNCHECKED, .skipped = "gyro not answering"};
+	wake_start_format(b, sizeof b, &s);
+	EXPECT_STR(b, "power: started by a shake, not checked (gyro not answering)");
+}
+
 int main(void)
 {
 	label_is_trimmed_and_kept_byte_for_byte();
@@ -1557,6 +1618,10 @@ int main(void)
 	shake_axes_not_mixed();
 	shake_window_ends();
 	shake_counts_on_after_yes();
+	gyro_raw_to_rad_s();
+	wake_rejected_lines();
+	wake_rejected_count_saturates();
+	wake_start_lines();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);

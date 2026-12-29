@@ -38,6 +38,8 @@ void imu_dev_unlock(void)
 #define REG_CTRL3_C          0x12
 #define REG_CTRL6_C          0x15
 #define REG_WAKE_UP_SRC      0x1B
+#define REG_STATUS           0x1E
+#define REG_OUTX_L_G         0x22
 #define REG_TAP_CFG          0x58
 #define REG_WAKE_UP_THS      0x5B
 #define REG_WAKE_UP_DUR      0x5C
@@ -49,6 +51,10 @@ void imu_dev_unlock(void)
 #define TAP_CFG_WAKE_LATCHED 0x81 /* INTERRUPTS_ENABLE, LIR */
 #define MD1_INT1_WU          0x20
 #define WAKE_THS_MG_PER_LSB  125  /* full scale / 64 at +/-8 g */
+#define WAKE_UP_SRC_WU_IA    0x08
+#define STATUS_GDA           0x02
+#define CTRL3_C_BDU_IF_INC   0x44 /* block data update, address auto-increment */
+#define G_104HZ_2000DPS      0x4C /* ODR_G 104 Hz, FS_G +/-2000 dps (70 mdps/LSB) */
 
 static const struct i2c_dt_spec imu_i2c = I2C_DT_SPEC_GET(IMU_NODE);
 
@@ -96,6 +102,40 @@ int imu_dev_arm_wake(uint32_t threshold_mg)
 	imu_dev_unlock();
 	return err != 0 ? -EIO : -EBUSY;
 }
+
+int imu_dev_wake_latched(bool *latched)
+{
+	uint8_t src;
+
+	if (!i2c_is_ready_dt(&imu_i2c) ||
+	    i2c_reg_read_byte_dt(&imu_i2c, REG_WAKE_UP_SRC, &src) != 0) {
+		return -EIO;
+	}
+	*latched = (src & WAKE_UP_SRC_WU_IA) != 0;
+	return 0;
+}
+
+int imu_dev_gyro_start(void)
+{
+	if (i2c_reg_write_byte_dt(&imu_i2c, REG_CTRL3_C, CTRL3_C_BDU_IF_INC) != 0 ||
+	    i2c_reg_write_byte_dt(&imu_i2c, REG_CTRL2_G, G_104HZ_2000DPS) != 0) {
+		return -EIO;
+	}
+	return 0;
+}
+
+int imu_dev_gyro_read(uint8_t raw[6])
+{
+	uint8_t status;
+
+	if (i2c_reg_read_byte_dt(&imu_i2c, REG_STATUS, &status) != 0) {
+		return -EIO;
+	}
+	if ((status & STATUS_GDA) == 0) {
+		return 0;
+	}
+	return i2c_burst_read_dt(&imu_i2c, REG_OUTX_L_G, raw, 6) == 0 ? 1 : -EIO;
+}
 #else
 static void soft_reset(void)
 {
@@ -104,6 +144,23 @@ static void soft_reset(void)
 int imu_dev_arm_wake(uint32_t threshold_mg)
 {
 	ARG_UNUSED(threshold_mg);
+	return -ENOTSUP;
+}
+
+int imu_dev_wake_latched(bool *latched)
+{
+	ARG_UNUSED(latched);
+	return -ENOTSUP;
+}
+
+int imu_dev_gyro_start(void)
+{
+	return -ENOTSUP;
+}
+
+int imu_dev_gyro_read(uint8_t raw[6])
+{
+	ARG_UNUSED(raw);
 	return -ENOTSUP;
 }
 #endif
