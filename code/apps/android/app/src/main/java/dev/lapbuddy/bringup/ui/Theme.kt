@@ -35,8 +35,10 @@ data class ReportColors(
     val count: Color,
 )
 
+// muted is darker than the page's #557685, which is 4.47:1 on raise (the list's groups); #527381 is
+// 4.67:1 on raise and 5.09:1 on bg.
 val LightReportColors = ReportColors(
-    bg = Color(0xFFFFFFFF), ink = Color(0xFF0E3B53), muted = Color(0xFF557685), line = Color(0xFFD5E5E8),
+    bg = Color(0xFFFFFFFF), ink = Color(0xFF0E3B53), muted = Color(0xFF527381), line = Color(0xFFD5E5E8),
     raise = Color(0xFFEEF7F8), action = Color(0xFF1D6A86), danger = Color(0xFFCF2F3A),
     iconBg = Color(0xFFDCEDEF), icon = Color(0xFF1D6A86),
     time = Color(0xFF8A6500), distance = Color(0xFF1F5FBF), pace = Color(0xFF0B766C), count = Color(0xFF6A44C2),
@@ -48,6 +50,27 @@ val DarkReportColors = ReportColors(
     iconBg = Color(0xFF12343F), icon = Color(0xFF4FD8C8),
     time = Color(0xFFF2DC3C), distance = Color(0xFF5EAAFF), pace = Color(0xFF4FD8C8), count = Color(0xFFB69CFF),
 )
+
+/**
+ * Text colours fixed by meaning: check results and the recording time. Each is at least 4.5:1 on
+ * the Material surface (#FEF7FF light, #141218 dark) and surfaceContainer (#F3EDF7, #211F26),
+ * except light pass at 4.46:1 on surfaceContainer, where it never sits.
+ */
+@Immutable
+data class StatusColors(val pass: Color, val fail: Color, val skip: Color, val wait: Color, val recording: Color)
+
+val LightStatusColors = StatusColors(
+    pass = Color(0xFF2E7D32), fail = Color(0xFFC62828), skip = Color(0xFF666666), wait = Color(0xFF9A5B00),
+    recording = Color(0xFFC62828),
+)
+
+val DarkStatusColors = StatusColors(
+    pass = Color(0xFF81C784), fail = Color(0xFFEF9A9A), skip = Color(0xFFBDBDBD), wait = Color(0xFFEF8F00),
+    recording = Color(0xFFEF9A9A),
+)
+
+@Composable
+fun statusColors(): StatusColors = if (isSystemInDarkTheme()) DarkStatusColors else LightStatusColors
 
 @Composable
 fun reportColors(): ReportColors = if (isSystemInDarkTheme()) DarkReportColors else LightReportColors

@@ -487,6 +487,27 @@ class BoardSessionTest {
     }
 
     @Test
+    fun a_reread_after_back_does_not_bring_the_closed_report_back() {
+        val replies = saved()
+        replies["report pool 7 25"] = listOf("report 7 pool 25 m")
+        replies["report show 8"] = listOf("report 8: 2026-12-29T10:00:00Z, complete, 1 lengths, 50 m", temps) + report
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            val saving = s.setReportPool("25")!! // queued: sets the pool, then reads report 7 again
+            s.closeReport() // Back
+            val opening = s.openReport(8)!!
+            saving.join()
+            assertEquals(null, s.reports.value.opened?.info?.number) // not report 7 again
+            opening.join()
+            assertEquals(8, s.reports.value.opened!!.info.number)
+            s.closeReport()
+            s.setReportPool("25") // nothing opened: nothing to set
+            assertNull(s.reports.value.opened)
+        }
+    }
+
+    @Test
     fun a_changed_report_offers_a_reload() {
         val replies = saved()
         replies["report show 7"] = listOf("report: error, report changed, run report show again")

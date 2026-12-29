@@ -33,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,8 +119,10 @@ private fun ReportList(hub: BoardHub, asker: Asker, boards: List<Board>, open: (
             Text("The swims each board has saved, newest first.", color = c.muted)
         }
         if (boards.isEmpty()) item { Text("Add a board on the Boards tab to see its saved reports.", color = c.muted) }
+        // board titles once two or more boards are connected
+        val many = boards.count { it.on } > 1
         for ((board, group) in boards.zip(groups)) {
-            item(key = board.s.address) { Group(hub, asker, board, group, many = boards.size > 1, open = open) }
+            item(key = board.s.address) { Group(hub, asker, board, group, many = many, open = open) }
         }
     }
 }
@@ -137,12 +140,16 @@ private fun Group(hub: BoardHub, asker: Asker, board: Board, group: ReportGroup,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // the title takes what the buttons leave, so they never wrap onto a line of their own
-            Text(
-                if (many) group.title else "",
-                fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = c.ink,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
+            if (many) {
+                Text(
+                    group.title,
+                    fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = c.ink,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             OutlinedButton(onClick = { board.s.refreshReports() }, enabled = enabled, contentPadding = SMALL_BUTTON) { Text("Refresh list") }
             OutlinedButton(
                 onClick = {
@@ -219,7 +226,7 @@ private fun ReportScreen(hub: BoardHub, asker: Asker, board: Board, onBack: () -
     val enabled = board.on && !state.busy
     val editable = enabled && info.status != "in progress"
     // the text while being edited, else the report's own pool length (so a refused value goes back)
-    var typed by remember(s, info.number) { mutableStateOf<String?>(null) }
+    var typed by rememberSaveable(s.address, info.number) { mutableStateOf<String?>(null) }
     val focus = LocalFocusManager.current
     val download = rememberDownload(hub, s, report, opened)
     fun save() {

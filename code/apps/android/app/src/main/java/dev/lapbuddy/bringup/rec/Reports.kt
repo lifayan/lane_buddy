@@ -152,11 +152,17 @@ class BoardReports(
     private var pending = 0
     private var retry: Job? = null
     private var retries = 0
+    /* The report the user has open or is opening, set by open and cleared by close: a read that
+     * finishes later (a pool save's re-read after Back) shows only this one. */
+    private var wanted: Int? = null
 
     fun setSaving(saving: SaveState?) = _state.update { it.copy(saving = saving) }
 
     /** Closes the opened report. */
-    fun close() = _state.update { it.copy(opened = null, changed = null) }
+    fun close() {
+        wanted = null
+        _state.update { it.copy(opened = null, changed = null) }
+    }
 
     fun load(): Job? {
         retry?.cancel() // only ever the wait, not a command
@@ -164,9 +170,12 @@ class BoardReports(
         return task { shell -> reload(shell) }
     }
 
-    fun open(number: Int): Job? = task { shell ->
-        _state.update { it.copy(note = "Reading report $number…", changed = null) }
-        guard(OPEN_FAILED) { fetchReport(shell, number) }
+    fun open(number: Int): Job? {
+        wanted = number
+        return task { shell ->
+            _state.update { it.copy(note = "Reading report $number…", changed = null) }
+            guard(OPEN_FAILED) { fetchReport(shell, number) }
+        }
     }
 
     fun delete(number: Int): Job? = task { shell ->
@@ -226,11 +235,11 @@ class BoardReports(
     private suspend fun fetchReport(shell: SwimShell, number: Int) {
         try {
             val opened = readSavedReport(shell, number)
-            _state.update { it.copy(opened = opened, changed = null) }
+            if (wanted == number) _state.update { it.copy(opened = opened, changed = null) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (e.message.orEmpty().startsWith("report changed")) _state.update { it.copy(changed = number) }
+            if (wanted == number && e.message.orEmpty().startsWith("report changed")) _state.update { it.copy(changed = number) }
             throw e
         }
     }

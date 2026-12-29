@@ -35,7 +35,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -110,7 +109,7 @@ private fun ResultsTab(results: List<CheckResult>, summary: String?, modifier: M
         }
         items(results, key = { it.name }) { r ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                Text(r.tag.name, color = tagColor(r.tag), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, modifier = Modifier.width(52.dp))
+                Text(r.tag.name, color = tagColor(r.tag, statusColors()), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, modifier = Modifier.width(52.dp))
                 Text(r.name, fontFamily = FontFamily.Monospace, modifier = Modifier.width(76.dp))
                 Text(r.detail, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
             }
@@ -156,9 +155,9 @@ private fun ConsoleTab(lines: List<String>, count: Int, connected: Boolean, onSe
     }
 }
 
-private fun tagColor(tag: Tag) = when (tag) {
-    Tag.PASS -> Color(0xFF2E7D32)
-    Tag.FAIL -> Color(0xFFC62828)
-    Tag.SKIP -> Color(0xFF757575)
-    Tag.WAIT -> Color(0xFFEF8F00)
+private fun tagColor(tag: Tag, c: StatusColors) = when (tag) {
+    Tag.PASS -> c.pass
+    Tag.FAIL -> c.fail
+    Tag.SKIP -> c.skip
+    Tag.WAIT -> c.wait
 }
