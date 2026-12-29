@@ -1269,6 +1269,13 @@ static void report_reply_lines(void)
 	EXPECT_STR(b, "swim saving report 7");
 	report_saving_format(b, sizeof b, -ENOSPC);
 	EXPECT_STR(b, "swim not saved, report storage full");
+	report_saving_format(b, sizeof b, -EIO);
+	EXPECT_STR(b, "swim not saved, report storage error");
+	/* number 0: an error about no one report (report list) */
+	report_error_format(b, sizeof b, -ENOENT, 0);
+	EXPECT_STR(b, "report: error, flash error (-2)");
+	report_error_format(b, sizeof b, -EBUSY, 0);
+	EXPECT_STR(b, "report: error, flash error (-16)");
 }
 
 int main(void)

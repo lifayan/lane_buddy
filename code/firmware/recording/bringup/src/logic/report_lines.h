@@ -37,11 +37,14 @@ int report_deleted_format(char *out, size_t cap, uint32_t number);
 
 /* "report: error, <reason>" for a store error about report number: -EBUSY "report 7 is in
  * progress", -ENOENT "no report 9", -ENOSPC "report storage full", else "flash error (<err>)".
+ * number 0 (an error about no one report, as in `report list`): "flash error (<err>)" for any
+ * error but -ENOSPC.
  */
 int report_error_format(char *out, size_t cap, int err, uint32_t number);
 
 /* The `swim report` line after `swim pool`: "swim saving report 7" for a report number > 0,
- * "swim not saved, report storage full" for -ENOSPC.
+ * "swim not saved, report storage full" for -ENOSPC, "swim not saved, report storage error"
+ * for any other negative value (a write failed and the saving stopped).
  */
 int report_saving_format(char *out, size_t cap, int number);
 

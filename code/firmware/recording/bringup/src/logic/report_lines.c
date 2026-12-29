@@ -116,6 +116,9 @@ int report_deleted_format(char *out, size_t cap, uint32_t number)
 
 int report_error_format(char *out, size_t cap, int err, uint32_t number)
 {
+	if (number == 0 && err != -ENOSPC) {
+		return snprintf(out, cap, "report: error, flash error (%d)", err);
+	}
 	switch (err) {
 	case -EBUSY:
 		return snprintf(out, cap, "report: error, report %" PRIu32 " is in progress", number);
@@ -133,5 +136,8 @@ int report_saving_format(char *out, size_t cap, int number)
 	if (number > 0) {
 		return snprintf(out, cap, "swim saving report %d", number);
 	}
-	return snprintf(out, cap, "swim not saved, report storage full");
+	if (number == -ENOSPC) {
+		return snprintf(out, cap, "swim not saved, report storage full");
+	}
+	return snprintf(out, cap, "swim not saved, report storage error");
 }

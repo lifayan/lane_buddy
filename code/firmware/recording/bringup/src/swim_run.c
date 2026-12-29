@@ -22,9 +22,9 @@
  * held, and gives up when a start or reset has moved the epoch on meanwhile. The store's lock
  * (report_store_lock) comes first of all: swim_an takes swim_lock (to copy a final length) and
  * imu_dev_lock (temp_read) inside it, and never waits for it while feeding: a shell holding it
- * (`report list` over a slow link) only defers the saving, as final lengths stay in the
- * library. It is never taken while holding swim_lock or rec_lock, so a sector erase never holds
- * up the sampler, a start or `swim report`.
+ * (for one store call at a time, never while printing) only defers the saving, as final lengths
+ * stay in the library; the settle waits for it. It is never taken while holding swim_lock or
+ * rec_lock, so a sector erase never holds up the sampler, a start or `swim report`.
  */
 #include "swim_run.h"
 
@@ -241,13 +241,22 @@ static bool copy_length(atomic_val_t ep, enum swim_pos method, int i, struct swi
 	return ok;
 }
 
+/* A write failed: the store takes nothing more for this report, so `swim report` stops saying
+ * it is being saved ("not saved, report storage full" or "... error").
+ */
 static void report_failed(int err)
 {
-	if (err != 0 && rep_err == 0) {
-		rep_err = err;
-		printk("swim: saving report %d failed (%d), the rest is not saved\n",
-		       (int)save_number, err);
+	if (err == 0 || rep_err != 0) {
+		return;
 	}
+	rep_err = err;
+	printk("swim: saving report %d failed (%d), the rest is not saved\n", (int)save_number,
+	       err);
+	(void)k_mutex_lock(&swim_lock, K_FOREVER);
+	if (save_ep == rep_ep) {
+		save_number = err == -ENOSPC ? -ENOSPC : -EIO;
+	}
+	(void)k_mutex_unlock(&swim_lock);
 }
 
 /* Everything the saved report is behind on, holding the store's lock if it gets it within
@@ -270,8 +279,16 @@ static void report_work(k_timeout_t wait)
 	}
 	ep = atomic_get(&epoch);
 	if (rep_open && rep_ep != ep) {
-		/* A start or reset gave its analysis up unsettled: kept as it is, truncated. */
-		(void)report_store_finish(rs, rep_pos, 0, true);
+		/* A start or reset replaced its analysis. Settled (the lock was busy past the
+		 * settle's wait): ended as the settle found it. Never settled: kept as it is,
+		 * truncated. Lengths not yet handed over went with the analysis.
+		 */
+		if (fin_ep == rep_ep) {
+			(void)report_store_finish(rs, (enum swim_pos)fin_pos, fin_dropped, fin_trunc);
+			fin_ep = 0;
+		} else {
+			(void)report_store_finish(rs, rep_pos, 0, true);
+		}
 		rep_open = false;
 	}
 	(void)k_mutex_lock(&swim_lock, K_FOREVER);
@@ -332,9 +349,7 @@ static void report_work(k_timeout_t wait)
 			n = report_store_finish(rs, (enum swim_pos)fin_pos, fin_dropped, fin_trunc);
 			rep_open = false;
 			fin_ep = 0;
-			if (n != 0 && n != rep_err) {
-				printk("swim: finishing report %d failed (%d)\n", (int)save_number, n);
-			}
+			report_failed(n); /* the END not written: it reads incomplete */
 			if (rep_kept == 0) { /* no length: the store erased it */
 				(void)k_mutex_lock(&swim_lock, K_FOREVER);
 				if (save_ep == rep_ep) {

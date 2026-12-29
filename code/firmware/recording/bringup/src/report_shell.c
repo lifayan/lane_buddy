@@ -15,13 +15,16 @@
  *                 report pool <n> off   "report 7 pool 50 m" / "report 7 pool unset"
  * Errors are one line, "report: error, <reason>", the same over serial and BLE.
  *
- * Every store call holds report_store_lock (report_flash.h); the lines are printed holding it,
- * so a report being recorded cannot change midway (the swim analysis only defers its writes).
- * A report is read from the flash a length at a time: nothing but the totals is kept in RAM.
+ * Every store call holds report_store_lock (report_flash.h) for that call alone, and nothing is
+ * printed while it is held: a slow link never keeps the swim analysis from saving (it waits
+ * for the lock only when a recording ends). A report is read from the flash a few lengths at a
+ * time: nothing but the totals and one batch is kept in RAM. A report being recorded may grow
+ * meanwhile: `report show` covers the lengths its totals counted.
  */
 #include <errno.h>
 #include <string.h>
 
+#include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
 
 #include "report_flash.h"
@@ -30,6 +33,10 @@
 #include "swim_cfg.h"
 
 #define SHOW_LINE_MAX SWIM_REPORT_LINE_MAX
+/* Lengths read per lock hold by `report show`. */
+#define BATCH 8
+/* A walk callback's "enough": above any length count. */
+#define WALK_STOP 0x7fff0000
 
 static int reply_error(const struct shell *sh, const char *reason)
 {
@@ -37,6 +44,7 @@ static int reply_error(const struct shell *sh, const char *reason)
 	return -EINVAL;
 }
 
+/* number 0: an error about no one report. */
 static int reply_store_error(const struct shell *sh, int err, uint32_t number)
 {
 	char line[64];
@@ -65,6 +73,50 @@ static bool parse_number(const char *s, uint32_t *n)
 	return true;
 }
 
+/* ---- store calls, each under the lock ---- */
+
+static int meta_locked(struct report_store *rs, uint32_t number, struct report_meta *m)
+{
+	int err;
+
+	(void)report_store_lock(K_FOREVER);
+	err = report_store_meta(rs, number, m);
+	report_store_unlock();
+	return err;
+}
+
+/* Lengths from .. to - 1 of the report's settled position, each to fn. */
+struct range_walk {
+	int from, to;
+	int (*fn)(int i, const struct swim_length *l, void *ctx);
+	void *ctx;
+};
+
+static int range_one(int i, const struct swim_length *l, void *ctx)
+{
+	struct range_walk *w = ctx;
+
+	if (i >= w->to) {
+		return WALK_STOP;
+	}
+	return i >= w->from ? w->fn(i, l, w->ctx) : 0;
+}
+
+/* One lock hold: 0 or a store error; *pos is the report's settled position. */
+static int lengths_locked(struct report_store *rs, uint32_t number, int from, int to,
+			  enum swim_pos *pos, int (*fn)(int, const struct swim_length *, void *),
+			  void *ctx)
+{
+	struct range_walk w = {from, to, fn, ctx};
+	int n;
+
+	*pos = SWIM_POS_UNKNOWN;
+	(void)report_store_lock(K_FOREVER);
+	n = report_store_lengths(rs, number, pos, range_one, &w);
+	report_store_unlock();
+	return n < 0 ? n : 0;
+}
+
 /* ---- totals, streamed from the flash ---- */
 
 static int sum_one(int i, const struct swim_length *l, void *ctx)
@@ -88,60 +140,56 @@ static int metres_one(int i, const struct swim_length *l, void *ctx)
 	return 0;
 }
 
-/* The report's totals (the settled position's lengths); 0 or a store error. */
-static int report_sum(struct report_store *rs, const struct report_meta *m,
-		      struct swim_report_sum *sum)
-{
-	enum swim_pos pos = SWIM_POS_UNKNOWN;
-	int n;
-
-	swim_report_sum_init(sum, (enum swim_pos)m->pos, m->truncated);
-	n = report_store_lengths(rs, m->number, &pos, sum_one, sum);
-	sum->pos = pos;
-	return n < 0 ? n : 0;
-}
-
-/* Its distance by the swim report's own rule, with its own pool: the end line's metres. */
-static float report_metres(struct report_store *rs, const struct report_meta *m,
-			   const struct swim_report_sum *sum)
+/* The report's totals (the settled position's lengths, as many as there are now) and its
+ * distance by the swim report's own rule with its own pool (0 when unset): the end line's
+ * metres. 0 or a store error.
+ */
+static int report_totals(struct report_store *rs, const struct report_meta *m,
+			 struct swim_report_sum *sum, float *metres)
 {
 	struct metres_walk w = {sum, m->pool_m, 0};
-	enum swim_pos pos;
+	enum swim_pos pos, again;
+	int err;
 
-	if (m->pool_m > 0 && sum->n > 0) {
-		(void)report_store_lengths(rs, m->number, &pos, metres_one, &w);
+	swim_report_sum_init(sum, (enum swim_pos)m->pos, m->truncated);
+	err = lengths_locked(rs, m->number, 0, WALK_STOP, &pos, sum_one, sum);
+	sum->pos = pos;
+	if (err == 0 && m->pool_m > 0 && sum->n > 0) {
+		err = lengths_locked(rs, m->number, 0, sum->n, &again, metres_one, &w);
+		if (err == 0 && again != pos) {
+			err = -EAGAIN; /* the position settled meanwhile */
+		}
 	}
-	return w.metres;
+	*metres = w.metres;
+	return err;
 }
 
 /* ---- list ---- */
 
-struct list_walk {
-	const struct shell *sh;
-	struct report_store *rs;
+/* The report numbers, oldest first: one store call, then each report on its own. */
+static K_MUTEX_DEFINE(list_lock);
+static uint32_t numbers[REPORT_MAX_SECTORS]; /* under list_lock */
+
+struct collect {
+	int n;
 };
 
-static int list_one(const struct report_meta *m, void *ctx)
+static int collect_one(const struct report_meta *m, void *ctx)
 {
-	struct list_walk *w = ctx;
-	struct swim_report_sum sum;
-	char line[SHOW_LINE_MAX];
-	float metres = 0;
+	struct collect *c = ctx;
 
-	if (m->pool_m > 0 && report_sum(w->rs, m, &sum) == 0) {
-		metres = report_metres(w->rs, m, &sum);
+	if (c->n < (int)ARRAY_SIZE(numbers)) {
+		numbers[c->n++] = m->number;
 	}
-	report_list_format(line, sizeof(line), m, metres);
-	shell_print(w->sh, "%s", line);
 	return 0;
 }
 
 static int cmd_list(const struct shell *sh, size_t argc, char **argv)
 {
 	struct report_store *rs = report_store_get();
-	struct list_walk w = {sh, rs};
-	char line[64];
-	int n;
+	struct collect c = {0};
+	char line[SHOW_LINE_MAX];
+	int err, shown = 0, free;
 
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
@@ -149,89 +197,62 @@ static int cmd_list(const struct shell *sh, size_t argc, char **argv)
 	if (rs == NULL) {
 		return reply_error(sh, "no report storage");
 	}
+	(void)k_mutex_lock(&list_lock, K_FOREVER);
 	(void)report_store_lock(K_FOREVER);
-	n = report_store_list(rs, list_one, &w);
-	if (n >= 0) {
-		report_end_format(line, sizeof(line), n, report_store_free(rs));
-	}
+	err = report_store_list(rs, collect_one, &c);
 	report_store_unlock();
-	if (n < 0) {
-		return reply_store_error(sh, n, 0);
+	for (int i = 0; err >= 0 && i < c.n; i++) {
+		struct report_meta m;
+		struct swim_report_sum sum;
+		float metres = 0;
+
+		if (meta_locked(rs, numbers[i], &m) != 0) {
+			continue; /* deleted meanwhile */
+		}
+		if (m.pool_m > 0 && report_totals(rs, &m, &sum, &metres) != 0) {
+			metres = 0;
+		}
+		report_list_format(line, sizeof(line), &m, metres);
+		shell_print(sh, "%s", line);
+		shown++;
 	}
+	(void)k_mutex_unlock(&list_lock);
+	if (err < 0) {
+		return reply_store_error(sh, err, 0);
+	}
+	(void)report_store_lock(K_FOREVER);
+	free = report_store_free(rs);
+	report_store_unlock();
+	report_end_format(line, sizeof(line), shown, free);
 	shell_print(sh, "%s", line);
 	return 0;
 }
 
 /* ---- show ---- */
 
-struct show_walk {
-	const struct shell *sh;
-	const struct swim_report_sum *sum;
-	float pool_m, metres;
-	uint32_t dropped;
+struct batch {
+	int n;
+	struct swim_length l[BATCH];
 };
 
-static int show_one(int i, const struct swim_length *l, void *ctx)
+static int batch_one(int i, const struct swim_length *l, void *ctx)
 {
-	struct show_walk *w = ctx;
-	char line[SHOW_LINE_MAX];
+	struct batch *b = ctx;
 
-	if (i >= w->sum->n) {
-		return 1; /* never: the report cannot change while the lock is held */
-	}
-	(void)swim_report_stream_line(w->sum, i + 2, l, w->pool_m, 0, w->dropped, line,
-				      sizeof(line));
-	shell_print(w->sh, "%s", line);
-	w->metres += swim_report_metres(w->sum, l, w->pool_m);
-	return 0;
-}
-
-static int show_locked(const struct shell *sh, struct report_store *rs, uint32_t number)
-{
-	struct report_meta m;
-	struct report_temps t;
-	struct swim_report_sum sum;
-	struct show_walk w;
-	char line[SHOW_LINE_MAX];
-	enum swim_pos pos;
-	int err = report_store_meta(rs, number, &m);
-
-	if (err == 0) {
-		err = report_sum(rs, &m, &sum);
-	}
-	if (err == 0) {
-		err = report_store_temps(rs, number, &t);
-	}
-	if (err != 0) {
-		return reply_store_error(sh, err, number);
-	}
-	report_list_format(line, sizeof(line), &m, report_metres(rs, &m, &sum));
-	shell_print(sh, "%s", line);
-	report_temp_format(line, sizeof(line), &t);
-	shell_print(sh, "%s", line);
-
-	w = (struct show_walk){sh, &sum, m.pool_m, 0, m.dropped};
-	for (int i = 0; i < 2; i++) {
-		(void)swim_report_stream_line(&sum, i, NULL, m.pool_m, 0, m.dropped, line,
-					      sizeof(line));
-		shell_print(sh, "%s", line);
-	}
-	if (swim_report_sum_count(&sum) > 3) {
-		err = report_store_lengths(rs, number, &pos, show_one, &w);
-		if (err != sum.n) {
-			return reply_store_error(sh, err < 0 ? err : -EIO, number);
-		}
-	}
-	(void)swim_report_stream_line(&sum, swim_report_sum_count(&sum) - 1, NULL, m.pool_m,
-				      w.metres, m.dropped, line, sizeof(line));
-	shell_print(sh, "%s", line);
+	ARG_UNUSED(i);
+	b->l[b->n++] = *l;
 	return 0;
 }
 
 static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 {
 	struct report_store *rs = report_store_get();
+	struct report_meta m;
+	struct report_temps t;
+	struct swim_report_sum sum;
+	char line[SHOW_LINE_MAX];
 	uint32_t number;
+	float metres = 0, done = 0;
 	int err;
 
 	ARG_UNUSED(argc);
@@ -242,10 +263,51 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 	if (rs == NULL) {
 		return reply_error(sh, "no report storage");
 	}
-	(void)report_store_lock(K_FOREVER);
-	err = show_locked(sh, rs, number);
-	report_store_unlock();
-	return err;
+	err = meta_locked(rs, number, &m);
+	if (err == 0) {
+		err = report_totals(rs, &m, &sum, &metres);
+	}
+	if (err == 0) {
+		(void)report_store_lock(K_FOREVER);
+		err = report_store_temps(rs, number, &t);
+		report_store_unlock();
+	}
+	if (err != 0) {
+		return reply_store_error(sh, err, number);
+	}
+	report_list_format(line, sizeof(line), &m, metres);
+	shell_print(sh, "%s", line);
+	report_temp_format(line, sizeof(line), &t);
+	shell_print(sh, "%s", line);
+	for (int i = 0; i < 2; i++) {
+		(void)swim_report_stream_line(&sum, i, NULL, m.pool_m, 0, m.dropped, line,
+					      sizeof(line));
+		shell_print(sh, "%s", line);
+	}
+	for (int k = 0; k + 3 < swim_report_sum_count(&sum); k += BATCH) {
+		struct batch b = {0};
+		int to = MIN(k + BATCH, sum.n);
+		enum swim_pos pos;
+
+		err = lengths_locked(rs, number, k, to, &pos, batch_one, &b);
+		if (err == 0 && (pos != sum.pos || b.n != to - k)) {
+			err = -EAGAIN; /* the position settled meanwhile, or the report went */
+		}
+		if (err != 0) {
+			return err == -EAGAIN ? reply_error(sh, "report changed, run report show again")
+					      : reply_store_error(sh, err, number);
+		}
+		for (int j = 0; j < b.n; j++) {
+			(void)swim_report_stream_line(&sum, k + j + 2, &b.l[j], m.pool_m, 0,
+						      m.dropped, line, sizeof(line));
+			shell_print(sh, "%s", line);
+			done += swim_report_metres(&sum, &b.l[j], m.pool_m);
+		}
+	}
+	(void)swim_report_stream_line(&sum, swim_report_sum_count(&sum) - 1, NULL, m.pool_m, done,
+				      m.dropped, line, sizeof(line));
+	shell_print(sh, "%s", line);
+	return 0;
 }
 
 /* ---- delete ---- */
@@ -269,12 +331,14 @@ static int delete_all(struct report_store *rs)
 
 		(void)report_store_lock(K_FOREVER);
 		(void)report_store_list(rs, first_done, &number);
+		report_store_unlock();
+		(void)report_store_lock(K_FOREVER);
 		if (number == 0) {
 			(void)report_store_delete_all(rs); /* any report whose header is unreadable */
 			report_store_unlock();
 			return 0;
 		}
-		err = report_store_delete(rs, number);
+		err = report_store_delete(rs, number); /* a finished report stays finished */
 		report_store_unlock();
 		if (err != 0) {
 			return err;
