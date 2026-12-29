@@ -166,7 +166,9 @@ static int report_totals(struct report_store *rs, const struct report_meta *m,
 
 /* ---- list ---- */
 
-/* The report numbers, oldest first: one store call, then each report on its own. */
+/* The report numbers, oldest first: one store call reading only the sector headers, then each
+ * report on its own (one whose summary cannot be read is left out, as report_store_list does).
+ */
 static K_MUTEX_DEFINE(list_lock);
 static uint32_t numbers[REPORT_MAX_SECTORS]; /* under list_lock */
 
@@ -174,12 +176,13 @@ struct collect {
 	int n;
 };
 
-static int collect_one(const struct report_meta *m, void *ctx)
+static int collect_one(uint32_t number, bool in_progress, void *ctx)
 {
 	struct collect *c = ctx;
 
+	ARG_UNUSED(in_progress);
 	if (c->n < (int)ARRAY_SIZE(numbers)) {
-		numbers[c->n++] = m->number;
+		numbers[c->n++] = number;
 	}
 	return 0;
 }
@@ -199,7 +202,7 @@ static int cmd_list(const struct shell *sh, size_t argc, char **argv)
 	}
 	(void)k_mutex_lock(&list_lock, K_FOREVER);
 	(void)report_store_lock(K_FOREVER);
-	err = report_store_list(rs, collect_one, &c);
+	err = report_store_numbers(rs, collect_one, &c); /* headers only */
 	report_store_unlock();
 	for (int i = 0; err >= 0 && i < c.n; i++) {
 		struct report_meta m;
@@ -313,12 +316,12 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 /* ---- delete ---- */
 
 /* The oldest report not being recorded. */
-static int first_done(const struct report_meta *m, void *ctx)
+static int first_done(uint32_t number, bool in_progress, void *ctx)
 {
-	if (m->status == REPORT_IN_PROGRESS) {
+	if (in_progress) {
 		return 0;
 	}
-	*(uint32_t *)ctx = m->number;
+	*(uint32_t *)ctx = number;
 	return 1;
 }
 
@@ -330,7 +333,7 @@ static int delete_all(struct report_store *rs)
 		int err;
 
 		(void)report_store_lock(K_FOREVER);
-		(void)report_store_list(rs, first_done, &number);
+		(void)report_store_numbers(rs, first_done, &number); /* headers only */
 		report_store_unlock();
 		(void)report_store_lock(K_FOREVER);
 		if (number == 0) {

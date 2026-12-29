@@ -111,6 +111,13 @@ int report_store_set_pool(struct report_store *s, uint32_t number, float pool_m)
  * Returns the number of reports otherwise. */
 int report_store_list(struct report_store *s, int (*cb)(const struct report_meta *, void *),
 		      void *ctx);
+/* Calls cb with each report's number, oldest first (the order of report_store_list), and
+ * whether it is the one being written, reading only each report's first sector header: cheap
+ * enough to hold the lock over while a recording may need it. A non-zero return from cb stops
+ * and is returned; otherwise the count. */
+int report_store_numbers(struct report_store *s, int (*cb)(uint32_t number, bool in_progress,
+						      void *ctx),
+			 void *ctx);
 /* Free sectors (each new report needs at least one). */
 int report_store_free(const struct report_store *s);
 int report_store_meta(struct report_store *s, uint32_t number, struct report_meta *out);

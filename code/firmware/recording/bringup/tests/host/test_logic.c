@@ -486,6 +486,7 @@ static bool ff_stuck;	    /* writes report success but change nothing */
 static int ff_write_err;    /* every write fails with this, changing nothing */
 static bool ff_fail_zero;   /* writes of all-zero bytes fail, changing nothing */
 static int ff_erase_err;    /* every erase fails with this, changing nothing */
+static long ff_read_bytes;  /* bytes read, counted from where a test zeroes it */
 
 static int ff_read(void *ctx, uint32_t off, void *buf, size_t len)
 {
@@ -494,6 +495,7 @@ static int ff_read(void *ctx, uint32_t off, void *buf, size_t len)
 		return -EINVAL;
 	}
 	memcpy(buf, ff_mem + off, len);
+	ff_read_bytes += (long)len;
 	return 0;
 }
 
@@ -994,6 +996,87 @@ static void report_numbers_never_reused(void)
 	EXPECT_TRUE(begin50() == 307);
 }
 
+/* Fails if report_store_numbers does not give every report's number, oldest first, with the one
+ * being written marked, in the order report_store_list gives them, or if it reads more than the
+ * sector headers (one 32-byte slot per report). */
+static uint32_t num_seen[16];
+static bool num_busy[16];
+static int num_n;
+
+static int collect_number(uint32_t number, bool in_progress, void *ctx)
+{
+	(void)ctx;
+	if (num_n < 16) {
+		num_seen[num_n] = number;
+		num_busy[num_n] = in_progress;
+	}
+	num_n++;
+	return 0;
+}
+
+static int stop_at_second(uint32_t number, bool in_progress, void *ctx)
+{
+	(void)in_progress;
+	*(uint32_t *)ctx = number;
+	return ++num_n == 2 ? 7 : 0;
+}
+
+static uint32_t list_seen[16];
+static int list_seen_n;
+
+static int collect_list(const struct report_meta *m, void *ctx)
+{
+	(void)ctx;
+	if (list_seen_n < 16) {
+		list_seen[list_seen_n] = m->number;
+	}
+	list_seen_n++;
+	return 0;
+}
+
+static void report_numbers_in_age_order(void)
+{
+	uint32_t last = 0;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	quick_report(130); /* 1: two sectors */
+	quick_report(3);   /* 2 */
+	quick_report(2);   /* 3 */
+	report_store_delete(&rs, 2);
+	quick_report(1); /* 4 */
+	begin50();	 /* 5, in progress */
+	report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){.set = 1});
+
+	num_n = 0;
+	ff_read_bytes = 0;
+	EXPECT_TRUE(report_store_numbers(&rs, collect_number, NULL) == 4);
+	EXPECT_TRUE(ff_read_bytes <= 4 * 32);
+	EXPECT_TRUE(num_n == 4 && num_seen[0] == 1 && num_seen[1] == 3 && num_seen[2] == 4 &&
+		    num_seen[3] == 5);
+	EXPECT_TRUE(!num_busy[0] && !num_busy[1] && !num_busy[2] && num_busy[3]);
+
+	list_seen_n = 0;
+	EXPECT_TRUE(report_store_list(&rs, collect_list, NULL) == num_n);
+	for (int i = 0; i < num_n && i < list_seen_n; i++) {
+		EXPECT_TRUE(list_seen[i] == num_seen[i]);
+	}
+
+	num_n = 0; /* a non-zero return stops and is returned */
+	EXPECT_TRUE(report_store_numbers(&rs, stop_at_second, &last) == 7 && last == 3);
+
+	report_store_finish(&rs, SWIM_POS_WRIST, 0, false);
+	num_n = 0;
+	EXPECT_TRUE(report_store_numbers(&rs, collect_number, NULL) == 4 && !num_busy[3]);
+	EXPECT_TRUE(ff_remount() == 0);
+	num_n = 0;
+	EXPECT_TRUE(report_store_numbers(&rs, collect_number, NULL) == 4 && num_seen[0] == 1 &&
+		    num_seen[3] == 5);
+	report_store_delete_all(&rs);
+	num_n = 0;
+	EXPECT_TRUE(report_store_numbers(&rs, collect_number, NULL) == 0 && num_n == 0);
+}
+
 /* Fails if the report being written can be deleted, corrected, or a second one begun. */
 static void report_delete_in_progress_refused(void)
 {
@@ -1318,6 +1401,7 @@ int main(void)
 	report_long_swim_spans_sectors();
 	report_numbers_never_reused();
 	report_delete_in_progress_refused();
+	report_numbers_in_age_order();
 	report_write_not_kept_is_an_error();
 	report_power_cut_keeps_live_position();
 	report_delete_stops_when_clearing_fails();

@@ -750,8 +750,9 @@ int report_store_meta(struct report_store *s, uint32_t number, struct report_met
 	return 0;
 }
 
-int report_store_list(struct report_store *s, int (*cb)(const struct report_meta *, void *),
-		      void *ctx)
+int report_store_numbers(struct report_store *s, int (*cb)(uint32_t number, bool in_progress,
+						      void *ctx),
+			 void *ctx)
 {
 	/* Oldest first, by how far each number lies below the newest (numbers within 65535 of
 	 * each other, so the 16-bit tags order them). */
@@ -762,7 +763,7 @@ int report_store_list(struct report_store *s, int (*cb)(const struct report_meta
 	for (;;) {
 		long best_d = -1;
 		int best = -1;
-		struct report_meta m;
+		uint32_t number;
 		int e;
 
 		for (int i = 0; i < s->f->sectors; i++) {
@@ -777,14 +778,46 @@ int report_store_list(struct report_store *s, int (*cb)(const struct report_meta
 			return n;
 		}
 		prev = best_d;
-		if (report_store_meta(s, header_number(s, best), &m) != 0) {
+		number = header_number(s, best);
+		if (number == 0) {
 			continue;
 		}
 		n++;
-		if ((e = cb(&m, ctx)) != 0) {
+		if ((e = cb(number, s->active && number == s->cur, ctx)) != 0) {
 			return e;
 		}
 	}
+}
+
+struct list_walk {
+	struct report_store *s;
+	int (*cb)(const struct report_meta *, void *);
+	void *ctx;
+	int n;
+	int stop; /* cb's non-zero return */
+};
+
+static int list_visit(uint32_t number, bool in_progress, void *ctx)
+{
+	struct list_walk *w = ctx;
+	struct report_meta m;
+
+	(void)in_progress;
+	if (report_store_meta(w->s, number, &m) != 0) {
+		return 0;
+	}
+	w->n++;
+	w->stop = w->cb(&m, w->ctx);
+	return w->stop;
+}
+
+int report_store_list(struct report_store *s, int (*cb)(const struct report_meta *, void *),
+		      void *ctx)
+{
+	struct list_walk w = {s, cb, ctx, 0, 0};
+
+	(void)report_store_numbers(s, list_visit, &w);
+	return w.stop != 0 ? w.stop : w.n;
 }
 
 int report_store_free(const struct report_store *s)

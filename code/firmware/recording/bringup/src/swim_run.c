@@ -309,7 +309,7 @@ static void report_work(k_timeout_t wait)
 		(void)k_mutex_lock(&swim_lock, K_FOREVER);
 		if (atomic_get(&epoch) == ep) {
 			save_ep = ep;
-			save_number = n > 0 ? n : n == -ENOSPC ? -ENOSPC : 0;
+			save_number = n > 0 ? n : n == -ENOSPC ? -ENOSPC : -EIO;
 		}
 		(void)k_mutex_unlock(&swim_lock);
 		if (n < 0) {
@@ -350,7 +350,7 @@ static void report_work(k_timeout_t wait)
 			rep_open = false;
 			fin_ep = 0;
 			report_failed(n); /* the END not written: it reads incomplete */
-			if (rep_kept == 0) { /* no length: the store erased it */
+			if (rep_kept == 0 && rep_err == 0) { /* no length: the store erased it */
 				(void)k_mutex_lock(&swim_lock, K_FOREVER);
 				if (save_ep == rep_ep) {
 					save_number = 0;
