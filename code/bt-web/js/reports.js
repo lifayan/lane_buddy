@@ -1,13 +1,16 @@
-// The board's saved swim reports (`report list|show|delete|pool`), its clock and temperature:
+// The board's saved swim reports (`report list|show|temps|delete|pool`), its clock and temperature:
 // the commands, and SavedReports, which the Reports tab shows (report-view.js). Line formats are
 // in protocol.js.
 import {
-  parseClockLine, parseTempLine, parseReportListLine, parseReportTempLine, parseReportReply,
+  parseClockLine, parseTempLine, parseReportListLine, parseReportTempLine, parseReportReply, parseReportTempsLine,
 } from './protocol.js';
 import { downloadReport } from './report-csv.js';
 import { collectReport } from './swim.js';
+import { collectReportTemps } from './report-temps.js';
 
 const NUMBER = /^\d+(\.\d+)?$/;
+const NOT_KNOWN = /command not found|unknown parameter|wrong parameter/; // older firmware's shell
+const HELP_QUIET_MS = 500; // older firmware answers `report temps` with report's help text: give up soon after it
 const QUIET_MS = 10000;
 const DELETE_QUIET_MS = 60000; // "delete all" erases sector by sector before it answers
 const RETRY_MS = 3000;         // a swim just stopped is "in progress" until the board has settled it
@@ -40,6 +43,19 @@ export async function readSavedReport(shell, number) {
   const report = collectReport(lines);
   if (!info || !temp || !report) throw new Error('the report arrived incomplete, open it again');
   return { info, temp, report };
+}
+
+/** The readings [{t, imu, chip}] from `report temps <n>`; null on any failure, firmware without
+ *  the command included: the report opens without them. */
+export async function readReportTemps(shell, number) {
+  try {
+    const lines = await ask(shell, `report temps ${number}`,
+      (l) => parseReportTempsLine(l)?.kind === 'end' || NOT_KNOWN.test(l),
+      (got) => (got.some((l) => l.trim() === 'Subcommands:') ? HELP_QUIET_MS : QUIET_MS));
+    return collectReportTemps(lines);
+  } catch {
+    return null;
+  }
 }
 
 /** True for the error of a report that changed while the board was reading it. */
@@ -110,10 +126,11 @@ export class SavedReports {
     this.reports = null; // the last complete list
     this.full = false;
     this.saving = null;  // 'saving' | 'full' | 'error' from `swim report`
-    this.opened = null;  // what readSavedReport gave
+    this.opened = null;  // what readSavedReport gave, with {readings} from readReportTemps
     this.reloadable = 0; // the report to offer a reload of
     this.wanted = null;  // the report open or opening: a read that ends later shows only this one
     this.note = '';      // what is being done
+    this.reading = null; // the opened report's `report temps`, while on its way
     this.error = '';
     this.pending = 0;    // tasks queued or running
     this.queue = Promise.resolve();
@@ -194,7 +211,23 @@ export class SavedReports {
   async fetchReport(number) {
     try {
       const opened = await readSavedReport(this.host.shell, number);
-      if (this.wanted === number) this.show(opened);
+      if (this.wanted !== number) return;
+      // shown now; the readings follow (a re-read keeps the ones it had until then)
+      const had = this.opened?.info.number === number ? this.opened.readings ?? null : null;
+      this.show({ ...opened, readings: had });
+      const reading = readReportTemps(this.host.shell, number).then((readings) => {
+        // a failed re-read keeps the readings shown
+        if (this.wanted === number && this.opened?.info.number === number && (readings ?? had) !== had) {
+          this.opened = { ...this.opened, readings: readings ?? had };
+          this.render();
+        }
+      });
+      this.reading = reading;
+      try {
+        await reading;
+      } finally {
+        if (this.reading === reading) this.reading = null;
+      }
     } catch (e) {
       if (isChanged(e) && this.wanted === number) this.reloadable = number;
       throw e;
@@ -209,9 +242,19 @@ export class SavedReports {
     this.render();
   }
 
-  /** Saves the opened report's CSV as a file. Needs no board. */
+  /** Saves the opened report's CSV, its readings included, as a file. Needs no board. */
   download() {
-    if (this.opened) downloadReport(this.host.name, this.host.label(), this.opened);
+    return this.readyToDownload().then((opened) => {
+      if (opened) downloadReport(this.host.name, this.host.label(), opened);
+    });
+  }
+
+  /** The opened report once its readings are in: a CSV built before would look like one from
+   *  firmware without them. Resolves at once when none are on their way. */
+  async readyToDownload() {
+    const number = this.opened?.info.number;
+    if (this.reading) await this.reading;
+    return this.opened?.info.number === number ? this.opened : null;
   }
 
   /** Sets the opened report's pool from the text typed ('' forgets it), then reads it again.

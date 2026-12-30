@@ -11,7 +11,8 @@
  * Each recording is also saved as a report on the board (report_store, report_flash.h), by
  * swim_an alone: it begins the report for the analysis swim_run_start set up, appends each final
  * length of both methods and each change of position, reads the temperatures at the start and
- * every 60 s, and finishes the report when it settles the analysis (every way a recording ends
+ * every 30 s (each with its time on the lengths' base: the samples fed over the analysis's
+ * rate), and finishes the report when it settles the analysis (every way a recording ends
  * comes through swim_run_stop, and power-off waits for the settle). A full report area, a
  * missing store or a write error only means the swim is not saved.
  *
@@ -45,6 +46,7 @@
 #include "report_lines.h"
 #include "swim.h"
 #include "swim_cfg.h"
+#include "swim_stream.h" /* swim_stream_rate: the lengths' time base */
 #include "temp.h"
 
 /* How long a start, reset, report or power-off waits for a stopped recording to settle. */
@@ -54,7 +56,7 @@
 /* A stored gyro bias larger than this (rad/s, about 57 dps) is not a bias. */
 #define BIAS_MAX 1.0f
 /* A temperature reading for the saved report this often while recording. */
-#define TEMP_EVERY_MS 60000
+#define TEMP_EVERY_MS 30000
 /* How long the settle waits for the store's lock to finish the report (a shell may hold it). */
 #define FINISH_WAIT_MS 2500
 
@@ -336,12 +338,23 @@ static void report_work(k_timeout_t wait)
 			rep_pos = p;
 		}
 		if (fin_ep != rep_ep && atomic_get(&live) && k_uptime_get() >= next_temp) {
+			uint32_t t_ds;
+			bool same;
 			float imu, chip;
 
-			(void)temp_read(&imu, &chip); /* NAN for a sensor that failed */
-			n = report_store_add_temp(rs, imu, chip);
-			if (n != -ENOSPC) { /* past the readings kept, or out of room: no more */
-				report_failed(n);
+			/* Its time as the lengths have theirs: samples fed / the analysis's rate. */
+			(void)k_mutex_lock(&swim_lock, K_FOREVER);
+			same = atomic_get(&epoch) == rep_ep;
+			t_ds = same ? (uint32_t)lrintf((float)swim_samples() / swim_stream_rate() *
+						       10.0f)
+				    : 0;
+			(void)k_mutex_unlock(&swim_lock);
+			if (same) {
+				(void)temp_read(&imu, &chip); /* NAN for a sensor that failed */
+				n = report_store_add_temp(rs, t_ds, imu, chip);
+				if (n != -ENOSPC) { /* past the readings kept, or out of room */
+					report_failed(n);
+				}
 			}
 			next_temp = k_uptime_get() + TEMP_EVERY_MS;
 		}

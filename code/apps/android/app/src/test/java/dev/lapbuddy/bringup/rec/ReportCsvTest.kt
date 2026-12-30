@@ -25,7 +25,8 @@ class ReportCsvTest {
             val zone = ZoneId.of(c.getString("zone"))
             val info = info(lines)
             val temp = lines.firstNotNullOfOrNull(Protocol::parseReportTempLine)
-            assertEquals(name, c.getString("csv"), reportCsv(collectReport(lines)!!, info, temp, zone))
+            val readings = collectReportTemps(lines)
+            assertEquals(name, c.getString("csv"), reportCsv(collectReport(lines)!!, info, temp, zone, readings))
             assertEquals(
                 name, c.getString("file"),
                 reportFileName(c.getString("board"), c.getString("label"), info, c.getLong("now"), zone),

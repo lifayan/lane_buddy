@@ -1,10 +1,13 @@
 // The Reports tab: the boards' saved-report lists, grouped by board, and the report screen of an
-// opened report (header date, swim icon with strokes and time span, coloured tiles, the table).
+// opened report (header date, swim icon with strokes and time span, coloured tiles, the table,
+// the Temperatures section).
 // The summary block is also the live report's on a board card. The HTML builders are DOM-free;
 // ReportsView puts them on the page and routes the buttons to each board's SavedReports.
 import { reportSummary } from './report-summary.js';
 import { reportSummary as reportLine, fillReportTable } from './swim.js';
 import { whenText, tempText } from './reports.js';
+import { waterTemp } from './report-temps.js';
+import { showTemps } from './temps-chart.js';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -57,6 +60,19 @@ export function headerDate(ms) {
 
 /** The report screen's heading: its date, or "Report N" when the time is unknown. */
 export const screenTitle = (info) => (info.time === null ? `Report ${info.number}` : headerDate(reportStart(info)));
+
+/** What the report screen redraws when the opened report changes from shown to opened: the
+ *  report (title, lengths table), the pool field (another report, or the board's pool changed:
+ *  never over text being typed otherwise) and the Temperatures section (the readings changed,
+ *  or another report). The summary follows any of them. */
+export function screenUpdate(shown, opened) {
+  if (!shown || shown.info.number !== opened.info.number) return { report: true, pool: true, temps: true };
+  return {
+    report: shown.report !== opened.report || shown.info !== opened.info,
+    pool: shown.report.pool !== opened.report.pool,
+    temps: (shown.readings ?? null) !== (opened.readings ?? null),
+  };
+}
 
 /* ---------- the list ---------- */
 
@@ -111,7 +127,7 @@ export class ReportsView {
       screen: $('report-screen'), title: $('rs-title'), board: $('rs-board'), back: $('rs-back'),
       share: $('rs-share'), summary: $('rs-summary'), detail: $('rs-detail'), error: $('rs-error'),
       note: $('rs-note'), reload: $('rs-reload'), pool: $('rs-pool'), save: $('rs-save'), csv: $('rs-csv'), del: $('rs-delete'),
-      scroll: $('rs-scroll'), head: document.querySelector('#rs-scroll thead tr'),
+      scroll: $('rs-scroll'), temps: $('rs-temps'), head: document.querySelector('#rs-scroll thead tr'),
       body: document.querySelector('#rs-scroll tbody'),
     };
     /** @type {import('./reports.js').SavedReports[]} */
@@ -206,18 +222,23 @@ export class ReportsView {
   renderScreen(saved) {
     const { ui } = this;
     const opened = saved.opened;
-    const { info, temp, report } = opened;
-    if (opened !== this.shown) {
+    const { info, temp, report, readings = null } = opened;
+    const update = screenUpdate(this.shown, opened);
+    if (update.report || update.temps) {
       const fresh = this.shown === null;
       this.shown = opened;
-      const summary = reportSummary(report, { startMs: reportStart(info), temps: temp });
-      ui.title.textContent = screenTitle(info);
+      const water = waterTemp(readings, report.lengths);
+      const summary = reportSummary(report, { startMs: reportStart(info), temps: temp, water });
       ui.summary.innerHTML = summaryHtml(summary, { position: report.position });
       const temps = summary.tiles.some((t) => t.key === 'temp') ? '' : ` ${tempText(temp)}`;
       ui.detail.textContent = `${reportLine(report)}${temps}`;
-      ui.pool.value = report.pool ?? '';
-      fillReportTable(ui.head, ui.body, report);
-      ui.scroll.hidden = report.lengths.length === 0;
+      if (update.report) {
+        ui.title.textContent = screenTitle(info);
+        fillReportTable(ui.head, ui.body, report);
+        ui.scroll.hidden = report.lengths.length === 0;
+      }
+      if (update.pool) ui.pool.value = report.pool ?? ''; // not over the text being typed
+      if (update.temps) showTemps(ui.temps, readings, report.lengths);
       if (fresh) ui.title.focus();
     }
     ui.board.textContent = `${saved.host.title()} · report ${info.number}, ${info.status}` +

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  summaryHtml, headerDate, screenTitle, reportStart, reportGroups, listHtml,
+  summaryHtml, headerDate, screenTitle, reportStart, reportGroups, listHtml, screenUpdate,
 } from '../js/report-view.js';
 import { reportSummary } from '../js/report-summary.js';
 import { parseReportTempLine, parseReportListLine } from '../js/protocol.js';
@@ -120,4 +120,34 @@ test('the list locks its buttons when the board is off or busy, and an in-progre
   const live = listHtml([h]);
   assert.match(live, /<button[^>]*data-delete="9"[^>]*disabled/);
   assert.doesNotMatch(live, /<button[^>]*data-open="9"[^>]*disabled/);
+});
+
+test('summary block: the temp tile is Water temp only with an estimate', () => {
+  const c = named('ten_lengths_freestyle_and_back');
+  process.env.TZ = c.zone;
+  const temps = parseReportTempLine(c.temps);
+  const report = collectReport(c.lines);
+  const water = summaryHtml(reportSummary(report, { startMs: c.startMs, temps, water: 21.6 }), report);
+  assert.match(water, /tile-temp"><dt>Water temp<\/dt><dd><span class="tile-value">21\.6°<\/span>/);
+  assert.match(water, /class="tile-sub">estimated · board median 21\.4°, start 21\.4, end 21\.5, chip 31\.8°</);
+  const board = summaryHtml(reportSummary(report, { startMs: c.startMs, temps, water: null }), report);
+  assert.match(board, /<dt>Board temp<\/dt>/);
+  assert.doesNotMatch(board, /Water temp|estimated/);
+});
+
+test('the report screen redraws only what changed: readings arriving leave the pool field alone', () => {
+  const report = { pool: 50, lengths: [] };
+  const info = { number: 7 };
+  const first = { info, temp: null, report, readings: null };
+  assert.deepEqual(screenUpdate(null, first), { report: true, pool: true, temps: true });
+  const withReadings = { ...first, readings: [{ t: 0, imu: 25, chip: 34 }] };
+  assert.deepEqual(screenUpdate(first, withReadings), { report: false, pool: false, temps: true });
+  // a re-read after a pool save: a new report with the new pool, the readings kept
+  const reread = { ...withReadings, report: { pool: 25, lengths: [] } };
+  assert.deepEqual(screenUpdate(withReadings, reread), { report: true, pool: true, temps: false });
+  // a re-read with the same pool (the typed text stays), the readings kept
+  const again = { ...reread, info: { number: 7 }, report: { pool: 25, lengths: [] } };
+  assert.deepEqual(screenUpdate(reread, again), { report: true, pool: false, temps: false });
+  // another report
+  assert.deepEqual(screenUpdate(again, { ...again, info: { number: 8 } }), { report: true, pool: true, temps: true });
 });

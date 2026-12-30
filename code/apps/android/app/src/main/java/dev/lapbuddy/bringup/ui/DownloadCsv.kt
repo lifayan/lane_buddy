@@ -14,6 +14,7 @@ import dev.lapbuddy.bringup.rec.OpenedReport
 import dev.lapbuddy.bringup.rec.SwimReport
 import dev.lapbuddy.bringup.rec.reportCsv
 import dev.lapbuddy.bringup.rec.reportFileName
+import dev.lapbuddy.bringup.rec.savedReportCsv
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,9 +31,14 @@ internal fun DownloadCsvButton(hub: BoardHub, s: BoardSession, report: SwimRepor
 internal fun rememberDownload(hub: BoardHub, s: BoardSession, report: SwimReport, saved: OpenedReport? = null): () -> Unit {
     val context = LocalContext.current.applicationContext
     return {
-        val csv = reportCsv(report, saved?.info, saved?.temp)
-        val name = reportFileName(s.name, s.label, saved?.info, System.currentTimeMillis())
         hub.launch {
+            // a saved report waits for its readings, still on their way just after it opened;
+            // closed or switched meanwhile → no file, rather than one without its readings
+            val opened = saved?.let {
+                s.reportForDownload()?.takeIf { o -> o.info.number == it.info.number } ?: return@launch
+            }
+            val csv = if (opened != null) savedReportCsv(opened) else reportCsv(report)
+            val name = reportFileName(s.name, s.label, opened?.info, System.currentTimeMillis())
             val message = try {
                 val stored = withContext(Dispatchers.IO) { saveToDownloads(context.contentResolver, name, csv) }
                 "Saved $stored to Downloads"

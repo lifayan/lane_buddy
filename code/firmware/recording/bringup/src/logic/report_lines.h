@@ -29,6 +29,16 @@ int report_end_format(char *out, size_t cap, int count, int free);
  */
 int report_temp_format(char *out, size_t cap, const struct report_temps *t);
 
+/* A `report temps` reading: "report temp 1: 30.5 s, imu 25.0 C, chip 34.2 C", i counting from
+ * 1, t_ds in tenths of a second (one decimal), each sensor one decimal or "?" for a NAN.
+ * snprintf semantics.
+ */
+int report_reading_format(char *out, size_t cap, int i, uint32_t t_ds, float imu_c,
+			  float chip_c);
+
+/* "report temps end 66": the last line of `report temps`, with the readings listed. */
+int report_temps_end_format(char *out, size_t cap, int count);
+
 /* "report 7 pool 50 m" (one decimal when not whole), or "report 7 pool unset" for m <= 0. */
 int report_pool_format(char *out, size_t cap, uint32_t number, float pool_m);
 

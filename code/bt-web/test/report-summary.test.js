@@ -11,6 +11,6 @@ for (const c of cases.reportSummary) {
   test(`report summary: ${c.name}`, () => {
     process.env.TZ = c.zone;
     const temps = c.temps === null ? null : parseReportTempLine(c.temps);
-    assert.deepEqual(reportSummary(collectReport(c.lines), { startMs: c.startMs, temps }), c.want);
+    assert.deepEqual(reportSummary(collectReport(c.lines), { startMs: c.startMs, temps, water: c.water ?? null }), c.want);
   });
 }

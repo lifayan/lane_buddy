@@ -6,6 +6,7 @@ import java.time.Instant
 import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-// The board's saved swim reports (`report list|show|delete|pool`), its clock and temperature: the
+// The board's saved swim reports (`report list|show|temps|delete|pool`), its clock and temperature: the
 // commands, and what a board's "Saved reports" section shows. The same rules and wording as
 // code/bt-web/js/reports.js. Line formats are in Protocol.
 
@@ -25,16 +26,27 @@ private const val CLOCK_QUIET_MS = 3_000L
 private const val RETRIES = 20
 private const val IN_PROGRESS = "in progress"
 private val NUMBER = Regex("^[0-9]+(\\.[0-9]+)?$")
+private val NOT_KNOWN = Regex("command not found|unknown parameter|wrong parameter") // older firmware's shell
+private const val HELP_QUIET_MS = 500L // older firmware answers `report temps` with report's help text: give up soon after it
 
 /** `report list`: [full] when no new swim can be saved. */
 data class ReportList(val reports: List<ReportListLine.Report>, val full: Boolean)
 
-/** `report show <n>`: its list line, its temperatures and the report as `swim report` gives it. */
-data class OpenedReport(val info: ReportListLine.Report, val temp: ReportTemps, val report: SwimReport)
+/** `report show <n>`: its list line, its temperatures and the report as `swim report` gives it;
+ *  then its [readings] from `report temps <n>`, null for firmware without the command. */
+data class OpenedReport(
+    val info: ReportListLine.Report,
+    val temp: ReportTemps,
+    val report: SwimReport,
+    val readings: List<TempReading>? = null,
+)
 
 /* The reply lines up to the one isLast accepts, or the board's `report: error` thrown. */
-private suspend fun ask(shell: SwimShell, text: String, quiet: Long = QUIET_MS, isLast: (String) -> Boolean): List<String> {
-    val lines = shell.command(text, { isLast(it) || Protocol.parseReportReply(it) is ReportReply.Error }, { quiet })
+private suspend fun ask(shell: SwimShell, text: String, quiet: Long = QUIET_MS, isLast: (String) -> Boolean): List<String> =
+    ask(shell, text, { quiet }, isLast)
+
+private suspend fun ask(shell: SwimShell, text: String, quiet: (List<String>) -> Long, isLast: (String) -> Boolean): List<String> {
+    val lines = shell.command(text, { isLast(it) || Protocol.parseReportReply(it) is ReportReply.Error }, quiet)
     (Protocol.parseReportReply(lines.last()) as? ReportReply.Error)?.let { throw Exception(it.reason) }
     return lines
 }
@@ -57,6 +69,16 @@ suspend fun readSavedReport(shell: SwimShell, number: Int): OpenedReport {
     val report = collectReport(lines)
     if (info == null || temp == null || report == null) throw Exception("the report arrived incomplete, open it again")
     return OpenedReport(info, temp, report)
+}
+
+/** The readings from `report temps <n>`; null on any failure, firmware without the command
+ *  included: the report opens without them. */
+suspend fun readReportTemps(shell: SwimShell, number: Int): List<TempReading>? = try {
+    collectReportTemps(ask(shell, "report temps $number", { got -> if (got.any { it.trim() == "Subcommands:" }) HELP_QUIET_MS else QUIET_MS }) { Protocol.parseReportTempsLine(it) is TempsLine.End || NOT_KNOWN.containsMatchIn(it) })
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    null
 }
 
 suspend fun deleteReport(shell: SwimShell, number: Int) {
@@ -155,6 +177,8 @@ class BoardReports(
     /* The report the user has open or is opening, set by open and cleared by close: a read that
      * finishes later (a pool save's re-read after Back) shows only this one. */
     private var wanted: Int? = null
+    /* The opened report's `report temps`, while on its way. */
+    @Volatile private var reading: CompletableDeferred<Unit>? = null
 
     fun setSaving(saving: SaveState?) = _state.update { it.copy(saving = saving) }
 
@@ -162,6 +186,14 @@ class BoardReports(
     fun close() {
         wanted = null
         _state.update { it.copy(opened = null, changed = null) }
+    }
+
+    /** The opened report once its readings are in: a CSV built before would look like one from
+     *  firmware without them. At once when none are on their way. */
+    suspend fun forDownload(): OpenedReport? {
+        val number = _state.value.opened?.info?.number
+        reading?.await()
+        return _state.value.opened?.takeIf { it.info.number == number }
     }
 
     fun load(): Job? {
@@ -235,7 +267,23 @@ class BoardReports(
     private suspend fun fetchReport(shell: SwimShell, number: Int) {
         try {
             val opened = readSavedReport(shell, number)
-            if (wanted == number) _state.update { it.copy(opened = opened, changed = null) }
+            if (wanted != number) return
+            // shown now; the readings follow (a re-read keeps the ones it had until then)
+            _state.update { s ->
+                val had = s.opened?.takeIf { it.info.number == number }?.readings
+                s.copy(opened = opened.copy(readings = had), changed = null)
+            }
+            val done = CompletableDeferred<Unit>()
+            reading = done
+            try {
+                val readings = readReportTemps(shell, number)
+                if (wanted == number && readings != null) { // a failed re-read keeps the readings shown
+                    _state.update { s -> s.copy(opened = s.opened?.takeIf { it.info.number == number }?.copy(readings = readings) ?: s.opened) }
+                }
+            } finally {
+                done.complete(Unit)
+                if (reading === done) reading = null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

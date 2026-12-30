@@ -1,9 +1,12 @@
 // A swim report as CSV, live or saved: `key,value` summary lines, an empty line, then one row per
-// length. The app's rec/ReportCsv.kt writes the same text; the shared cases are "reportCsv" in
+// length, and for a saved report with temperature readings an empty line and one row each. The app's rec/ReportCsv.kt writes the same text; the shared cases are "reportCsv" in
 // test/protocol-cases.json.
 import { reportRests, restTotal } from './report-summary.js';
+import { waterTemp } from './report-temps.js';
 
 const COLUMNS = ['length', 'set', 'start s', 'time s', 'strokes', 'full', 'stops', 'stroke', 'breaths', 'distance m', 'rest after s'];
+const TEMP_COLUMNS = ['time s', 'imu C', 'chip C'];
+const decimal = (value) => (value === null ? '' : value.toFixed(1));
 const two = (n) => String(n).padStart(2, '0');
 const cell = (value) => {
   const text = String(value ?? '');
@@ -23,12 +26,13 @@ function local(time) {
 function sensorRows(name, sensor) {
   if (!sensor) return [];
   return [['temp C', sensor.median], ['temp start C', sensor.start], ['temp end C', sensor.end]]
-    .map(([key, value]) => [`${name} ${key}`, value === null ? '' : value.toFixed(1)]);
+    .map(([key, value]) => [`${name} ${key}`, decimal(value)]);
 }
 
 /** The CSV of {report} as collectReport gives it; a saved report also has {info, temp}, as
- *  readSavedReport gives them. */
-export function reportCsv({ info, temp, report }) {
+ *  readSavedReport gives them, and {readings} as collectReportTemps gives them (null or left out
+ *  for firmware without `report temps`). */
+export function reportCsv({ info, temp, report, readings }) {
   const { position, pool, lengths, end } = report;
   const rests = reportRests(lengths);
   const restAfter = new Map(rests.map((r) => [r.afterLength, r.seconds.toFixed(1)]));
@@ -44,9 +48,13 @@ export function reportCsv({ info, temp, report }) {
     ['dropped samples', end.dropped]);
   if (end.truncated) summary.push(['truncated', 'yes']);
   if (info && temp) summary.push(...sensorRows('imu', temp.imu), ...sensorRows('chip', temp.chip));
+  if (info) summary.push(['water temp C', decimal(waterTemp(readings, lengths))]);
   const rows = lengths.map((l) => [l.n, l.set, l.start.toFixed(1), l.secs.toFixed(1), l.strokes,
     l.full ? 'full' : 'part', l.stops, l.stroke, l.breaths, l.metres, restAfter.get(l.n)]);
-  return [...summary, [], COLUMNS, ...rows].map((row) => row.map(cell).join(',')).join('\n') + '\n';
+  const temps = info && readings?.length
+    ? [[], TEMP_COLUMNS, ...readings.map((r) => [r.t.toFixed(1), decimal(r.imu), decimal(r.chip)])]
+    : [];
+  return [...summary, [], COLUMNS, ...rows, ...temps].map((row) => row.map(cell).join(',')).join('\n') + '\n';
 }
 
 /** lanebuddy-<label or board name>-report-<n>-<local start>.csv for a saved report, or

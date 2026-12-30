@@ -524,6 +524,11 @@ button.play { min-width: 7.5rem; }
   --c-distance: #1f5fbf;
   --c-pace: #0b766c;
   --c-count: #6a44c2;
+  /* The Temperatures chart: categorical slots 1-2 (validated, light and dark, see README); the
+   * lengths' shading a quiet step off the surface. */
+  --c-imu: #257de0;
+  --c-chip: #f47230;
+  --c-band: #e4eff3;
   background: var(--rs-bg);
   color: var(--rs-ink);
 }
@@ -542,6 +547,9 @@ button.play { min-width: 7.5rem; }
     --c-distance: #5eaaff;
     --c-pace: #4fd8c8;
     --c-count: #b69cff;
+    --c-imu: #338ced;
+    --c-chip: #e76624;
+    --c-band: #16272e;
   }
   .rs button { background: transparent; color: var(--rs-action); border-color: var(--rs-action); }
   .rs button:hover:not(:disabled) { background: var(--rs-raise); }
@@ -641,3 +649,43 @@ button.round {
 .opened-pool[disabled] { opacity: 0.5; }
 .temps { font-size: 0.9375rem; }
 .card .temps { margin-top: 0.35rem; }
+
+/* The Temperatures section: legend, chart with a hover readout, the readings table. Lines are
+ * 2px in the series colours; every text is in the text inks. */
+.rs-temps > * + * { margin-top: 0.5rem; }
+.temps-title { margin: 0; font-size: 1.125rem; font-weight: 600; }
+.temps-note { font-size: 0.875rem; color: var(--rs-muted); }
+.temps-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin: 0.5rem 0 0; padding: 0; list-style: none; font-size: 0.875rem; }
+.temps-legend li { display: inline-flex; align-items: center; gap: 0.4rem; }
+.temps-key { display: inline-block; width: 1.1rem; height: 2px; border-radius: 1px; }
+.temps-key-imu { background: var(--c-imu); }
+.temps-key-chip { background: var(--c-chip); }
+.temps-key-band { height: 0.8rem; width: 0.8rem; border-radius: 2px; background: var(--c-band); }
+.temps-chart { position: relative; max-width: 40rem; border-radius: var(--radius-small); }
+.temps-chart:focus-visible { outline: 3px solid var(--rope); outline-offset: 2px; }
+.temps-svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.temps-band { fill: var(--c-band); }
+.temps-grid, .temps-axis { stroke: var(--rs-line); stroke-width: 1; }
+.temps-tick { fill: var(--rs-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.temps-end { fill: var(--rs-ink); font-size: 10.5px; font-weight: 600; }
+.temps-line, .temps-endkey { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.temps-line-imu { stroke: var(--c-imu); }
+.temps-line-chip { stroke: var(--c-chip); }
+.temps-dot, .temps-hover { stroke: var(--rs-bg); stroke-width: 2; }
+.temps-dot-imu { fill: var(--c-imu); }
+.temps-dot-chip { fill: var(--c-chip); }
+.temps-cross { stroke: var(--rs-muted); stroke-width: 1; }
+.temps-tip {
+  position: absolute; top: 0.25rem; pointer-events: none;
+  padding: 0.4rem 0.6rem; border-radius: var(--radius-small);
+  background: var(--rs-bg); border: 1px solid var(--rs-line); box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+  font-size: 0.8125rem; line-height: 1.35; white-space: nowrap;
+}
+.temps-tip[hidden] { display: none; }
+.temps-tip p { margin: 0; display: flex; align-items: center; gap: 0.35rem; }
+.temps-tip-time, .temps-tip-name { color: var(--rs-muted); }
+.temps-tip strong { font-variant-numeric: tabular-nums; }
+.temps-tipkey { display: inline-block; width: 0.8rem; height: 2px; border-radius: 1px; }
+.temps-scroll { max-height: 18rem; overflow: auto; }
+.temps-scroll thead th { position: sticky; top: 0; background: var(--rs-bg); }
+.temps-table td { font-variant-numeric: tabular-nums; }

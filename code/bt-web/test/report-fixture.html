@@ -3,7 +3,9 @@
      reports come from test/protocol-cases.json, to look at the Reports tab and the report screen
      without a board. Serve code/bt-web (python3 -m http.server 8002) and open
      /test/report-fixture.html#reports, or ?open=a:2 for a report screen, ?card for the live
-     summary on the Board tab. -->
+     summary on the Board tab. Report a:2 has temperature readings (`report temps`, every 30 s,
+     a failed IMU reading at 13:00; ?open=a:2&tip=20 shows the chart's readout 20 readings back);
+     the others answer as older firmware. -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -31,9 +33,30 @@
       [1, '2026-12-28T06:40:00Z', 'over_an_hour'],
       [2, '2026-12-29T07:13:00Z', 'ten_lengths_freestyle_and_back'],
       [3, 'time unknown', 'no_pool'],
-    ] },
+    ],
+      temps: { 2: () => readingLines(lines('ten_lengths_freestyle_and_back')) },
+    },
     b: { name: 'SWIM-0002', label: '', reports: [[1, '2026-12-29T07:20:00Z', 'temp_none']] },
   };
+  // A reading every 30 s: the board in air at 25 °C until the first length, settling to the
+  // water's 21.5 over a few minutes, warming in air during the long rest; the chip runs warmer.
+  function readingLines(c) {
+    const report = collectReport(c.lines);
+    const last = report.lengths.at(-1);
+    const end = last.start + last.secs + 20;
+    const swimming = (t) => report.lengths.some((l) => t >= l.start && t <= l.start + l.secs);
+    const out = [];
+    let imu = 25.0;
+    let chip = 34.0;
+    for (let i = 0, t = 0; t <= end; i++, t = i * 30) {
+      const target = t < report.lengths[0].start ? 25.0 : swimming(t) ? 21.5 : 23.8;
+      imu += (target - imu) * 0.35;
+      chip += (target + 10.3 - chip) * 0.25;
+      const x = t === 780 ? '?' : imu.toFixed(1);
+      out.push(`report temp ${i + 1}: ${t.toFixed(1)} s, imu ${x} C, chip ${chip.toFixed(1)} C`);
+    }
+    return [...out, `report temps end ${out.length}`];
+  }
   const listLine = ([n, time, name]) => {
     const c = lines(name);
     const report = collectReport(c.lines);
@@ -54,6 +77,8 @@
         const c = lines(r[2]);
         return [listLine(r), c.temps ?? 'report temp none', ...c.lines];
       }
+      const temps = /^report temps (\d+)$/.exec(text);
+      if (temps) return b.temps?.[temps[1]]?.() ?? ['report: command not found'];
       return [];
     },
   });
@@ -77,6 +102,13 @@
     const s = sessions.find((x) => x.id === open[1]);
     host.reports.current = s.saved;
     await s.saved.open(Number(open[2]));
+    if (params.has('tip')) { // the chart's readout, as the arrow keys move it
+      const chart = document.querySelector('.temps-chart');
+      chart?.focus();
+      for (let i = 0; i < Number(params.get('tip')); i++) {
+        chart?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+      }
+    }
   }
 </script>
 </body>

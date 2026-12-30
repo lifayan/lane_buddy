@@ -15,6 +15,12 @@
  * END always has room. The floor sector holds FLOOR records: every number up to the largest
  * one has been used, which keeps numbers going up after reports are deleted.
  *
+ * A TEMP record is the IMU's and the chip's reading (f32 at 1 and 5, NAN for a failed sensor),
+ * then TEMP_TIMED at 9 and the time at 10: tenths of a second from the recording's start (u32).
+ * The firmware before timed readings left 9 on erased (0xFF): those readings were one a minute
+ * from the start, so reading i reads as i x 600 tenths. Older firmware reading a timed record
+ * sees the same two floats.
+ *
  * Erased slots are all 0xFF; a slot that is neither erased nor a valid record is a write cut by
  * a power loss and is skipped. Records are only ever added after the last written slot. */
 
@@ -25,6 +31,8 @@
 #define CRC_AT 28
 #define MAGIC 0x31545052u /* "RPT1" little-endian */
 #define CHUNK 8		  /* slots read at a time */
+#define TEMP_TIMED 0x01	  /* a TEMP record with its time */
+#define UNTIMED_DS 600u	  /* tenths between readings saved without a time */
 
 enum { T_SECTOR = 0x01, T_HEAD, T_LEN, T_TEMP, T_POOL, T_END, T_FLOOR, T_POS };
 enum { K_FREE, K_FIRST, K_CONT, K_FLOOR };
@@ -602,7 +610,7 @@ int report_store_add_length(struct report_store *s, int method, const struct swi
 	return e;
 }
 
-int report_store_add_temp(struct report_store *s, float imu_c, float chip_c)
+int report_store_add_temp(struct report_store *s, uint32_t t_ds, float imu_c, float chip_c)
 {
 	uint8_t r[REC_SZ];
 	int e;
@@ -613,6 +621,8 @@ int report_store_add_temp(struct report_store *s, float imu_c, float chip_c)
 	rec_init(r, T_TEMP);
 	put_f32(r + 1, imu_c);
 	put_f32(r + 5, chip_c);
+	r[9] = TEMP_TIMED;
+	put_u32(r + 10, t_ds);
 	e = append(s, r);
 	if (e == 0) {
 		s->n_temp++;
@@ -876,13 +886,15 @@ int report_store_lengths(struct report_store *s, uint32_t number, enum swim_pos 
 	return e ? e : w.i;
 }
 
-/* One sensor's readings: the first, the last, and all of them in tenths of a degree kept
- * sorted for the median (at most REPORT_MAX_TEMPS, 512 bytes of stack). */
+/* One sensor's readings in tenths of a degree, kept sorted for the median. Static rather than
+ * on the caller's stack (1 KB): store calls are made one at a time (report_flash.h's lock). */
+static int16_t sorted[REPORT_MAX_TEMPS];
+
+/* One sensor's readings: the first, the last and how many (at most REPORT_MAX_TEMPS). */
 struct temp_walk {
 	int which; /* 0: IMU, 1: chip */
 	float first, last;
 	uint16_t n;
-	int16_t sorted[REPORT_MAX_TEMPS];
 };
 
 static int temp_visit(const uint8_t *r, void *ctx)
@@ -905,10 +917,10 @@ static int temp_visit(const uint8_t *r, void *ctx)
 	w->last = v;
 	d = roundf(v * 10.0f);
 	t = (int16_t)(d > 32767.0f ? 32767 : d < -32768.0f ? -32768 : d);
-	for (j = w->n; j > 0 && w->sorted[j - 1] > t; j--) {
-		w->sorted[j] = w->sorted[j - 1];
+	for (j = w->n; j > 0 && sorted[j - 1] > t; j--) {
+		sorted[j] = sorted[j - 1];
 	}
-	w->sorted[j] = t;
+	sorted[j] = t;
 	w->n++;
 	return 0;
 }
@@ -934,8 +946,36 @@ int report_store_temps(struct report_store *s, uint32_t number, struct report_te
 		}
 		dst[k]->start = w.first;
 		dst[k]->end = w.last;
-		dst[k]->median = w.n % 2 ? w.sorted[w.n / 2] / 10.0f
-					 : (w.sorted[w.n / 2 - 1] + w.sorted[w.n / 2]) / 20.0f;
+		dst[k]->median = w.n % 2 ? sorted[w.n / 2] / 10.0f
+					 : (sorted[w.n / 2 - 1] + sorted[w.n / 2]) / 20.0f;
 	}
 	return 0;
+}
+
+struct reading_walk {
+	int i;
+	int (*cb)(int i, uint32_t t_ds, float imu_c, float chip_c, void *ctx);
+	void *ctx;
+};
+
+static int reading_visit(const uint8_t *r, void *ctx)
+{
+	struct reading_walk *w = ctx;
+	uint32_t t;
+
+	if (r[0] != T_TEMP) {
+		return 0;
+	}
+	t = r[9] == TEMP_TIMED ? get_u32(r + 10) : (uint32_t)w->i * UNTIMED_DS;
+	return w->cb(w->i++, t, get_f32(r + 1), get_f32(r + 5), w->ctx);
+}
+
+int report_store_readings(struct report_store *s, uint32_t number,
+			  int (*cb)(int i, uint32_t t_ds, float imu_c, float chip_c, void *ctx),
+			  void *ctx)
+{
+	struct reading_walk w = {0, cb, ctx};
+	int e = walk(s, number, reading_visit, &w);
+
+	return e ? e : w.i;
 }

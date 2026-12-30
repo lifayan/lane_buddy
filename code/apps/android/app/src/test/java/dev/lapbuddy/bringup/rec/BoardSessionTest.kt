@@ -3,6 +3,7 @@ package dev.lapbuddy.bringup.rec
 import dev.lapbuddy.bringup.ble.ConnState
 import dev.lapbuddy.bringup.ble.FakeTransport
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -28,6 +29,8 @@ class BoardSessionTest {
         replies.putIfAbsent("clock set 1767000000", listOf("clock 1767000000"))
         replies.putIfAbsent("report list", listOf("report end 0 reports, 256 free"))
         replies.putIfAbsent("temp", listOf("temp imu 24.1 C, chip 25.0 C"))
+        // firmware before `report temps`, unless a test says otherwise
+        for (n in 7..8) replies.putIfAbsent("report temps $n", listOf("report: command not found"))
         answer = { replies[it] ?: emptyList() }
     }
 
@@ -437,7 +440,106 @@ class BoardSessionTest {
             assertEquals(emptyList<Any>(), s.reports.value.reports)
             assertNull(s.reports.value.error)
             assertFalse(s.reports.value.busy)
-            assertEquals(listOf("report show 7", "report delete 7", "report list"), t.sent().takeLast(3))
+            assertEquals(listOf("report show 7", "report temps 7", "report delete 7", "report list"), t.sent().takeLast(4))
+        }
+    }
+
+    private val readingLines = listOf(
+        "report temp 1: 0.0 s, imu 25.0 C, chip 34.2 C", "report temp 2: 30.0 s, imu ? C, chip 33.0 C", "report temps end 2",
+    )
+
+    @Test
+    fun opening_a_report_reads_its_temperatures_next_in_the_same_queue() {
+        val replies = saved()
+        replies["report temps 7"] = readingLines
+        val t = board(replies)
+        withSession(t) { s ->
+            val open = s.openReport(7)!!
+            val list = s.refreshReports()!!
+            open.join()
+            list.join()
+            assertEquals(listOf("report show 7", "report temps 7", "report list"), t.sent().filter { it != "temp" }.takeLast(3))
+            assertEquals(listOf(TempReading(0.0, 25.0, 34.2), TempReading(30.0, null, 33.0)), s.reports.value.opened!!.readings)
+            assertNull(s.reports.value.error)
+        }
+    }
+
+    @Test
+    fun the_report_shows_as_soon_as_report_show_is_read_and_the_readings_follow() {
+        val replies = saved()
+        replies["report temps 7"] = emptyList() // the board still sending its readings
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)
+            delay(500)
+            assertEquals(7, s.reports.value.opened!!.info.number)
+            assertNull(s.reports.value.opened!!.readings)
+            t.board(readingLines.joinToString("") { "$it\r\n" })
+            delay(300)
+            assertEquals(2, s.reports.value.opened!!.readings!!.size)
+        }
+    }
+
+    @Test
+    fun download_waits_for_readings_still_on_their_way() {
+        val replies = saved()
+        replies["report temps 7"] = emptyList() // the board still sending its readings
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)
+            delay(500)
+            val ready = async { s.reportForDownload() }
+            delay(200)
+            assertFalse(ready.isCompleted) // not built from the report without its readings
+            t.board(readingLines.joinToString("") { "$it\r\n" })
+            val opened = ready.await()!!
+            assertEquals(2, opened.readings!!.size)
+            assertEquals(2, s.reportForDownload()!!.readings!!.size) // nothing pending: at once
+        }
+    }
+
+    @Test
+    fun a_reread_whose_report_temps_fails_keeps_the_readings_shown() {
+        val replies = saved()
+        replies["report temps 7"] = readingLines
+        replies["report pool 7 25"] = listOf("report 7 pool 25 m")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            replies["report temps 7"] = listOf("report: error, flash error (-5)")
+            s.setReportPool("25")!!.join()
+            assertEquals(2, s.reports.value.opened!!.readings!!.size)
+            assertNull(s.reports.value.error)
+        }
+    }
+
+    @Test
+    fun without_report_temps_the_report_still_opens_with_no_readings_and_no_error() {
+        val replies = saved() // the board answers `report temps` with command not found
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            assertEquals(7, s.reports.value.opened!!.info.number)
+            assertNull(s.reports.value.opened!!.readings)
+            assertNull(s.reports.value.error)
+            replies["report temps 7"] = listOf(readingLines[0], "report: error, flash error (-5)")
+            s.openReport(7)!!.join()
+            assertNull(s.reports.value.opened!!.readings)
+            assertNull(s.reports.value.error)
+        }
+    }
+
+    @Test
+    fun the_opened_report_carries_its_readings_to_the_csv_also_after_a_pool_save() {
+        val replies = saved()
+        replies["report temps 7"] = readingLines
+        replies["report pool 7 25"] = listOf("report 7 pool 25 m")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            assertTrue(savedReportCsv(s.reports.value.opened!!).endsWith("\ntime s,imu C,chip C\n0.0,25.0,34.2\n30.0,,33.0\n"))
+            s.setReportPool("25")!!.join()
+            assertEquals(2, s.reports.value.opened!!.readings!!.size)
         }
     }
 

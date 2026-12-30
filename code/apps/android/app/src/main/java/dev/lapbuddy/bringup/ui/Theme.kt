@@ -33,6 +33,11 @@ data class ReportColors(
     val distance: Color,
     val pace: Color,
     val count: Color,
+    /** The Temperatures chart: IMU and chip lines (categorical slots 1-2, validated light and dark
+     *  as on the page), and the swim lengths' shading. */
+    val imu: Color,
+    val chip: Color,
+    val band: Color,
 )
 
 // muted is darker than the page's #557685, which is 4.47:1 on raise (the list's groups); #527381 is
@@ -42,6 +47,7 @@ val LightReportColors = ReportColors(
     raise = Color(0xFFEEF7F8), action = Color(0xFF1D6A86), danger = Color(0xFFCF2F3A),
     iconBg = Color(0xFFDCEDEF), icon = Color(0xFF1D6A86),
     time = Color(0xFF8A6500), distance = Color(0xFF1F5FBF), pace = Color(0xFF0B766C), count = Color(0xFF6A44C2),
+    imu = Color(0xFF257DE0), chip = Color(0xFFF47230), band = Color(0xFFE4EFF3),
 )
 
 val DarkReportColors = ReportColors(
@@ -49,6 +55,7 @@ val DarkReportColors = ReportColors(
     raise = Color(0xFF15242A), action = Color(0xFF7CC7DC), danger = Color(0xFFFF8A8F),
     iconBg = Color(0xFF12343F), icon = Color(0xFF4FD8C8),
     time = Color(0xFFF2DC3C), distance = Color(0xFF5EAAFF), pace = Color(0xFF4FD8C8), count = Color(0xFFB69CFF),
+    imu = Color(0xFF338CED), chip = Color(0xFFE76624), band = Color(0xFF16272E),
 )
 
 /**

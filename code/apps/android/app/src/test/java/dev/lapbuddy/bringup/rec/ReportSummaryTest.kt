@@ -34,7 +34,8 @@ class ReportSummaryTest {
         for (c in cases) {
             val startMs = if (c.isNull("startMs")) null else c.getLong("startMs")
             val temps = if (c.isNull("temps")) null else Protocol.parseReportTempLine(c.getString("temps"))
-            val summary = reportSummary(collectReport(lines(c))!!, startMs, temps, ZoneId.of(c.getString("zone")))
+            val water = if (!c.has("water") || c.isNull("water")) null else c.getDouble("water")
+            val summary = reportSummary(collectReport(lines(c))!!, startMs, temps, ZoneId.of(c.getString("zone")), water)
             assertEquals(c.getString("name"), want(c.getJSONObject("want")), summary)
         }
     }

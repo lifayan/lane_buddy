@@ -9,6 +9,10 @@
  *                                       that swim with its own pool: "swim position ...",
  *                                       "swim pool ...", one "swim len ..." per length,
  *                                       "swim end ..."
+ *                 report temps <n>      every temperature reading of that report, oldest first:
+ *                                       "report temp 1: 30.5 s, imu 25.0 C, chip 34.2 C" (time
+ *                                       from the recording's start, "?" for a failed sensor),
+ *                                       then "report temps end 66"
  *                 report delete <n>     "report 7 deleted"
  *                 report delete all     "report deleted all" (not one being recorded)
  *                 report pool <n> <m>   correct a saved report's pool (5 to 100 m, one decimal):
@@ -19,7 +23,8 @@
  * printed while it is held: a slow link never keeps the swim analysis from saving (it waits
  * for the lock only when a recording ends). A report is read from the flash a few lengths at a
  * time: nothing but the totals and one batch is kept in RAM. A report being recorded may grow
- * meanwhile: `report show` covers the lengths its totals counted.
+ * meanwhile: `report show` covers the lengths its totals counted, `report temps` the readings
+ * there are when it reaches the end.
  */
 #include <errno.h>
 #include <string.h>
@@ -35,6 +40,8 @@
 #define SHOW_LINE_MAX SWIM_REPORT_LINE_MAX
 /* Lengths read per lock hold by `report show`. */
 #define BATCH 8
+/* Readings read per lock hold by `report temps` (12 bytes each on the shell's stack). */
+#define TEMP_BATCH 32
 /* A walk callback's "enough": above any length count. */
 #define WALK_STOP 0x7fff0000
 
@@ -313,6 +320,72 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* ---- temps ---- */
+
+struct reading {
+	uint32_t t_ds;
+	float imu, chip;
+};
+
+/* Readings from .. from + TEMP_BATCH - 1, copied out. */
+struct reading_batch {
+	int from, n;
+	struct reading r[TEMP_BATCH];
+};
+
+static int reading_one(int i, uint32_t t_ds, float imu, float chip, void *ctx)
+{
+	struct reading_batch *b = ctx;
+
+	if (i >= b->from + TEMP_BATCH) {
+		return WALK_STOP;
+	}
+	if (i >= b->from) {
+		b->r[b->n++] = (struct reading){t_ds, imu, chip};
+	}
+	return 0;
+}
+
+/* A batch at a time, each under the lock and printed after it: a report being recorded lists
+ * the readings it has when the walk reaches them.
+ */
+static int cmd_temps(const struct shell *sh, size_t argc, char **argv)
+{
+	struct report_store *rs = report_store_get();
+	struct reading_batch b;
+	char line[SHOW_LINE_MAX];
+	uint32_t number;
+	int err;
+
+	ARG_UNUSED(argc);
+
+	if (!parse_number(argv[1], &number)) {
+		return reply_error(sh, "report number expected");
+	}
+	if (rs == NULL) {
+		return reply_error(sh, "no report storage");
+	}
+	b.from = 0;
+	do {
+		b.n = 0;
+		(void)report_store_lock(K_FOREVER);
+		err = report_store_readings(rs, number, reading_one, &b);
+		report_store_unlock();
+		if (err < 0) {
+			return reply_store_error(sh, err, number);
+		}
+		for (int j = 0; j < b.n; j++) {
+			report_reading_format(line, sizeof(line), b.from + j + 1, b.r[j].t_ds,
+					      b.r[j].imu, b.r[j].chip);
+			shell_print(sh, "%s", line);
+		}
+		b.from += b.n;
+	} while (b.n == TEMP_BATCH);
+	report_temps_end_format(line, sizeof(line), b.from);
+	shell_print(sh, "%s", line);
+	return 0;
+}
+
 /* ---- delete ---- */
 
 /* The oldest report not being recorded. */
@@ -418,10 +491,12 @@ static int cmd_pool(const struct shell *sh, size_t argc, char **argv)
 SHELL_STATIC_SUBCMD_SET_CREATE(report_cmds,
 	SHELL_CMD_ARG(list, NULL, "Saved swim reports", cmd_list, 1, 0),
 	SHELL_CMD_ARG(show, NULL, "A saved report: show <n>", cmd_show, 2, 0),
+	SHELL_CMD_ARG(temps, NULL, "A saved report's temperature readings: temps <n>",
+		      cmd_temps, 2, 0),
 	SHELL_CMD_ARG(delete, NULL, "Delete a saved report: delete <n>|all", cmd_delete, 2, 0),
 	SHELL_CMD_ARG(pool, NULL, "Correct a saved report's pool: pool <n> <5-100 m>|off",
 		      cmd_pool, 3, 0),
 	SHELL_SUBCMD_SET_END);
 
-SHELL_CMD_REGISTER(report, &report_cmds, "Saved swim reports: report [list|show|delete|pool]",
+SHELL_CMD_REGISTER(report, &report_cmds, "Saved swim reports: report [list|show|temps|delete|pool]",
 		   NULL);
