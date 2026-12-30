@@ -44,9 +44,8 @@ script read `rec list` and act on a recording number.
 - **Block states, read from the header:**
   - free: erased (all 0xFF), or deleted (magic zeroed);
   - a part: start bytes valid; complete when the CRC is valid, otherwise in progress or cut off.
-  - A format-1 header at block 0 is an old recording, shown as number 0. It covers
-    ceil((64 + samples×12) / 0x40000) blocks from 0. A cut-off v1 recording covers blocks up to
-    the first erased sample.
+  - Anything else (an old format-1 header, or garbage) is free. Ryan's ruling: v1 recordings
+    are not kept, as the board is still in bring-up.
 - **Delete** zeroes the magic (bytes 0–3) of every block of the recording. That is a program, not
   an erase, so it takes about 1 ms per block. A block is erased (sector by sector, as today's
   writer does) only when it is next used.
@@ -87,8 +86,8 @@ script read `rec list` and act on a recording number.
    from a downloaded recording.
 3. Storage full mid-recording: the recording stops and is saved, as when the flash was full
    before.
-4. A board upgraded with a v1 recording on it: it shows as recording 0 with the right length,
-   downloads, and is freed after download.
+4. Garbage or old-format data in a block is treated as free, never read as a recording or its
+   length.
 5. Two shells (USB and BLE) running `rec list` or `rec read` while recording: no deadlock, and
    the lock order stays as documented in rec.c.
 
@@ -104,7 +103,7 @@ script read `rec list` and act on a recording number.
 **Interfaces, produced:**
 - `rec_header_encode_v2` / `rec_header_decode_v2`, and a start-bytes encode/decode carrying the
   number and part.
-- `struct rec_block_info { enum { RB_FREE, RB_PART, RB_V1 } kind; uint32_t number; uint8_t part; bool complete, downloaded; uint32_t samples; uint16_t rate_hz; ... }`,
+- `struct rec_block_info { enum { RB_FREE, RB_PART } kind; uint32_t number; uint8_t part; bool complete, downloaded; uint32_t samples; uint16_t rate_hz; ... }`,
   decoded from one header (plus a "first erased sample" count supplied by the caller for cut-off
   parts).
 - `int rec_blocks_recordings(const struct rec_block_info b[60], struct rec_summary *out, int max)`:
@@ -125,9 +124,8 @@ script read `rec list` and act on a recording number.
 - Line formatters for `rec item`, `rec list end`, and the `free` suffix.
 
 - [ ] Write the tests first:
-  - header round trips, and the v1 header still decodes;
-  - recordings from header sets: scattered blocks, a missing part, a cut-off last part, a v1
-    recording;
+  - header round trips, and a v1 or garbage header decodes as free;
+  - recordings from header sets: scattered blocks, a missing part, a cut-off last part;
   - choosing a block: free first, then the oldest downloaded as a whole, never undownloaded
     unless forced;
   - numbering, including deleted headers;
@@ -168,7 +166,7 @@ The shell lines are in Global Constraints.
   - No block free or reusable: stop and save as when full.
 - [ ] Still-stop: feed the detector in the sampler thread. When it trips, request a stop (as a
   full partition does) and print `rec: stopped, still for <min> min`.
-- [ ] Power-cut recovery per block, the v1 upgrade path, and the lock order unchanged. Document
+- [ ] Power-cut recovery per block, and the lock order unchanged. Document
   any new lock in rec.c's header.
 - [ ] Run `code/scripts/build.sh`: tests pass, 0 warnings, RAM ≤ 176 KiB.
 - [ ] Commit: "rec: several recordings in 256 KB blocks, rec list/read/erase by number, still-stop".
@@ -217,7 +215,7 @@ The shell lines are in Global Constraints.
 
 ### Task 6: On the board, and Ryan's check
 
-- [ ] Update XIAO-7D74 over BLE. Its old v1 recording shows as recording 0.
+- [ ] Update XIAO-7D74 over BLE. Its old v1 recording is gone; the list starts empty.
 - [ ] Record three times; record one longer than 3.5 min (a join); check the samples are
   continuous at the join (no gap in the downloaded CSV).
 - [ ] Delete the middle recording, then record into the gap.
