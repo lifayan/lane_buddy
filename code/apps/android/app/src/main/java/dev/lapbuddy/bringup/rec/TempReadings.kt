@@ -1,5 +1,6 @@
 package dev.lapbuddy.bringup.rec
 
+import java.util.Locale
 import kotlin.math.roundToLong
 
 // A saved report's temperature readings (`report temps N`) and the water temperature worked out
@@ -18,6 +19,9 @@ const val WATER_MIN_READINGS = 3
 const val WATER_OFFSET_C = 0.0
 
 private fun tenths(value: Double) = (value * 10).roundToLong() // the board's values have one decimal
+
+/** A temperature with one decimal; one that rounds to minus zero is "0.0". */
+fun oneDecimal(c: Double): String = String.format(Locale.US, "%.1f", c).let { if (it == "-0.0") "0.0" else it }
 
 /** The readings of the `report temps` reply [lines]; null when the board gave an error (also
  *  after some readings, or for firmware without the command), or the reply is not whole. */

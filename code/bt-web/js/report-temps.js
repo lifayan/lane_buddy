@@ -12,6 +12,12 @@ export const WATER_OFFSET_C = 0.0;
 
 const tenths = (x) => Math.round(x * 10); // the board's values have one decimal
 
+/** A temperature with one decimal; one that rounds to minus zero is "0.0". */
+export function oneDecimal(c) {
+  const text = c.toFixed(1);
+  return text === '-0.0' ? '0.0' : text;
+}
+
 /** The readings [{t, imu, chip}] of the `report temps` reply lines; null when the board gave an
  *  error (also after some readings, or for firmware without the command), or the reply is not
  *  whole. */

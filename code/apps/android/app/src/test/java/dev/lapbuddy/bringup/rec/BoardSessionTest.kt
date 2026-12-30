@@ -565,13 +565,124 @@ class BoardSessionTest {
             replies["report pool 7 25"] = listOf("report 7 pool 25 m")
             replies["report show 7"] = listOf("report: error, flash error (-5)")
             s.setReportPool("25")!!.join()
-            assertEquals("Could not open the report: flash error (-5).", s.reports.value.error)
-            assertEquals(25.0, s.reports.value.opened!!.report.pool!!, 0.0)
-            replies["report delete 7"] = listOf("report 7 deleted")
+            assertEquals("Pool length saved; could not reload the report: flash error (-5).", s.reports.value.error)
+            // the tile and field keep the pool the distances shown were worked out for
+            assertEquals(50.0, s.reports.value.opened!!.report.pool!!, 0.0)
+            replies["report show 7"] = shown
             replies["report list"] = listOf("report: error, flash error (-5)")
+            s.setReportPool("25")!!.join()
+            assertEquals("Pool length saved; could not reload the list: flash error (-5).", s.reports.value.error)
+            replies["report delete 7"] = listOf("report 7 deleted")
             s.deleteReport(7)!!.join()
-            assertEquals("Could not read the saved reports: flash error (-5).", s.reports.value.error)
+            assertEquals("Report 7 deleted; could not reload the list: flash error (-5).", s.reports.value.error)
             assertNull(s.reports.value.opened)
+            replies["report delete all"] = listOf("report deleted all")
+            s.deleteAllReports()!!.join()
+            assertEquals("Reports deleted; could not reload the list: flash error (-5).", s.reports.value.error)
+            replies["report delete all"] = listOf("report: error, flash error (-3)")
+            s.deleteAllReports()!!.join()
+            assertEquals("Could not delete the reports: flash error (-3).", s.reports.value.error) // the first failure
+        }
+    }
+
+    @Test
+    fun the_pool_is_not_shown_as_changed_until_the_reread_confirms_it() {
+        val replies = saved()
+        replies["report pool 7 25"] = listOf("report 7 pool 25 m")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            replies["report show 7"] = emptyList() // the board still answering the re-read
+            s.setReportPool("25")
+            delay(500)
+            assertEquals(50.0, s.reports.value.opened!!.report.pool!!, 0.0)
+            t.board((listOf(row7, temps) + report.map { if (it == "swim pool 50 m") "swim pool 25 m" else it }).joinToString("") { "$it\r\n" })
+            delay(300)
+            assertEquals(25.0, s.reports.value.opened!!.report.pool!!, 0.0)
+        }
+    }
+
+    @Test
+    fun download_says_it_is_preparing_and_a_second_tap_saves_nothing_more() {
+        val replies = saved()
+        replies["report temps 7"] = emptyList() // the board still sending its readings
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)
+            delay(500)
+            val files = mutableListOf<OpenedReport>()
+            val first = async { s.downloadReport(7) { files += it } }
+            delay(100)
+            assertTrue(s.reports.value.preparing)
+            assertFalse(s.downloadReport(7) { files += it }) // tapped again while waiting
+            t.board(readingLines.joinToString("") { "$it\r\n" })
+            assertTrue(first.await())
+            assertEquals(1, files.size)
+            assertEquals(2, files[0].readings!!.size)
+            assertFalse(s.reports.value.preparing)
+            assertTrue(s.downloadReport(7) { files += it }) // nothing on its way: at once
+            assertEquals(2, files.size)
+            assertFalse(s.reports.value.preparing)
+        }
+    }
+
+    @Test
+    fun back_while_download_waits_for_the_readings_saves_nothing() {
+        val replies = saved()
+        replies["report temps 7"] = emptyList()
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)
+            delay(500)
+            val files = mutableListOf<OpenedReport>()
+            val downloading = async { s.downloadReport(7) { files += it } }
+            delay(100)
+            s.closeReport() // Back
+            t.board(readingLines.joinToString("") { "$it\r\n" })
+            assertFalse(downloading.await())
+            assertEquals(0, files.size)
+            assertFalse(s.reports.value.preparing)
+        }
+    }
+
+    @Test
+    fun a_reload_offered_for_a_report_that_is_then_deleted_goes_away() {
+        val replies = saved()
+        replies["report show 7"] = listOf("report: error, report changed, run report show again")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            assertEquals(7, s.reports.value.changed)
+            replies["report delete 7"] = listOf("report 7 deleted")
+            replies["report list"] = listOf("report end 0 reports, 241 free")
+            s.deleteReport(7)!!.join()
+            assertNull(s.reports.value.changed)
+            // also when the list shows it gone (deleted elsewhere)
+            replies["report list"] = listOf(row7, one)
+            s.openReport(7)!!.join()
+            assertEquals(7, s.reports.value.changed)
+            replies["report list"] = listOf("report end 0 reports, 241 free")
+            s.refreshReports()!!.join()
+            assertNull(s.reports.value.changed)
+        }
+    }
+
+    @Test
+    fun a_reread_error_that_arrives_after_back_is_not_shown_on_the_list() {
+        val replies = saved()
+        replies["report pool 7 25"] = listOf("report 7 pool 25 m")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            replies["report show 7"] = listOf("report: error, flash error (-5)")
+            val saving = s.setReportPool("25")!!
+            s.closeReport() // Back while the pool save waits for the board
+            saving.join()
+            assertNull(s.reports.value.error)
+            val opening = s.openReport(7)!!
+            s.closeReport() // Back while it opens
+            opening.join()
+            assertNull(s.reports.value.error)
         }
     }
 
@@ -678,6 +789,12 @@ class BoardSessionTest {
             s.readSwimReport()!!.join()
             assertEquals(SaveState.FULL, s.reports.value.saving)
             replies["report list"] = listOf("report end 0 reports, 256 free")
+            s.refreshReports()!!.join()
+            assertNull(s.reports.value.warning)
+            // a storage error clears too once a list shows free space
+            replies["swim report"] = listOf(report[0], report[1], "swim not saved, report storage error", length1, report[3])
+            s.readSwimReport()!!.join()
+            assertEquals("Report not saved (storage error)", s.reports.value.warning)
             s.refreshReports()!!.join()
             assertNull(s.reports.value.warning)
         }

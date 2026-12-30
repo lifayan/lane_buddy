@@ -23,7 +23,7 @@ private fun cell(text: String) =
 private fun local(time: String?, zone: ZoneId) =
     time?.let { runCatching { Instant.parse(it).atZone(zone) }.getOrNull() }
 
-private fun decimal(value: Double?) = value?.let { String.format(Locale.US, "%.1f", it) } ?: ""
+private fun decimal(value: Double?) = value?.let { oneDecimal(it) } ?: ""
 
 private fun metres(value: Double?) = value?.let { metresText(it) }
 

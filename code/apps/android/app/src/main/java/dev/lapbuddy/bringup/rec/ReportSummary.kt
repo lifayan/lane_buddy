@@ -35,7 +35,7 @@ private val CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 
 private fun tenths(value: Double) = (value * 10).roundToLong() // the board's values have one decimal
 
-private fun degrees(c: Double?) = c?.let { String.format(Locale.US, "%.1f", it) } ?: UNKNOWN
+private fun degrees(c: Double?) = c?.let { oneDecimal(it) } ?: UNKNOWN
 
 private fun strokeName(stroke: String) = when (stroke) {
     "freestyle" -> "Freestyle"

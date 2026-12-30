@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -249,7 +251,8 @@ private fun ReportScreen(hub: BoardHub, asker: Asker, board: Board, onBack: () -
                     )
                     Text(boardLine(hub.title(s), info), color = c.muted, fontSize = 14.sp, textAlign = TextAlign.Center)
                 }
-                RoundButton(ShareIcon, "Download report", download)
+                // waiting for the readings: says so, and another tap does nothing
+                RoundButton(ShareIcon, if (state.preparing) "Preparing…" else "Download report", download, busy = state.preparing)
             }
         }
         item { ReportSummaryBlock(summary, report.position) }
@@ -280,7 +283,9 @@ private fun ReportScreen(hub: BoardHub, asker: Asker, board: Board, onBack: () -
                     OutlinedButton(onClick = { save() }, enabled = editable) { Text("Save pool") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = download) { Text("Download report") }
+                    OutlinedButton(onClick = download, enabled = !state.preparing) {
+                        Text(if (state.preparing) "Preparing…" else "Download report")
+                    }
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(
                         onClick = {
@@ -303,13 +308,20 @@ private fun ReportScreen(hub: BoardHub, asker: Asker, board: Board, onBack: () -
     }
 }
 
+/* A round icon button; [busy] shows a spinner in place of the icon and takes no tap. */
 @Composable
-private fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit, busy: Boolean = false) {
     val c = reportColors()
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(44.dp),
+        enabled = !busy,
+        modifier = Modifier.size(44.dp).semantics { contentDescription = label },
         shape = CircleShape,
-        colors = IconButtonDefaults.iconButtonColors(containerColor = c.raise, contentColor = c.ink),
-    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp)) }
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = c.raise, contentColor = c.ink, disabledContainerColor = c.raise, disabledContentColor = c.muted,
+        ),
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = c.muted, strokeWidth = 2.dp)
+        else Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+    }
 }

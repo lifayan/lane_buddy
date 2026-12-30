@@ -3,6 +3,7 @@
 // table of the readings, which is also the chart's table view. tempsChart and tempsSectionHtml are
 // DOM-free; showTemps puts the section on the page and adds the hover and keyboard readout. The
 // app's ui/TempsChart.kt draws the same.
+import { oneDecimal } from './report-temps.js';
 
 const UNKNOWN = '—';
 /* The chart in viewBox units; the SVG scales to the page's width. */
@@ -15,7 +16,7 @@ const LABEL_GAP = 13; // end labels closer than this are left to the legend
 export const SERIES = [{ key: 'imu', name: 'IMU' }, { key: 'chip', name: 'Chip' }];
 
 const two = (n) => String(n).padStart(2, '0');
-const degrees = (c) => (c === null ? UNKNOWN : c.toFixed(1));
+const degrees = (c) => (c === null ? UNKNOWN : oneDecimal(c));
 const round = (x) => Math.round(x * 10) / 10;
 
 /** M:SS from the recording's start, H:MM:SS from an hour. */

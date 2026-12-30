@@ -2,11 +2,11 @@
 // length, and for a saved report with temperature readings an empty line and one row each. The app's rec/ReportCsv.kt writes the same text; the shared cases are "reportCsv" in
 // test/protocol-cases.json.
 import { reportRests, restTotal } from './report-summary.js';
-import { waterTemp } from './report-temps.js';
+import { waterTemp, oneDecimal } from './report-temps.js';
 
 const COLUMNS = ['length', 'set', 'start s', 'time s', 'strokes', 'full', 'stops', 'stroke', 'breaths', 'distance m', 'rest after s'];
 const TEMP_COLUMNS = ['time s', 'imu C', 'chip C'];
-const decimal = (value) => (value === null ? '' : value.toFixed(1));
+const decimal = (value) => (value === null ? '' : oneDecimal(value));
 const two = (n) => String(n).padStart(2, '0');
 const cell = (value) => {
   const text = String(value ?? '');

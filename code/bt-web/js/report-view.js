@@ -97,7 +97,8 @@ function rowHtml(g, r) {
 }
 
 /** The Reports tab's list, as reportGroups gives it. A board heading shows with two or more
- *  boards; with one it is there for screen readers only. */
+ *  boards; with one it is there for screen readers only. Refresh list and Delete all go together,
+ *  on the heading's line or, when it is long, on the next. */
 export function listHtml(groups) {
   const many = groups.length > 1;
   return groups.map((g, i) => {
@@ -106,8 +107,8 @@ export function listHtml(groups) {
     const note = g.note || (g.loaded && !loaded ? 'No saved reports.' : '');
     return `<section class="block rs report-group" aria-labelledby="rg-${i}">` +
       `<div class="row group-head"><h3 class="group-title${many ? '' : ' sr'}" id="rg-${i}">${esc(g.title)}</h3>` +
-      `<button class="group-refresh" ${at} data-act="refresh"${off(g.off)}>Refresh list</button>` +
-      `<button class="danger" ${at} data-act="delete-all"${off(g.off || !loaded)}>Delete all</button></div>` +
+      `<span class="group-actions"><button class="group-refresh" ${at} data-act="refresh"${off(g.off)}>Refresh list</button>` +
+      `<button class="danger" ${at} data-act="delete-all"${off(g.off || !loaded)}>Delete all</button></span></div>` +
       (g.warning ? `<p class="storage-warning" role="alert">${esc(g.warning)}</p>` : '') +
       (note ? `<p class="saved-note quiet">${esc(note)}</p>` : '') +
       (g.error ? `<p class="saved-error" role="alert">${esc(g.error)}</p>` : '') +
@@ -149,7 +150,7 @@ export class ReportsView {
       const saved = this.current;
       if (saved?.reloadable && !ui.reload.disabled) saved.open(saved.reloadable);
     });
-    ui.del.addEventListener('click', () => this.current?.remove(this.current.opened?.info.number));
+    ui.del.addEventListener('click', () => this.deleteOpened());
     this.render();
   }
 
@@ -193,9 +194,26 @@ export class ReportsView {
   savePool() {
     const saved = this.current;
     if (!saved?.opened || this.ui.save.disabled) return;
-    saved.savePool(this.ui.pool.value).then((set) => {
-      // back to the board's value only when it refused this one; a failed re-read keeps it
-      if (!set && saved.opened) this.ui.pool.value = saved.opened.report.pool ?? '';
+    const { number } = saved.opened.info;
+    saved.savePool(this.ui.pool.value).then(() => {
+      // the pool the report shows: the new one once the re-read has its distances, else the old
+      if (saved.opened?.info.number === number) this.ui.pool.value = saved.opened.report.pool ?? '';
+    });
+  }
+
+  /* Delete on the report screen; once the report is gone, focus goes to its board's list. */
+  deleteOpened() {
+    const saved = this.current;
+    const number = saved?.opened?.info.number;
+    if (number === undefined) return;
+    saved.remove(number).then(() => {
+      if (this.current !== saved || saved.opened) return; // not deleted, or another report opened
+      this.current = null;
+      this.render();
+      const at = `[data-board="${CSS.escape(saved.key)}"]`;
+      const go = this.ui.groups.querySelector(`button${at}[data-open]:not(:disabled)`) ??
+        this.ui.groups.querySelector(`button${at}[data-act="refresh"]`);
+      go?.focus();
     });
   }
 
@@ -249,6 +267,12 @@ export class ReportsView {
     ui.reload.hidden = !saved.reloadable;
     ui.reload.textContent = `Reload report ${saved.reloadable}`;
     ui.reload.disabled = saved.off;
+    // waiting for the readings: says so, and another tap does nothing (download() ignores it)
+    const download = saved.preparing ? 'Preparing…' : 'Download report';
+    ui.csv.textContent = download;
+    ui.share.setAttribute('aria-label', download);
+    ui.share.title = download;
+    for (const b of [ui.csv, ui.share]) b.toggleAttribute('aria-disabled', saved.preparing);
     ui.save.disabled = saved.off || info.status === 'in progress';
     ui.pool.disabled = ui.save.disabled;
     ui.del.disabled = ui.save.disabled;

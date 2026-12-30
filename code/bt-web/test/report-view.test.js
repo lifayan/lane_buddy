@@ -151,3 +151,13 @@ test('the report screen redraws only what changed: readings arriving leave the p
   // another report
   assert.deepEqual(screenUpdate(again, { ...again, info: { number: 8 } }), { report: true, pool: true, temps: true });
 });
+
+test('summary block: a water temp that rounds to minus zero shows as 0.0', () => {
+  const c = named('ten_lengths_freestyle_and_back');
+  process.env.TZ = c.zone;
+  const report = collectReport(c.lines);
+  const temps = { imu: { median: -0.04, start: -0.01, end: 0.2 }, chip: null };
+  const html = summaryHtml(reportSummary(report, { startMs: c.startMs, temps, water: -0.04 }), report);
+  assert.match(html, /<span class="tile-value">0\.0°<\/span>/);
+  assert.match(html, /board median 0\.0°, start 0\.0, end 0\.2/);
+});

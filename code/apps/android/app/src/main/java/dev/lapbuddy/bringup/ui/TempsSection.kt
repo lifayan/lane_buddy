@@ -53,10 +53,10 @@ import dev.lapbuddy.bringup.rec.clockText
 import dev.lapbuddy.bringup.rec.degreeTicks
 import dev.lapbuddy.bringup.rec.lengthAt
 import dev.lapbuddy.bringup.rec.minuteTicks
+import dev.lapbuddy.bringup.rec.oneDecimal
 import dev.lapbuddy.bringup.rec.readoutText
 import dev.lapbuddy.bringup.rec.tempRuns
 import dev.lapbuddy.bringup.rec.tempsSpan
-import java.util.Locale
 import kotlin.math.abs
 
 // The report screen's Temperatures section, as the page's (code/bt-web/js/temps-chart.js): a line
@@ -65,7 +65,7 @@ import kotlin.math.abs
 
 private val SENSORS = listOf<Pair<String, (TempReading) -> Double?>>("IMU" to { it.imu }, "Chip" to { it.chip })
 
-private fun degrees(c: Double?) = if (c == null) "—" else String.format(Locale.US, "%.1f", c)
+private fun degrees(c: Double?) = if (c == null) "—" else oneDecimal(c)
 private fun tick(v: Double) = if (v % 1.0 == 0.0) "${v.toLong()}" else "$v"
 
 /** The section in a LazyColumn: the heading, legend and chart, then the readings table in a box

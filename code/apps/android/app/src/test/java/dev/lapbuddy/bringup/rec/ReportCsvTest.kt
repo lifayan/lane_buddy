@@ -40,4 +40,11 @@ class ReportCsvTest {
         val odd = report.copy(lengths = listOf(report.lengths[0].copy(stroke = "a,\"b\"")))
         assertTrue(reportCsv(odd).endsWith(",0,\"a,\"\"b\"\"\",,50,\n"))
     }
+
+    @Test
+    fun `a reading that rounds to minus zero is 0_0`() {
+        val lines = lines(cases.first { info(lines(it)) != null })
+        val csv = reportCsv(collectReport(lines)!!, info(lines), readings = listOf(TempReading(0.0, -0.04, -0.0)))
+        assertTrue(csv, csv.endsWith("\n0.0,0.0,0.0\n"))
+    }
 }

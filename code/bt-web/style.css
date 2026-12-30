@@ -604,8 +604,10 @@ button.play { min-width: 7.5rem; }
 /* The list, one block per board. */
 .report-groups { display: grid; gap: 1rem; }
 .report-group > * + * { margin-top: 0.5rem; }
-.group-head h3 { margin: 0 auto 0 0; font-size: 1.125rem; font-weight: 600; }
-.group-head .sr + button { margin-left: auto; }
+.group-head h3 { margin: 0 auto 0 0; min-width: 0; overflow-wrap: anywhere; font-size: 1.125rem; font-weight: 600; }
+/* Refresh list and Delete all stay together: on the title's line, or both on the next one */
+.group-actions { display: flex; gap: 0.5rem; margin-left: auto; }
+.group-actions button { padding: 0.35rem 0.8rem; font-size: 0.9375rem; }
 .report-rows { list-style: none; margin: 0.5rem 0 0; padding: 0; }
 .report-row {
   display: flex; align-items: center; gap: 0.75rem;
@@ -645,6 +647,18 @@ button.round {
 .rs-actions { gap: 0.5rem 0.75rem; }
 .rs-actions .danger { margin-left: auto; }
 .rs-scroll { max-height: 70vh; overflow: auto; }
+/* A shade on the side the table goes on, while it scrolls sideways: covers that stay put with
+ * the content hide it at either end. */
+.rs-scroll, .temps-scroll {
+  --rs-shade: rgb(14 59 83 / 0.3);
+  background:
+    linear-gradient(to right, var(--rs-bg) 40%, transparent) left / 2rem 100% no-repeat local,
+    linear-gradient(to left, var(--rs-bg) 40%, transparent) right / 2rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--rs-shade), transparent) left / 1rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--rs-shade), transparent) right / 1rem 100% no-repeat scroll;
+}
+@media (prefers-color-scheme: dark) { .rs-scroll, .temps-scroll { --rs-shade: rgb(157 179 188 / 0.45); } }
+button[aria-disabled] { opacity: 0.6; cursor: progress; }
 .rs-scroll thead th { position: sticky; top: 0; background: var(--rs-bg); }
 .opened-pool[disabled] { opacity: 0.5; }
 .temps { font-size: 0.9375rem; }

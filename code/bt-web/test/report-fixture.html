@@ -4,7 +4,8 @@
      without a board. Serve code/bt-web (python3 -m http.server 8002) and open
      /test/report-fixture.html#reports, or ?open=a:2 for a report screen, ?card for the live
      summary on the Board tab. Report a:2 has temperature readings (`report temps`, every 30 s,
-     a failed IMU reading at 13:00; ?open=a:2&tip=20 shows the chart's readout 20 readings back);
+     a failed IMU reading at 13:00; ?open=a:2&tip=20 shows the chart's readout 20 readings back;
+     ?open=a:2&preparing holds the readings back and taps Download, which waits for them);
      the others answer as older firmware. -->
 <html lang="en">
 <head>
@@ -78,6 +79,10 @@
         return [listLine(r), c.temps ?? 'report temp none', ...c.lines];
       }
       const temps = /^report temps (\d+)$/.exec(text);
+      if (temps && params.has('preparing')) { // still on their way, when Download is tapped
+        queueMicrotask(() => document.getElementById('rs-csv').click());
+        return new Promise(() => {});
+      }
       if (temps) return b.temps?.[temps[1]]?.() ?? ['report: command not found'];
       return [];
     },

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   readReportList, readSavedReport, readReportTemps, deleteReport, setReportPool, setClock, readTemp,
-  whenText, tempText, storageWarning, isChanged, SavedReports,
+  whenText, tempText, liveTempText, storageWarning, isChanged, SavedReports,
 } from '../js/reports.js';
 import { readSwimReport } from '../js/swim.js';
 import { reportCsv } from '../js/report-csv.js';
@@ -164,14 +164,14 @@ test('a re-read after Back does not bring the closed report back', async () => {
   assert.equal(saved.opened.info.number, 8);
 });
 
-test('a pool save says whether the board took the value; a failed re-read keeps it', async () => {
+test('a pool save says whether the board took the value; a failed re-read keeps the report shown', async () => {
   const replies = SAVED();
   const saved = boardWith(replies);
   await saved.open(7);
   replies['report show 7'] = ['report: error, flash error (-5)'];
   assert.equal(await saved.savePool('25'), true);
-  assert.equal(saved.opened.report.pool, 25);
-  assert.equal(saved.error, 'Pool length set, but the report could not be read again: flash error (-5).');
+  assert.equal(saved.opened.report.pool, 50); // the distances shown are still for 50 m
+  assert.equal(saved.error, 'Pool length saved; could not reload the report: flash error (-5).');
   replies['report pool 7 200'] = ['report: error, pool must be 5 to 100 m, or off'];
   assert.equal(await saved.savePool('200'), false);
   assert.equal(saved.error, 'Could not set the pool length: pool must be 5 to 100 m, or off.');
@@ -329,4 +329,147 @@ test('older firmware answering report temps with its help text is given up on qu
   assert.equal(typeof quiet, 'function');
   assert.ok(quiet(['report temps 7', 'Subcommands:', '  list    : Saved swim reports']) <= 1000);
   assert.equal(quiet(['report temp 1: 0.0 s, imu 25.0 C, chip 34.2 C']), 10000);
+});
+
+/* ---------- tidy-up: clearer report actions ---------- */
+
+/* A board whose `report temps 7` waits until release() is called; asked resolves once it is sent. */
+function boardHoldingTemps() {
+  const saved = boardWith({ ...SAVED(), 'report temps 7': READINGS });
+  const shell = saved.host.shell;
+  const command = shell.command.bind(shell);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let asked;
+  const asking = new Promise((resolve) => { asked = resolve; });
+  shell.command = async (text, isDone) => {
+    if (text === 'report temps 7') { asked(); await held; }
+    return command(text, isDone);
+  };
+  return { saved, release, asking };
+}
+
+test('Download says it is preparing while the readings come, and a second tap saves nothing more', async () => {
+  const { saved, release, asking } = boardHoldingTemps();
+  const opening = saved.open(7);
+  await asking;
+  const files = [];
+  const save = (o) => files.push(o);
+  const first = saved.download(save);
+  assert.equal(saved.preparing, true);
+  const second = saved.download(save); // tapped again while waiting
+  release();
+  await Promise.all([first, second, opening]);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].readings.length, 2);
+  assert.equal(saved.preparing, false);
+  await saved.download(save); // nothing on its way: at once, no "preparing"
+  assert.equal(files.length, 2);
+  assert.equal(saved.preparing, false);
+});
+
+test('Back while Download waits for the readings saves nothing', async () => {
+  const { saved, release, asking } = boardHoldingTemps();
+  const opening = saved.open(7);
+  await asking;
+  const files = [];
+  const downloading = saved.download((o) => files.push(o));
+  saved.show(null); // Back
+  release();
+  await Promise.all([downloading, opening]);
+  assert.equal(files.length, 0);
+  assert.equal(saved.preparing, false);
+});
+
+test('a good pool save or delete followed by a failed re-read says the re-read failed', async () => {
+  globalThis.confirm = () => true;
+  const replies = SAVED();
+  const saved = boardWith(replies);
+  await saved.load();
+  await saved.open(7);
+  replies['report list'] = ['report: error, flash error (-5)'];
+  assert.equal(await saved.savePool('25'), true);
+  assert.equal(saved.error, 'Pool length saved; could not reload the list: flash error (-5).');
+  replies['report show 7'] = ['report: error, flash error (-5)'];
+  await saved.savePool('25');
+  assert.equal(saved.error, 'Pool length saved; could not reload the report: flash error (-5).');
+  replies['report delete 8'] = ['report 8 deleted'];
+  await saved.remove(8);
+  assert.equal(saved.error, 'Report 8 deleted; could not reload the list: flash error (-5).');
+  replies['report delete all'] = ['report deleted all'];
+  await saved.removeAll();
+  assert.equal(saved.error, 'Reports deleted; could not reload the list: flash error (-5).');
+  replies['report delete all'] = ['report: error, flash error (-3)'];
+  await saved.removeAll();
+  assert.equal(saved.error, 'Could not delete the reports: flash error (-3).'); // the first failure
+});
+
+test('the pool is not shown as changed until the re-read confirms it', async () => {
+  const replies = SAVED();
+  const saved = boardWith(replies);
+  await saved.open(7);
+  const shell = saved.host.shell;
+  const command = shell.command.bind(shell);
+  let during = null;
+  shell.command = async (text, isDone) => {
+    if (text === 'report show 7') during = saved.opened.report.pool;
+    return command(text, isDone);
+  };
+  replies['report show 7'] = ['report: error, flash error (-5)'];
+  await saved.savePool('25');
+  assert.equal(during, 50); // not patched before the re-read
+  assert.equal(saved.opened.report.pool, 50); // the tile agrees with the distances shown
+  replies['report show 7'] = [R7, TEMP, BODY[0], 'swim pool 25 m', ...BODY.slice(2), END];
+  await saved.savePool('25');
+  assert.equal(saved.opened.report.pool, 25);
+});
+
+test('a Reload offered for a report that is then deleted goes away', async () => {
+  globalThis.confirm = () => true;
+  const replies = SAVED();
+  replies['report show 7'] = ['report: error, report changed, run report show again'];
+  const saved = boardWith(replies);
+  await saved.load();
+  await saved.open(7);
+  assert.equal(saved.reloadable, 7);
+  replies['report delete 7'] = ['report 7 deleted'];
+  replies['report list'] = [R8, 'report end 1 reports, 241 free'];
+  await saved.remove(7);
+  assert.equal(saved.reloadable, 0);
+  // also when the list shows it gone (deleted elsewhere)
+  replies['report list'] = [R7, R8, 'report end 2 reports, 240 free'];
+  await saved.open(7);
+  assert.equal(saved.reloadable, 7);
+  replies['report list'] = [R8, 'report end 1 reports, 241 free'];
+  await saved.load();
+  assert.equal(saved.reloadable, 0);
+});
+
+test('a re-read error that arrives after Back is not shown on the list', async () => {
+  const replies = SAVED();
+  const saved = boardWith(replies);
+  await saved.open(7);
+  replies['report show 7'] = ['report: error, flash error (-5)'];
+  const saving = saved.savePool('25');
+  saved.show(null); // Back while the pool save waits for the board
+  await saving;
+  assert.equal(saved.error, '');
+  const opening = saved.open(7);
+  saved.show(null); // Back while it opens
+  await opening;
+  assert.equal(saved.error, '');
+});
+
+test('the storage-error warning clears when a later list shows free space', async () => {
+  const saved = boardWith(SAVED());
+  saved.setSaving('error');
+  assert.equal(saved.warning, 'Report not saved (storage error)');
+  await saved.load();
+  assert.equal(saved.warning, '');
+});
+
+test('a temperature that rounds to minus zero shows as 0.0', () => {
+  assert.equal(tempText({ imu: { median: -0.04, start: -0.01, end: 0 }, chip: null }),
+    'IMU 0.0 °C (start 0.0, end 0.0).');
+  assert.equal(liveTempText({ imu: -0.04, chip: -0.2 }), 'Temperature: IMU 0.0 °C, chip -0.2 °C');
 });
