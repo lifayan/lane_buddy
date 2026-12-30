@@ -182,8 +182,9 @@ static int cmd_flash_probe(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-/* The highest sector the test may use: erased, and not one the reports own. After `rec erase`
- * the first sector always is. -ENOSPC when there is none, or a recording may write any time.
+/* The highest sector the test may use: erased, and not one the reports own. A recording leaves
+ * one erased past its data, and unused blocks are erased. -ENOSPC when there is none, -EBUSY
+ * while a recording may write any time.
  */
 static int scratch_sector(off_t *at)
 {
@@ -247,7 +248,7 @@ static int cmd_flash_rw(const struct shell *sh, size_t argc, char **argv)
 	if (err != 0) {
 		shell_print(sh, "flash: error, %s",
 			    err == -EBUSY    ? "recording"
-			    : err == -ENOSPC ? "no erased sector (rec erase)"
+			    : err == -ENOSPC ? "no erased sector"
 					     : "read failed");
 		return err;
 	}

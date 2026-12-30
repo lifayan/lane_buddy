@@ -11,18 +11,14 @@
 #define REC_SAMPLE_SIZE 12
 #define REC_HEADER_SIZE 64
 #define REC_MAGIC 0x31434552u /* "REC1" little-endian */
-#define REC_FORMAT_VERSION 1
 #define REC_FORMAT_VERSION_2 2
 
-struct rec_header {
-	uint16_t rate_hz;
-	uint32_t samples, start_ms, stop_ms;
-};
-
 /* Format 2: the header of one block (a "part") of a recording kept in 256 KB blocks
- * (rec_blocks.h). Bytes 0..19 as format 1 (version 2, samples counting this part's only), then
- * number (u32, 20..23), part (u8, 24), CRC-32 of bytes 0..24 (25..28), then 0xFF padding; the
- * downloaded mark stays at byte REC_DOWNLOADED_OFFSET, outside the CRC.
+ * (rec_blocks.h): magic (0..3), version 2 (u16, 4..5), rate (u16, 6..7), this part's samples,
+ * start and stop uptimes (u32 each, 8..19), number (u32, 20..23), part (u8, 24), CRC-32 of
+ * bytes 0..24 (25..28), then 0xFF padding; the downloaded mark is at byte
+ * REC_DOWNLOADED_OFFSET, outside the CRC. (Format 1, one recording with its header at the
+ * partition's start, is no longer read: such a block counts as free.)
  */
 struct rec_header_v2 {
 	uint16_t rate_hz;
@@ -39,8 +35,8 @@ struct rec_header_v2 {
  */
 #define REC_HEADER_START_BYTES_V2 25
 
-/* REC_DAMAGED: a recording on flash that runs past the end of the partition (made before the
- * partition shrank). It cannot be read and needs `rec erase`.
+/* REC_DAMAGED: no longer produced by the firmware (it was a format-1 recording running past
+ * the partition's end); its status line stays for older boards.
  */
 enum rec_state { REC_IDLE, REC_RECORDING, REC_STORED, REC_INCOMPLETE, REC_DAMAGED };
 
@@ -66,12 +62,6 @@ void rec_decode_sample(const uint8_t in[REC_SAMPLE_SIZE], float accel[3], float 
 /* True when all 12 bytes are 0xFF (unwritten flash). */
 bool rec_sample_is_erased(const uint8_t s[REC_SAMPLE_SIZE]);
 
-/* magic, version, rate, samples, start, stop, CRC of bytes 0..19, then 0xFF padding. */
-void rec_header_encode(uint8_t out[REC_HEADER_SIZE], const struct rec_header *h);
-
-/* False on wrong magic, version or CRC. */
-bool rec_header_decode(const uint8_t in[REC_HEADER_SIZE], struct rec_header *h);
-
 /* Format 2: as rec_header_encode, plus number and part; CRC of bytes 0..24. */
 void rec_header_encode_v2(uint8_t out[REC_HEADER_SIZE], const struct rec_header_v2 *h);
 
@@ -91,30 +81,12 @@ void rec_header_start_encode_v2(uint8_t out[REC_HEADER_SIZE], uint16_t rate_hz, 
 bool rec_header_start_decode_v2(const uint8_t in[REC_HEADER_SIZE], uint16_t *rate_hz,
 				uint32_t *number, uint8_t *part);
 
-/* Rate from a header with the right magic and version, even when the rest was never written
- * (a recording cut off by a reset); 0 otherwise.
- */
-uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE]);
-
-/* True when a recording of this many samples, with its header, fits a partition of part_size
- * bytes.
- */
-bool rec_fits(uint32_t samples, uint32_t part_size);
-
 /* "Downloaded" is kept in the header's padding, outside the CRC: the byte at
  * REC_DOWNLOADED_OFFSET goes from erased 0xFF to REC_DOWNLOADED_MARK when a download reaches
  * the end. Programming bits to 0 needs no erase, so the rest of the header is untouched.
  */
 #define REC_DOWNLOADED_OFFSET 32
 #define REC_DOWNLOADED_MARK 0x00
-
-/* True when the header has the right magic and version and carries the downloaded mark. */
-bool rec_header_downloaded(const uint8_t in[REC_HEADER_SIZE]);
-
-/* A recording may start by itself (on wake) only when nothing would be lost: no recording,
- * or one that has been downloaded. Never while recording.
- */
-bool rec_autostart_ok(const struct rec_status *s);
 
 /* Data bytes per transfer line for an ATT MTU (0 = serial). */
 size_t rec_line_data_bytes(uint16_t att_mtu);

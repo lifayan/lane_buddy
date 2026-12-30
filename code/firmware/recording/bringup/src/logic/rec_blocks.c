@@ -6,18 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Samples the whole partition holds after block 0's header: a format-1 recording's limit. */
-#define V1_CAPACITY ((REC_BLOCKS * REC_BLOCK_SIZE - REC_HEADER_SIZE) / REC_SAMPLE_SIZE)
-
 static uint32_t get_u32(const uint8_t *i)
 {
 	return (uint32_t)i[0] | ((uint32_t)i[1] << 8) | ((uint32_t)i[2] << 16) |
 	       ((uint32_t)i[3] << 24);
-}
-
-static uint16_t get_u16(const uint8_t *i)
-{
-	return (uint16_t)(i[0] | (i[1] << 8));
 }
 
 static bool all_ff(const uint8_t *p, size_t n)
@@ -60,7 +52,6 @@ static uint32_t deleted_number(const uint8_t hdr[REC_HEADER_SIZE])
 bool rec_block_decode(const uint8_t hdr[REC_HEADER_SIZE], struct rec_block_info *out)
 {
 	struct rec_header_v2 h2;
-	struct rec_header h1;
 	uint16_t rate;
 	uint32_t number;
 	uint8_t part;
@@ -82,51 +73,7 @@ bool rec_block_decode(const uint8_t hdr[REC_HEADER_SIZE], struct rec_block_info 
 		out->stop_ms = h2.stop_ms;
 		return false;
 	}
-	if (get_u32(hdr) == REC_MAGIC && get_u16(hdr + 4) == REC_FORMAT_VERSION) {
-		out->kind = RB_V1;
-		out->rate_hz = get_u16(hdr + 6);
-		out->downloaded = rec_header_downloaded(hdr);
-		if (!rec_header_decode(hdr, &h1)) {
-			return true;
-		}
-		out->complete = true;
-		out->samples = h1.samples;
-		out->start_ms = h1.start_ms;
-		out->stop_ms = h1.stop_ms;
-		return false;
-	}
 	out->number = deleted_number(hdr);
-	return false;
-}
-
-/* Blocks the format-1 recording covers from block 0; 0 when there is none. */
-static uint32_t v1_span(const struct rec_block_info b[REC_BLOCKS])
-{
-	uint32_t n;
-
-	if (b[0].kind != RB_V1) {
-		return 0;
-	}
-	if (b[0].samples > V1_CAPACITY) {
-		return REC_BLOCKS;
-	}
-	n = (REC_HEADER_SIZE + b[0].samples * REC_SAMPLE_SIZE + REC_BLOCK_SIZE - 1) /
-	    REC_BLOCK_SIZE;
-	return n < 1 ? 1 : n;
-}
-
-/* Whether block i belongs to a recording, and to which. */
-static bool held(const struct rec_block_info b[REC_BLOCKS], uint32_t span, uint32_t i,
-		 uint32_t *number)
-{
-	if (i < span) {
-		*number = 0;
-		return true;
-	}
-	if (b[i].kind == RB_PART) {
-		*number = b[i].number;
-		return true;
-	}
 	return false;
 }
 
@@ -134,13 +81,12 @@ static bool held(const struct rec_block_info b[REC_BLOCKS], uint32_t span, uint3
 static bool next_recording(const struct rec_block_info b[REC_BLOCKS], int64_t after,
 			   uint32_t *number)
 {
-	uint32_t span = v1_span(b);
 	bool found = false;
 
 	for (uint32_t i = 0; i < REC_BLOCKS; i++) {
-		uint32_t n;
+		uint32_t n = b[i].number;
 
-		if (held(b, span, i, &n) && (int64_t)n > after && (!found || n < *number)) {
+		if (b[i].kind == RB_PART && (int64_t)n > after && (!found || n < *number)) {
 			*number = n;
 			found = true;
 		}
@@ -153,44 +99,14 @@ static uint32_t duration_from_samples(uint32_t samples, uint16_t rate_hz)
 	return rate_hz == 0 ? 0 : (uint32_t)((uint64_t)samples * 1000u / rate_hz);
 }
 
-static void summary_v1(const struct rec_block_info *b0, uint32_t span, struct rec_summary *r)
-{
-	bool fits = b0->samples <= V1_CAPACITY;
-
-	*r = (struct rec_summary){.number = 0,
-				  .samples = fits ? b0->samples : V1_CAPACITY,
-				  .rate_hz = b0->rate_hz,
-				  .downloaded = b0->downloaded,
-				  .v1 = true,
-				  .blocks = (uint8_t)span,
-				  .readable = (uint8_t)span};
-	for (uint32_t k = 0; k < span; k++) {
-		r->block[k] = (uint8_t)k;
-	}
-	if (b0->recording) {
-		r->state = REC_RECORDING;
-	} else if (b0->complete && fits) {
-		r->state = REC_STORED;
-	} else {
-		r->state = REC_INCOMPLETE;
-	}
-	r->duration_ms = r->state == REC_STORED ? b0->stop_ms - b0->start_ms
-						: duration_from_samples(r->samples, r->rate_hz);
-}
-
 static void summary_of(const struct rec_block_info b[REC_BLOCKS], uint32_t number,
 		       struct rec_summary *r)
 {
-	uint32_t span = v1_span(b);
 	bool recording = false, last_complete = false;
 
-	if (number == 0 && span > 0) {
-		summary_v1(&b[0], span, r);
-		return;
-	}
 	*r = (struct rec_summary){.number = number, .downloaded = true};
 	/* Its blocks by part, then index (an insertion sort keeps index order within a part). */
-	for (uint32_t i = span; i < REC_BLOCKS; i++) {
+	for (uint32_t i = 0; i < REC_BLOCKS; i++) {
 		int k;
 
 		if (b[i].kind != RB_PART || b[i].number != number) {
@@ -296,13 +212,13 @@ static uint8_t lowest_block(const struct rec_summary *r)
 int rec_blocks_choose(const struct rec_block_info b[REC_BLOCKS], bool force,
 		      uint32_t *delete_number)
 {
-	uint32_t span = v1_span(b), n;
 	struct rec_summary r;
 	int64_t after;
+	uint32_t n;
 
 	*delete_number = REC_NO_DELETE;
 	for (uint32_t i = 0; i < REC_BLOCKS; i++) {
-		if (!held(b, span, i, &n)) {
+		if (b[i].kind != RB_PART) {
 			return (int)i;
 		}
 	}
@@ -322,12 +238,12 @@ int rec_blocks_choose(const struct rec_block_info b[REC_BLOCKS], bool force,
 
 uint32_t rec_blocks_free(const struct rec_block_info b[REC_BLOCKS])
 {
-	uint32_t span = v1_span(b), n, count = 0;
+	uint32_t n, count = 0;
 	struct rec_summary r;
 	int64_t after = -1;
 
 	for (uint32_t i = 0; i < REC_BLOCKS; i++) {
-		if (!held(b, span, i, &n)) {
+		if (b[i].kind != RB_PART) {
 			count++;
 		}
 	}
@@ -343,14 +259,27 @@ uint32_t rec_blocks_free(const struct rec_block_info b[REC_BLOCKS])
 
 uint32_t rec_blocks_next_number(const struct rec_block_info b[REC_BLOCKS])
 {
-	uint32_t span = v1_span(b), top = 0;
+	uint32_t top = 0;
 
-	for (uint32_t i = span; i < REC_BLOCKS; i++) {
-		if (b[i].kind != RB_V1 && b[i].number > top) {
+	for (uint32_t i = 0; i < REC_BLOCKS; i++) {
+		if (b[i].number > top) {
 			top = b[i].number;
 		}
 	}
-	return top + 1;
+	if (top < REC_NUMBER_MAX) {
+		return top + 1;
+	}
+	/* At most 60 numbers are carried, so one of 1 .. 61 is free. */
+	for (uint32_t n = 1;; n++) {
+		bool used = false;
+
+		for (uint32_t i = 0; i < REC_BLOCKS && !used; i++) {
+			used = b[i].number == n;
+		}
+		if (!used) {
+			return n;
+		}
+	}
 }
 
 bool rec_blocks_addr(const struct rec_summary *r, uint32_t data_offset, uint32_t *flash_addr,
@@ -362,11 +291,6 @@ bool rec_blocks_addr(const struct rec_summary *r, uint32_t data_offset, uint32_t
 		return false;
 	}
 	left = total - data_offset;
-	if (r->v1) {
-		*flash_addr = REC_HEADER_SIZE + data_offset;
-		*contiguous = left;
-		return true;
-	}
 	k = data_offset / REC_BLOCK_DATA_BYTES;
 	within = data_offset % REC_BLOCK_DATA_BYTES;
 	if (k >= r->readable) {
@@ -375,6 +299,63 @@ bool rec_blocks_addr(const struct rec_summary *r, uint32_t data_offset, uint32_t
 	*flash_addr = r->block[k] * REC_BLOCK_SIZE + REC_HEADER_SIZE + within;
 	*contiguous = REC_BLOCK_DATA_BYTES - within < left ? REC_BLOCK_DATA_BYTES - within : left;
 	return true;
+}
+
+uint32_t rec_blocks_erase_to(uint32_t data_end)
+{
+	uint32_t end = REC_HEADER_SIZE + data_end + REC_SECTOR;
+
+	end = (end + REC_SECTOR - 1) / REC_SECTOR * REC_SECTOR;
+	return end < REC_BLOCK_SIZE ? end : REC_BLOCK_SIZE;
+}
+
+enum rec_ahead rec_blocks_ahead(uint32_t left, bool chosen, bool erased)
+{
+	if (!chosen) {
+		return left < REC_CHOOSE_AHEAD ? RA_CHOOSE : RA_NONE;
+	}
+	return !erased && left < REC_RING_HALF ? RA_ERASE : RA_NONE;
+}
+
+uint32_t rec_blocks_count_written(bool (*erased)(void *ctx, uint32_t i), void *ctx)
+{
+	uint32_t lo = 0, hi = REC_BLOCK_SAMPLES; /* the first erased sample is in [lo, hi] */
+
+	for (uint32_t at = REC_SECTOR; at < REC_BLOCK_SIZE; at += REC_SECTOR) {
+		/* The first whole sample in the sector at `at`. */
+		uint32_t i = (at - REC_HEADER_SIZE + REC_SAMPLE_SIZE - 1) / REC_SAMPLE_SIZE;
+
+		if (i >= REC_BLOCK_SAMPLES) {
+			break;
+		}
+		if (erased(ctx, i)) {
+			hi = i;
+			break;
+		}
+		lo = i + 1;
+	}
+	while (lo < hi) {
+		uint32_t mid = lo + (hi - lo) / 2;
+
+		if (erased(ctx, mid)) {
+			hi = mid;
+		} else {
+			lo = mid + 1;
+		}
+	}
+	return lo;
+}
+
+uint32_t rec_blocks_cut_samples(uint8_t part, uint32_t counted)
+{
+	uint64_t base = (uint64_t)part * REC_BLOCK_DATA_BYTES;
+	uint64_t end;
+
+	if (counted > REC_BLOCK_SAMPLES) {
+		counted = REC_BLOCK_SAMPLES;
+	}
+	end = (base + (uint64_t)counted * REC_SAMPLE_SIZE) / REC_RING_HALF * REC_RING_HALF;
+	return end <= base ? 0 : (uint32_t)((end - base) / REC_SAMPLE_SIZE);
 }
 
 void rec_still_reset(struct rec_still *s)

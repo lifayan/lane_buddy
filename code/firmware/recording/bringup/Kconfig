@@ -9,8 +9,18 @@ config BRINGUP_REC_LIMIT_SAMPLES
 	int "Stop a motion recording after this many samples"
 	default 0
 	help
-	  0 records until the recording partition is full. A small value
-	  tests the stop-when-full path without waiting 16 minutes.
+	  0 records until no block is free or reusable. A small value
+	  tests the stop-when-full path without waiting for it.
+
+config BRINGUP_REC_STILL_STOP_MIN
+	int "Stop a recording after the board lies still this many minutes (0: never)"
+	default 10
+	range 0 1440
+	help
+	  Still: gyro under 0.3 rad/s and |a| within 0.5 m/s^2 of 1 g, every
+	  sample without a break. The recording stops and is saved, and the
+	  console says "rec: stopped, still for <min> min". The idle power-off
+	  follows as after any stop.
 
 config BRINGUP_IDLE_OFF_MIN
 	int "Power off after this many idle minutes (0: never)"

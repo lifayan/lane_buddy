@@ -181,75 +181,6 @@ static void sample_decode_inverts_encode(void)
 	EXPECT_TRUE(fabsf(a2[0] + 327.68f) < 0.005f);
 }
 
-static void header_round_trip_and_corruption(void)
-{
-	const struct rec_header h = {.rate_hz = 104, .samples = 6240, .start_ms = 1000, .stop_ms = 61000};
-	struct rec_header got;
-	uint8_t b[64];
-
-	rec_header_encode(b, &h);
-	EXPECT_TRUE(b[0] == 'R' && b[1] == 'E' && b[2] == 'C' && b[3] == '1' && b[63] == 0xFF);
-	EXPECT_TRUE(rec_header_decode(b, &got) && got.samples == 6240 && got.rate_hz == 104 &&
-		    got.stop_ms == 61000);
-	b[9] ^= 1;
-	EXPECT_TRUE(!rec_header_decode(b, &got));
-	memset(b, 0xFF, sizeof b);
-	EXPECT_TRUE(!rec_header_decode(b, &got));
-}
-
-static void partial_header_gives_rate(void)
-{
-	const struct rec_header h = {.rate_hz = 52};
-	struct rec_header got;
-	uint8_t b[64];
-
-	/* What a start writes: magic, version and rate; the rest is written at stop. */
-	rec_header_encode(b, &h);
-	memset(b + 8, 0xFF, sizeof b - 8);
-	EXPECT_TRUE(!rec_header_decode(b, &got));
-	EXPECT_TRUE(rec_header_rate(b) == 52);
-	memset(b, 0xFF, sizeof b);
-	EXPECT_TRUE(rec_header_rate(b) == 0);
-}
-
-static void downloaded_mark_survives_in_header(void)
-{
-	const struct rec_header h = {.rate_hz = 104, .samples = 10, .start_ms = 0, .stop_ms = 100};
-	struct rec_header got;
-	uint8_t b[64];
-
-	rec_header_encode(b, &h);
-	EXPECT_TRUE(!rec_header_downloaded(b)); /* a fresh header: not downloaded */
-	b[REC_DOWNLOADED_OFFSET] = REC_DOWNLOADED_MARK;
-	EXPECT_TRUE(rec_header_downloaded(b));
-	EXPECT_TRUE(rec_header_decode(b, &got) && got.samples == 10); /* outside the CRC */
-	/* An incomplete recording (start bytes only) can be marked too. */
-	memset(b + 8, 0xFF, sizeof b - 8);
-	EXPECT_TRUE(!rec_header_downloaded(b));
-	b[REC_DOWNLOADED_OFFSET] = REC_DOWNLOADED_MARK;
-	EXPECT_TRUE(rec_header_downloaded(b) && rec_header_rate(b) == 104);
-	/* Erased flash is not a downloaded recording. */
-	memset(b, 0xFF, sizeof b);
-	EXPECT_TRUE(!rec_header_downloaded(b));
-}
-
-static void autostart_only_when_nothing_is_lost(void)
-{
-	struct rec_status s = {.state = REC_IDLE};
-
-	EXPECT_TRUE(rec_autostart_ok(&s));
-	s = (struct rec_status){.state = REC_STORED, .samples = 5};
-	EXPECT_TRUE(!rec_autostart_ok(&s));
-	s.downloaded = true;
-	EXPECT_TRUE(rec_autostart_ok(&s));
-	s = (struct rec_status){.state = REC_INCOMPLETE, .samples = 5};
-	EXPECT_TRUE(!rec_autostart_ok(&s));
-	s.downloaded = true;
-	EXPECT_TRUE(rec_autostart_ok(&s));
-	s = (struct rec_status){.state = REC_RECORDING, .downloaded = true};
-	EXPECT_TRUE(!rec_autostart_ok(&s));
-}
-
 static void line_bytes_follow_mtu(void)
 {
 	EXPECT_TRUE(rec_line_data_bytes(0) == 192);
@@ -346,18 +277,6 @@ static void temp_lines(void)
 	EXPECT_STR(b, "temp imu -12.3 C, chip 10.0 C");
 }
 
-static void rec_fits_partition(void)
-{
-	const uint32_t part = 0xf00000;
-	const uint32_t most = (part - REC_HEADER_SIZE) / REC_SAMPLE_SIZE;
-
-	EXPECT_TRUE(rec_fits(0, part));
-	EXPECT_TRUE(rec_fits(most, part));
-	EXPECT_TRUE(!rec_fits(most + 1, part));
-	EXPECT_TRUE(!rec_fits(UINT32_MAX, part)); /* no wrap-around */
-	EXPECT_TRUE(!rec_fits(0, REC_HEADER_SIZE - 1));
-}
-
 static void damaged_status_line(void)
 {
 	char b[128];
@@ -365,7 +284,6 @@ static void damaged_status_line(void)
 
 	rec_format_status(b, sizeof b, &s, NULL);
 	EXPECT_STR(b, "rec: stored (incomplete), 0 samples, 104 Hz, damaged, erase needed");
-	EXPECT_TRUE(!rec_autostart_ok(&s));
 }
 
 static void pool_parses_5_to_100_one_decimal(void)
@@ -1856,7 +1774,6 @@ static void v2_header_round_trip(void)
 	const struct rec_header_v2 h = {.rate_hz = 104, .samples = 21840, .start_ms = 1000,
 					.stop_ms = 211000, .number = 70000, .part = 59};
 	struct rec_header_v2 got = {0};
-	struct rec_header v1;
 	uint8_t b[64];
 
 	rec_header_encode_v2(b, &h);
@@ -1868,7 +1785,6 @@ static void v2_header_round_trip(void)
 	EXPECT_TRUE(rec_header_decode_v2(b, &got));
 	EXPECT_TRUE(got.rate_hz == 104 && got.samples == 21840 && got.start_ms == 1000 &&
 		    got.stop_ms == 211000 && got.number == 70000 && got.part == 59);
-	EXPECT_TRUE(!rec_header_decode(b, &v1)); /* not a format-1 header */
 	b[REC_DOWNLOADED_OFFSET] = REC_DOWNLOADED_MARK; /* outside the CRC */
 	EXPECT_TRUE(rec_header_decode_v2(b, &got));
 	b[24] ^= 1; /* the part is inside the CRC */
@@ -1878,18 +1794,36 @@ static void v2_header_round_trip(void)
 	EXPECT_TRUE(!rec_header_decode_v2(b, &got));
 }
 
-static void v1_header_still_decodes(void)
+/* A format-1 header (magic, version 1, rate, samples, start, stop, CRC of 0..19), by hand. */
+static void v1_header(uint8_t b[64], uint16_t rate, uint32_t samples)
 {
-	const struct rec_header h = {.rate_hz = 52, .samples = 99, .start_ms = 5, .stop_ms = 1905};
-	struct rec_header got;
+	uint32_t crc;
+
+	memset(b, 0xFF, 64);
+	memcpy(b, "REC1", 4);
+	b[4] = 1, b[5] = 0;
+	b[6] = rate & 0xFF, b[7] = rate >> 8;
+	memset(b + 8, 0, 12);
+	memcpy(b + 8, &samples, 4); /* the host is little-endian, as the board */
+	crc = rec_crc32(b, 20);
+	memcpy(b + 20, &crc, 4);
+}
+
+static void v1_header_is_free(void)
+{
 	struct rec_header_v2 got2;
+	struct rec_block_info i;
 	uint8_t b[64];
 
-	rec_header_encode(b, &h);
-	EXPECT_TRUE(b[4] == 1);
-	EXPECT_TRUE(rec_header_decode(b, &got) && got.samples == 99 && got.rate_hz == 52);
+	v1_header(b, 52, 99);
 	EXPECT_TRUE(!rec_header_decode_v2(b, &got2));
 	EXPECT_TRUE(!rec_header_start_decode_v2(b, NULL, NULL, NULL));
+	/* Older firmware's recording: a free block, to be erased when used. */
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 0);
+	memset(b + 8, 0xFF, 56); /* format 1 cut off: start bytes only */
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 0);
+	b[REC_DOWNLOADED_OFFSET] = REC_DOWNLOADED_MARK;
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && !i.downloaded);
 }
 
 static void v2_start_bytes(void)
@@ -1964,15 +1898,6 @@ static void block_decode_kinds(void)
 	memset(b, 0, 4);
 	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 11);
 
-	rec_header_encode(b, &(struct rec_header){.rate_hz = 104, .samples = 5000, .stop_ms = 48000});
-	EXPECT_TRUE(!rec_block_decode(b, &i));
-	EXPECT_TRUE(i.kind == RB_V1 && i.complete && i.number == 0 && i.samples == 5000 &&
-		    i.rate_hz == 104 && i.stop_ms == 48000);
-	memset(b + 8, 0xFF, sizeof b - 8); /* format 1 cut off */
-	EXPECT_TRUE(rec_block_decode(b, &i) && i.kind == RB_V1 && !i.complete && i.rate_hz == 104);
-	memset(b, 0, 4);
-	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 0);
-
 	for (int k = 0; k < 64; k++) { /* old sample data */
 		b[k] = (uint8_t)(k * 37 + 5);
 	}
@@ -2006,7 +1931,7 @@ static void blocks_scattered(void)
 	b[0] = part(5, 0, 1040, true, true);
 	EXPECT_TRUE(rec_blocks_recordings(b, r, 4) == 2);
 	EXPECT_TRUE(r[0].number == 3 && r[1].number == 5);
-	EXPECT_TRUE(r[0].state == REC_STORED && !r[0].v1 && !r[0].downloaded);
+	EXPECT_TRUE(r[0].state == REC_STORED && !r[0].downloaded);
 	EXPECT_TRUE(r[0].samples == 2 * 21840 + 100 && r[0].rate_hz == 104);
 	EXPECT_TRUE(r[0].blocks == 3 && r[0].readable == 3);
 	EXPECT_TRUE(r[0].block[0] == 10 && r[0].block[1] == 2 && r[0].block[2] == 40);
@@ -2069,49 +1994,6 @@ static void blocks_cut_off_last_part(void)
 	b[3] = (struct rec_block_info){0};
 	b[20] = part(4, 0, 77, false, false);
 	EXPECT_TRUE(rec_blocks_find(b, 4, &r) && r.state == REC_INCOMPLETE && r.samples == 77);
-}
-
-static void blocks_v1_recording(void)
-{
-	struct rec_block_info b[REC_BLOCKS] = {0};
-	struct rec_summary r[3];
-	uint32_t del = 0;
-
-	/* 21841 samples: 64 + 262092 bytes, two blocks; block 1 holds sample data. */
-	b[0] = (struct rec_block_info){.kind = RB_V1, .complete = true, .samples = 21841,
-				       .rate_hz = 104, .start_ms = 0, .stop_ms = 210000};
-	b[1] = part(9, 0, 10, true, false); /* inside the span: ignored */
-	b[5] = part(1, 0, 10, true, false);
-	EXPECT_TRUE(rec_blocks_recordings(b, r, 3) == 2);
-	EXPECT_TRUE(r[0].number == 0 && r[0].v1 && r[0].state == REC_STORED &&
-		    r[0].samples == 21841 && r[0].blocks == 2 && r[0].readable == 2 &&
-		    r[0].block[0] == 0 && r[0].block[1] == 1 && r[0].duration_ms == 210000 &&
-		    !r[0].downloaded);
-	EXPECT_TRUE(r[1].number == 1);
-	EXPECT_TRUE(rec_blocks_free(b) == 57);
-	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == 2 && del == REC_NO_DELETE);
-	EXPECT_TRUE(rec_blocks_next_number(b) == 2); /* the ignored part's 9 is not counted */
-	/* Exactly one block. */
-	b[0].samples = 21840;
-	EXPECT_TRUE(rec_blocks_find(b, 0, &r[2]) && r[2].blocks == 1);
-	/* Cut off: covers up to the first erased sample. */
-	b[0] = (struct rec_block_info){.kind = RB_V1, .samples = 3 * 21840, .rate_hz = 52};
-	EXPECT_TRUE(rec_blocks_find(b, 0, &r[2]) && r[2].state == REC_INCOMPLETE &&
-		    r[2].blocks == 3 && r[2].samples == 3 * 21840 && r[2].rate_hz == 52);
-	/* Downloaded: reusable as a whole. */
-	b[0].downloaded = true;
-	EXPECT_TRUE(rec_blocks_free(b) == 59);
-	/* Longer than the partition (made before it shrank): the 60 blocks, incomplete. */
-	b[0] = (struct rec_block_info){.kind = RB_V1, .complete = true, .samples = 2000000,
-				       .rate_hz = 104};
-	EXPECT_TRUE(rec_blocks_find(b, 0, &r[2]) && r[2].state == REC_INCOMPLETE &&
-		    r[2].blocks == 60 && r[2].samples == (60u * 0x40000u - 64u) / 12u);
-	EXPECT_TRUE(rec_blocks_recordings(b, r, 3) == 1); /* recording 1's block is inside */
-	/* A format-1 header anywhere but block 0 is not a recording. */
-	b[0] = (struct rec_block_info){0};
-	b[7] = (struct rec_block_info){.kind = RB_V1, .complete = true, .samples = 50, .rate_hz = 104};
-	b[1] = b[5] = (struct rec_block_info){0};
-	EXPECT_TRUE(rec_blocks_recordings(b, r, 3) == 0 && rec_blocks_free(b) == 60);
 }
 
 static void blocks_choose(void)
@@ -2177,6 +2059,166 @@ static void blocks_numbering(void)
 	EXPECT_TRUE(rec_blocks_next_number(b) == 10);
 	b[30] = (struct rec_block_info){0}; /* erased since */
 	EXPECT_TRUE(rec_blocks_next_number(b) == 8);
+	/* Never past REC_NUMBER_MAX (a corrupt header): the lowest number not carried. */
+	b[30] = part(REC_NUMBER_MAX - 1, 0, 10, true, false);
+	EXPECT_TRUE(rec_blocks_next_number(b) == REC_NUMBER_MAX);
+	b[30] = part(REC_NUMBER_MAX, 0, 10, true, false);
+	EXPECT_TRUE(rec_blocks_next_number(b) == 1);
+	b[0] = part(1, 0, 10, true, false);
+	b[1] = (struct rec_block_info){.kind = RB_FREE, .number = 2}; /* deleted 2 */
+	EXPECT_TRUE(rec_blocks_next_number(b) == 4); /* 3 is held */
+	/* What the start bytes can carry: REC_NUMBER_MAX is a number, 0xFFFFFFFF is not. */
+	{
+		uint8_t h[64];
+
+		rec_header_start_encode_v2(h, 104, REC_NUMBER_MAX, 0);
+		EXPECT_TRUE(rec_header_start_decode_v2(h, NULL, NULL, NULL));
+	}
+}
+
+struct fake_block {
+	uint32_t written;   /* samples written by this recording */
+	uint32_t erased_to; /* block offset erased up to (whole sectors) */
+	uint32_t reads;
+};
+
+/* Beyond erased_to: an older recording's data (never erased-looking). */
+static bool fake_erased(void *ctx, uint32_t i)
+{
+	struct fake_block *f = ctx;
+	uint32_t at = REC_HEADER_SIZE + i * REC_SAMPLE_SIZE;
+
+	f->reads++;
+	return i >= f->written && at + REC_SAMPLE_SIZE <= f->erased_to;
+}
+
+static void cut_off_part_count(void)
+{
+	struct fake_block f;
+	bool all_ok = true;
+
+	/* Every count a writer can leave: data, then a whole sector erased past it, then older
+	 * data to the block's end.
+	 */
+	for (uint32_t n = 0; n <= REC_BLOCK_SAMPLES; n += (n < 400 ? 1 : 97)) {
+		f = (struct fake_block){.written = n,
+					.erased_to = rec_blocks_erase_to(n * REC_SAMPLE_SIZE)};
+		if (rec_blocks_count_written(fake_erased, &f) != n || f.reads > 80) {
+			all_ok = false;
+		}
+	}
+	EXPECT_TRUE(all_ok);
+	f = (struct fake_block){.written = REC_BLOCK_SAMPLES, .erased_to = REC_BLOCK_SIZE};
+	EXPECT_TRUE(rec_blocks_count_written(fake_erased, &f) == REC_BLOCK_SAMPLES);
+	f = (struct fake_block){.written = 0, .erased_to = 0x2000}; /* start bytes only */
+	EXPECT_TRUE(rec_blocks_count_written(fake_erased, &f) == 0);
+
+	/* Rounded down to a whole ring half of the recording's data, then whole samples. */
+	EXPECT_TRUE(rec_blocks_cut_samples(0, 0) == 0);
+	EXPECT_TRUE(rec_blocks_cut_samples(0, 341) == 0);	   /* 4092 bytes */
+	EXPECT_TRUE(rec_blocks_cut_samples(0, 342) == 341);   /* 4104: one half, 4096 */
+	EXPECT_TRUE(rec_blocks_cut_samples(0, 683) == 682);   /* 8196: 8192 */
+	/* Part 1 starts at 262080 = 63 x 4096 + 4032: its first half ends 64 bytes in. */
+	EXPECT_TRUE(rec_blocks_cut_samples(1, 5) == 0);	 /* 262140: before 262144, nothing */
+	EXPECT_TRUE(rec_blocks_cut_samples(1, 6) == 5);	 /* 262152: 262144, 64 bytes */
+	EXPECT_TRUE(rec_blocks_cut_samples(1, 341) == 5);	 /* 266172: still 262144 */
+	EXPECT_TRUE(rec_blocks_cut_samples(1, 347) == 346); /* 266244: 266240, 4160 bytes */
+	/* Part 2 starts at 524160 = 127 x 4096 + 3968. */
+	EXPECT_TRUE(rec_blocks_cut_samples(2, 0) == 0);
+	EXPECT_TRUE(rec_blocks_cut_samples(2, 10) == 0);	 /* 524280: before 524288 */
+	EXPECT_TRUE(rec_blocks_cut_samples(2, 11) == 10);	 /* 524292: 524288, 128 bytes */
+	/* A full part: rounded too (at most a half less), unless it ends on a half. */
+	EXPECT_TRUE(rec_blocks_cut_samples(0, REC_BLOCK_SAMPLES) == 258048 / 12);
+	EXPECT_TRUE(rec_blocks_cut_samples(0, 99999) == 258048 / 12);
+	EXPECT_TRUE(rec_blocks_cut_samples(59, REC_BLOCK_SAMPLES) <= REC_BLOCK_SAMPLES);
+}
+
+/* The writer at 60 joins from every alignment: halves of 4 KB of data, the current block
+ * erased a sector past the data, the next block chosen and erased ahead. Checks the order and
+ * the erases per pass.
+ */
+static void writer_join_ahead(void)
+{
+	const uint32_t D = REC_BLOCK_DATA_BYTES;
+	uint32_t tail = 0, part = 0, erased = REC_SECTOR * 2; /* start: header + first sector */
+	uint32_t choose_pass = 0, erase_pass = 0, pass = 0, joins = 0;
+	bool chosen = false, next_erased = false, ok = true, choose_ok = true, order_ok = true;
+	uint32_t most_erases = 0, most_join_erases = 0;
+
+	while (part < 60) {
+		uint32_t end = tail + REC_RING_HALF, erases = 0, left;
+		bool join = end > (part + 1) * D;
+
+		pass++;
+		if (join) {
+			uint32_t in_new = end - (part + 1) * D;
+
+			/* The old block's tail needs nothing new erased. */
+			if (rec_blocks_erase_to(D) > erased) {
+				ok = false;
+			}
+			if (!chosen || !next_erased || choose_pass >= pass - 1 ||
+			    erase_pass != pass - 1) {
+				order_ok = false;
+			}
+			part++;
+			joins++;
+			erased = REC_SECTOR;
+			erases += (rec_blocks_erase_to(in_new) - erased) / REC_SECTOR;
+			erased = rec_blocks_erase_to(in_new);
+			chosen = next_erased = false;
+			if (erases > most_join_erases) {
+				most_join_erases = erases;
+			}
+		} else {
+			uint32_t to = rec_blocks_erase_to(end - part * D);
+
+			if (to > erased) {
+				erases += (to - erased) / REC_SECTOR;
+				erased = to;
+			}
+		}
+		tail = end;
+		left = (part + 1) * D - tail;
+		switch (rec_blocks_ahead(left, chosen, next_erased)) {
+		case RA_CHOOSE:
+			chosen = true;
+			choose_pass = pass;
+			/* The ring (2 halves past tail) has not reached the block's end. */
+			if (left < 2 * REC_RING_HALF) {
+				choose_ok = false;
+			}
+			break;
+		case RA_ERASE:
+			next_erased = true;
+			erase_pass = pass;
+			erases++;
+			break;
+		default:
+			break;
+		}
+		if (!join && erases > most_erases) {
+			most_erases = erases;
+		}
+	}
+	EXPECT_TRUE(ok && order_ok && choose_ok);
+	EXPECT_TRUE(joins == 60);
+	EXPECT_TRUE(most_erases == 1);	   /* one 4 KB erase per pass */
+	EXPECT_TRUE(most_join_erases <= 2); /* the new block's 2nd sector, its 3rd at worst */
+	/* No look-ahead far from the end. */
+	EXPECT_TRUE(rec_blocks_ahead(D, false, false) == RA_NONE);
+	EXPECT_TRUE(rec_blocks_ahead(REC_CHOOSE_AHEAD, false, false) == RA_NONE);
+	EXPECT_TRUE(rec_blocks_ahead(REC_CHOOSE_AHEAD - 1, false, false) == RA_CHOOSE);
+	EXPECT_TRUE(rec_blocks_ahead(REC_RING_HALF, true, false) == RA_NONE);
+	EXPECT_TRUE(rec_blocks_ahead(REC_RING_HALF - 1, true, false) == RA_ERASE);
+	EXPECT_TRUE(rec_blocks_ahead(0, true, true) == RA_NONE);
+	EXPECT_TRUE(rec_blocks_erase_to(0) == 0x2000 && rec_blocks_erase_to(4032) == 0x2000 &&
+		    rec_blocks_erase_to(4033) == 0x3000 && rec_blocks_erase_to(D) == 0x40000);
+}
+
+static void block_info_is_small(void)
+{
+	EXPECT_TRUE(sizeof(struct rec_block_info) <= 24);
 }
 
 static void blocks_addr_across_edge(void)
@@ -2198,12 +2240,6 @@ static void blocks_addr_across_edge(void)
 	EXPECT_TRUE(rec_blocks_addr(&r, full + 1199, &a, &c) && a == 2 * 0x40000 + 64 + 1199 &&
 		    c == 1);
 	EXPECT_TRUE(!rec_blocks_addr(&r, full + 1200, &a, &c));
-	/* The format-1 recording runs on across blocks. */
-	b[0] = (struct rec_block_info){.kind = RB_V1, .complete = true, .samples = 30000,
-				       .rate_hz = 104};
-	EXPECT_TRUE(rec_blocks_find(b, 0, &r));
-	EXPECT_TRUE(rec_blocks_addr(&r, 300000, &a, &c) && a == 64 + 300000 && c == 60000);
-	EXPECT_TRUE(!rec_blocks_addr(&r, 360000, &a, &c));
 }
 
 static void rec_list_lines(void)
@@ -2314,10 +2350,6 @@ int main(void)
 	rest_parses_10_to_25_one_decimal();
 	rest_line();
 	clock_factor_from_a_long_recording_only();
-	header_round_trip_and_corruption();
-	partial_header_gives_rate();
-	downloaded_mark_survives_in_header();
-	autostart_only_when_nothing_is_lost();
 	line_bytes_follow_mtu();
 	data_line_format();
 	status_lines();
@@ -2349,7 +2381,6 @@ int main(void)
 	clock_lines();
 	clock_parses_unix_seconds();
 	temp_lines();
-	rec_fits_partition();
 	damaged_status_line();
 	report_time_lines();
 	report_list_lines();
@@ -2370,15 +2401,17 @@ int main(void)
 	wake_usr_press_rules();
 	wake_arm_retry_lines();
 	v2_header_round_trip();
-	v1_header_still_decodes();
+	v1_header_is_free();
 	v2_start_bytes();
 	block_decode_kinds();
 	blocks_scattered();
 	blocks_missing_part();
 	blocks_cut_off_last_part();
-	blocks_v1_recording();
 	blocks_choose();
 	blocks_numbering();
+	cut_off_part_count();
+	writer_join_ahead();
+	block_info_is_small();
 	blocks_addr_across_edge();
 	rec_list_lines();
 	status_line_with_free();

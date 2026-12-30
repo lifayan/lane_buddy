@@ -1,9 +1,14 @@
-/* Shell command:  rec | rec info          status line
+/* Shell command:  rec | rec info          status line of the running or newest recording,
+ *                                          with ", free <n> of 60 blocks"
+ *                 rec list                 "rec item <number>: ..." per recording, oldest
+ *                                          first, then "rec list end <count>, free <n> of 60
+ *                                          blocks"
  *                 rec start [104|52] [force]
  *                 rec stop
- *                 rec read <offset> <len>  "rec data <offset> <base64> <crc32>" lines, then
- *                                          "rec end <offset> <len>"
- *                 rec erase
+ *                 rec read [<number>] <offset> <len>
+ *                                          "rec data <offset> <base64> <crc32>" lines, then
+ *                                          "rec end <offset> <len>" (no number: the newest)
+ *                 rec erase [<number>|all] (no number: the newest)
  *                 rec live <from>          "rec live <first> <base64> <crc32>": the newest
  *                                          samples from index <from>, at most 32, while
  *                                          recording, for a live chart
@@ -41,18 +46,25 @@ static bool from_ble(const struct shell *sh)
 static void print_status(const struct shell *sh, bool with_link)
 {
 	struct rec_status s;
-	char line[128];
+	char line[160];
 	char link[40];
 	bool has_link = with_link && from_ble(sh) && ble_link_describe(link, sizeof link) > 0;
 
 	rec_get_status(&s);
-	rec_format_status(line, sizeof line, &s, has_link ? link : NULL);
+	rec_format_status_free(line, sizeof line, &s, rec_free_blocks(), REC_BLOCKS,
+			       has_link ? link : NULL);
 	shell_print(sh, "%s", line);
 }
 
 static int reply_error(const struct shell *sh, const char *reason)
 {
 	shell_print(sh, "rec: error, %s", reason);
+	return -EINVAL;
+}
+
+static int no_recording(const struct shell *sh, uint32_t number)
+{
+	shell_print(sh, "rec: error, no recording %u", (unsigned int)number);
 	return -EINVAL;
 }
 
@@ -109,8 +121,8 @@ static int cmd_start(const struct shell *sh, size_t argc, char **argv)
 		return reply_error(sh, "rate must be 104 or 52");
 	case -EBUSY:
 		return reply_error(sh, "already recording");
-	case -EEXIST:
-		return reply_error(sh, "recording not downloaded (rec start force)");
+	case -ENOSPC:
+		return reply_error(sh, "storage full (rec start force)");
 	case -ENODEV:
 		return reply_error(sh, "imu not ready");
 	default:
@@ -186,8 +198,11 @@ static int read_out(const struct shell *sh, struct bt_conn *conn, char *line, si
 	return 0;
 }
 
-/* rec read's lines to conn (NULL: through the shell), each line sized to fit the link. */
-static int read_lines(const struct shell *sh, struct bt_conn *conn, uint32_t offset, uint32_t len)
+/* rec read's lines of a recording to conn (NULL: through the shell), each line sized to fit
+ * the link.
+ */
+static int read_lines(const struct shell *sh, struct bt_conn *conn, uint32_t number,
+		      uint32_t offset, uint32_t len)
 {
 	const size_t per_line = rec_line_data_bytes(conn != NULL ? bt_gatt_get_mtu(conn) : 0);
 	uint8_t data[192];
@@ -198,7 +213,8 @@ static int read_lines(const struct shell *sh, struct bt_conn *conn, uint32_t off
 	BUILD_ASSERT(sizeof(line) > 30 + 4 * sizeof(data) / 3, "line buffer too small");
 
 	while (done < len) {
-		n = rec_read(offset + done, data, MIN(MIN(per_line, sizeof data), len - done));
+		n = rec_read_n(number, offset + done, data,
+			       MIN(MIN(per_line, sizeof data), len - done));
 		if (n == -EINVAL && done > 0) {
 			break; /* reached the end of the recording */
 		}
@@ -207,6 +223,9 @@ static int read_lines(const struct shell *sh, struct bt_conn *conn, uint32_t off
 		}
 		if (n == -EINVAL) {
 			return reply_error(sh, "offset past end");
+		}
+		if (n == -ENOENT) {
+			return no_recording(sh, number);
 		}
 		if (n <= 0) {
 			return reply_error(sh, "flash read error");
@@ -227,20 +246,29 @@ static int read_lines(const struct shell *sh, struct bt_conn *conn, uint32_t off
 static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 {
 	struct bt_conn *conn;
-	uint32_t offset, len;
+	uint32_t number, offset, len;
 	int err;
-
-	ARG_UNUSED(argc);
 
 	if (!rec_present()) {
 		return reply_error(sh, "not on this board");
 	}
-	if (!parse_u32(argv[1], &offset) || !parse_u32(argv[2], &len)) {
-		return reply_error(sh, "usage: rec read <offset> <len>");
+	if ((argc == 4 && !parse_u32(argv[1], &number)) ||
+	    !parse_u32(argv[argc - 2], &offset) || !parse_u32(argv[argc - 1], &len)) {
+		return reply_error(sh, "usage: rec read [<number>] <offset> <len>");
+	}
+	if (argc == 3) {
+		/* The newest, the same one for every line of this read. */
+		err = rec_newest(&number);
+		if (err == -ENOENT) {
+			return reply_error(sh, "offset past end"); /* nothing stored: as before */
+		}
+		if (err != 0) {
+			return reply_error(sh, "flash read error");
+		}
 	}
 	/* Held for the whole read, so a disconnect midway only makes the sends fail. */
 	conn = from_ble(sh) ? ble_link_conn() : NULL;
-	err = read_lines(sh, conn, offset, len);
+	err = read_lines(sh, conn, number, offset, len);
 	if (conn != NULL) {
 		bt_conn_unref(conn);
 	}
@@ -279,15 +307,24 @@ static int cmd_live(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_erase(const struct shell *sh, size_t argc, char **argv)
 {
+	uint32_t number = 0;
 	int err;
-
-	ARG_UNUSED(argc);
-	ARG_UNUSED(argv);
 
 	if (!rec_present()) {
 		return reply_error(sh, "not on this board");
 	}
-	err = rec_erase();
+	if (argc == 1) {
+		err = rec_erase();
+	} else if (strcmp(argv[1], "all") == 0) {
+		err = rec_erase_all();
+	} else if (parse_u32(argv[1], &number)) {
+		err = rec_erase_n(number);
+	} else {
+		return reply_error(sh, "usage: rec erase [<number>|all]");
+	}
+	if (err == -ENOENT) {
+		return no_recording(sh, number);
+	}
 	if (err == -EBUSY) {
 		return reply_error(sh, "busy: recording");
 	}
@@ -298,14 +335,48 @@ static int cmd_erase(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_list(const struct shell *sh, size_t argc, char **argv)
+{
+	struct rec_summary r;
+	char line[128];
+	uint32_t free_blocks = 0;
+	int count = 0;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	if (!rec_present()) {
+		return reply_error(sh, "not on this board");
+	}
+	/* One recording per call, printed with no lock held. Recordings started or deleted
+	 * meanwhile can shift the list by one; the end line has the count at its end.
+	 */
+	for (int i = 0;; i++) {
+		count = rec_list(i, &r, &free_blocks);
+		if (count < 0) {
+			return reply_error(sh, "flash read error");
+		}
+		if (i >= count) {
+			break;
+		}
+		rec_format_item(line, sizeof line, &r);
+		shell_print(sh, "%s", line);
+	}
+	rec_format_list_end(line, sizeof line, (uint32_t)count, free_blocks);
+	shell_print(sh, "%s", line);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(rec_cmds,
 	SHELL_CMD_ARG(info, NULL, "Recording status", cmd_info, 1, 0),
 	SHELL_CMD_ARG(start, NULL, "Start recording: start [104|52] [force]", cmd_start, 1, 2),
 	SHELL_CMD_ARG(stop, NULL, "Stop recording", cmd_stop, 1, 0),
-	SHELL_CMD_ARG(read, NULL, "Read sample data: read <offset> <len>", cmd_read, 3, 0),
-	SHELL_CMD_ARG(erase, NULL, "Delete the recording", cmd_erase, 1, 0),
+	SHELL_CMD_ARG(list, NULL, "List the recordings", cmd_list, 1, 0),
+	SHELL_CMD_ARG(read, NULL, "Read sample data: read [<number>] <offset> <len>", cmd_read, 3,
+		      1),
+	SHELL_CMD_ARG(erase, NULL, "Delete a recording: erase [<number>|all]", cmd_erase, 1, 1),
 	SHELL_CMD_ARG(live, NULL, "Newest samples while recording: live <from>", cmd_live, 2, 0),
 	SHELL_SUBCMD_SET_END);
 
-SHELL_CMD_ARG_REGISTER(rec, &rec_cmds, "Motion recorder: rec [info|start|stop|read|erase|live]",
+SHELL_CMD_ARG_REGISTER(rec, &rec_cmds, "Motion recorder: rec [info|list|start|stop|read|erase|live]",
 		       cmd_info, 1, 0);

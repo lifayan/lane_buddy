@@ -82,33 +82,6 @@ bool rec_sample_is_erased(const uint8_t s[REC_SAMPLE_SIZE])
 	return true;
 }
 
-void rec_header_encode(uint8_t out[REC_HEADER_SIZE], const struct rec_header *h)
-{
-	put_u32(out, REC_MAGIC);
-	put_u16(out + 4, REC_FORMAT_VERSION);
-	put_u16(out + 6, h->rate_hz);
-	put_u32(out + 8, h->samples);
-	put_u32(out + 12, h->start_ms);
-	put_u32(out + 16, h->stop_ms);
-	put_u32(out + 20, rec_crc32(out, 20));
-	for (int i = 24; i < REC_HEADER_SIZE; i++) {
-		out[i] = 0xFF;
-	}
-}
-
-bool rec_header_decode(const uint8_t in[REC_HEADER_SIZE], struct rec_header *h)
-{
-	if (get_u32(in) != REC_MAGIC || get_u16(in + 4) != REC_FORMAT_VERSION ||
-	    get_u32(in + 20) != rec_crc32(in, 20)) {
-		return false;
-	}
-	h->rate_hz = get_u16(in + 6);
-	h->samples = get_u32(in + 8);
-	h->start_ms = get_u32(in + 12);
-	h->stop_ms = get_u32(in + 16);
-	return true;
-}
-
 void rec_header_encode_v2(uint8_t out[REC_HEADER_SIZE], const struct rec_header_v2 *h)
 {
 	put_u32(out, REC_MAGIC);
@@ -172,39 +145,6 @@ bool rec_header_start_decode_v2(const uint8_t in[REC_HEADER_SIZE], uint16_t *rat
 		*part = in[24];
 	}
 	return true;
-}
-
-uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE])
-{
-	if (get_u32(in) != REC_MAGIC || get_u16(in + 4) != REC_FORMAT_VERSION) {
-		return 0;
-	}
-	return get_u16(in + 6);
-}
-
-bool rec_fits(uint32_t samples, uint32_t part_size)
-{
-	/* By division, so a nonsense count cannot wrap round. */
-	return part_size >= REC_HEADER_SIZE &&
-	       samples <= (part_size - REC_HEADER_SIZE) / REC_SAMPLE_SIZE;
-}
-
-bool rec_header_downloaded(const uint8_t in[REC_HEADER_SIZE])
-{
-	return rec_header_rate(in) != 0 && in[REC_DOWNLOADED_OFFSET] == REC_DOWNLOADED_MARK;
-}
-
-bool rec_autostart_ok(const struct rec_status *s)
-{
-	switch (s->state) {
-	case REC_IDLE:
-		return true;
-	case REC_STORED:
-	case REC_INCOMPLETE:
-		return s->downloaded;
-	default:
-		return false;
-	}
 }
 
 size_t rec_line_data_bytes(uint16_t att_mtu)
