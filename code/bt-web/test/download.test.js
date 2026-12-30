@@ -68,3 +68,20 @@ test('download_reports_board_error', async () => {
   const sh = { async command() { return ['rec: error, recording in progress']; } };
   await assert.rejects(downloadAll(sh, 100, () => {}), /recording in progress/);
 });
+
+test('download_reads_a_numbered_recording', async () => {
+  const data = dataOf(5000);
+  const sent = [];
+  const inner = fakeShell(data);
+  const sh = {
+    async command(text, isDone) {
+      sent.push(text);
+      const [, , n, o, l] = text.split(' ');
+      assert.equal(n, '8');
+      return inner.command(`rec read ${o} ${l}`, isDone);
+    },
+  };
+  const got = await downloadAll(sh, 5000, () => {}, 8);
+  assert.deepEqual(sent, ['rec read 8 0 4096', 'rec read 8 4096 904']);
+  assert.deepEqual(Buffer.from(got), Buffer.from(data));
+});

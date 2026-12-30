@@ -1,4 +1,4 @@
-// Pulls the whole recording in checked 4 KiB blocks with `rec read <offset> 4096`.
+// Pulls a whole recording in checked 4 KiB blocks with `rec read [<number>] <offset> 4096`.
 import { parseDataLine, parseError } from './protocol.js';
 
 export const BLOCK = 4096;
@@ -8,8 +8,9 @@ const END = /rec end (\d+) (\d+)$/;
 /** True for the line that finishes a `rec read` reply. */
 export const isReadDone = (line) => END.test(line.trim()) || parseError(line) !== null;
 
-async function readBlock(shell, offset, want) {
-  const lines = await shell.command(`rec read ${offset} ${want}`, isReadDone);
+async function readBlock(shell, offset, want, number) {
+  const which = number === null ? '' : `${number} `;
+  const lines = await shell.command(`rec read ${which}${offset} ${want}`, isReadDone);
   const got = new Uint8Array(want);
   let n = 0;
   for (const line of lines) {
@@ -37,8 +38,9 @@ async function readBlock(shell, offset, want) {
 /** All totalBytes of sample data as a Uint8Array. shell.command(text, isDone) resolves to the
  *  reply lines up to the one isDone accepts. A failing block is asked for again, up to 3 times;
  *  after that, or on a transport error, rejects with 'download failed at offset <n>: <reason>'.
- *  onProgress gets the fraction done, 0..1. */
-export async function downloadAll(shell, totalBytes, onProgress) {
+ *  onProgress gets the fraction done, 0..1. number picks a recording (firmware with `rec list`);
+ *  null reads the newest, as older firmware does. */
+export async function downloadAll(shell, totalBytes, onProgress, number = null) {
   const out = new Uint8Array(totalBytes);
   let offset = 0;
   while (offset < totalBytes) {
@@ -47,7 +49,7 @@ export async function downloadAll(shell, totalBytes, onProgress) {
     let reason = '';
     for (let attempt = 1; attempt <= TRIES && block === null; attempt++) {
       try {
-        block = await readBlock(shell, offset, want);
+        block = await readBlock(shell, offset, want, number);
       } catch (e) {
         reason = e.message;
         if (/disconnect|not connected|GATT/i.test(reason)) break; // the link is gone: no retry

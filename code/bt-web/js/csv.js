@@ -5,13 +5,13 @@ const KEYS = {
   board: 'board', label: 'label', rate_hz: 'rateHz', samples: 'samples', duration_s: 'durationS', firmware: 'firmware',
 };
 
-/** A download's file name: board, the label if any (e.g. "left wrist", a swimmer's name), and the
- *  UTC time, e.g. XIAO-F89D_left-wrist_2026-12-20T05-01-47.csv. Characters that some filesystems
- *  refuse, and spaces, become "-". */
-export function fileName(board, label, at = new Date()) {
+/** A download's file name: board, the label if any (e.g. "left wrist", a swimmer's name), the
+ *  recording's number if given, and the UTC time, e.g. XIAO-F89D_left-wrist_r8_2026-12-20T05-01-47.csv.
+ *  Characters that some filesystems refuse, and spaces, become "-". */
+export function fileName(board, label, at = new Date(), number = null) {
   const stamp = at.toISOString().replace(/\..*$/, '').replace(/:/g, '-');
   const safe = (label ?? '').trim().replace(/[\s\\/:*?"<>|]+/g, '-').replace(/^-+|-+$/g, '');
-  return `${[board, safe, stamp].filter(Boolean).join('_')}.csv`;
+  return `${[board, safe, number !== null ? `r${number}` : '', stamp].filter(Boolean).join('_')}.csv`;
 }
 
 /** meta {board, label?, rateHz, samples, durationS, firmware}; samples a Float32Array of 6-value rows.

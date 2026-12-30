@@ -3,6 +3,7 @@
 import { BoardLink } from './ble.js';
 import { BoardSession } from './board.js';
 import { ReportsView } from './report-view.js';
+import { isStorageFull, startAllPrompt } from './rec-list.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -143,8 +144,9 @@ async function connect() {
   await session.connect();
 }
 
-/** Starts every connected board that is not recording, all at once. A board holding a recording
- *  that was not downloaded is asked about once, for all such boards together. */
+/** Starts every connected board that is not recording, all at once. Boards whose storage is full
+ *  (on older firmware: whose recording was not downloaded) are asked about once, together, naming
+ *  the recording each would delete. */
 async function startAll() {
   const targets = connected().filter((s) => !s.recording && !s.busy);
   if (!targets.length) return;
@@ -154,16 +156,15 @@ async function startAll() {
   const send = (list, force) => Promise.all(list.map((s) => s.sendStart(force).catch((e) => e.message)));
   try {
     let errs = await send(targets, false);
-    const held = targets.filter((s, i) => errs[i] && /not downloaded/.test(errs[i]));
+    const held = targets.filter((s, i) => isStorageFull(errs[i]));
     if (held.length) {
-      const names = held.map((s) => s.title).join(', ');
-      const again = confirm(`${names} ${held.length === 1 ? 'has a recording that was' : 'have recordings that were'} ` +
-        'not downloaded. Record over and start anyway?\n\nCancel starts only the other boards.');
+      const victims = await Promise.all(held.map((s) => s.forceVictim()));
+      const again = confirm(startAllPrompt(held.map((s, i) => ({ title: s.title, victim: victims[i] }))));
       if (again) {
         const forced = await send(held, true);
         errs = errs.map((e, i) => (held.includes(targets[i]) ? forced[held.indexOf(targets[i])] : e));
       } else {
-        held.forEach((s) => s.showError('Not started: its last recording was not downloaded.'));
+        held.forEach((s) => s.showError(s.recList ? 'Not started: storage full.' : 'Not started: its last recording was not downloaded.'));
         errs = errs.map((e, i) => (held.includes(targets[i]) ? null : e));
       }
     }

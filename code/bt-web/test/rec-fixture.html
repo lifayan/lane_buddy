@@ -1,0 +1,80 @@
+<!doctype html>
+<!-- Dev only, not linked from the page: the real index.html with pretend boards, to look at a
+     card's list of recordings without a board. Serve code/bt-web (python3 serve.py 8005) and open
+     /test/rec-fixture.html. Board a has three recordings, the newest one running; b is full,
+     with nothing downloaded; c is older firmware without `rec list` (one recording).
+     ?only=a shows one card. Download and Delete answer as a board would. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recordings fixture · lanebuddy (dev)</title>
+  <base href="../">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<script type="module">
+  const page = await (await fetch('index.html')).text();
+  document.body.innerHTML = new DOMParser().parseFromString(page, 'text/html').body.innerHTML;
+  await import('./js/tabs.js');
+  const { ReportsView } = await import('./js/report-view.js');
+  const { BoardSession } = await import('./js/board.js');
+
+  const BOARDS = {
+    a: {
+      name: 'XIAO-7D74', label: 'head', free: 46,
+      info: 'rec: recording, 79040 samples, 760.0 s, max 1310400 samples, free 46 of 60 blocks, link 2M, MTU 247, 15 ms',
+      list: [
+        'rec item 7: stored, 26208 samples, 104 Hz, 252.0 s, downloaded no, blocks 2',
+        'rec item 8: stored, 233584 samples, 104 Hz, 2246.0 s, downloaded yes, blocks 11',
+        'rec item 9: recording, 79040 samples, 104 Hz, 760.0 s, downloaded no, blocks 4',
+      ],
+    },
+    b: {
+      name: 'XIAO-F89D', label: 'left wrist', free: 0,
+      info: 'rec: stored, 655200 samples, 104 Hz, 6300.0 s, downloaded no, free 0 of 60 blocks, link 2M, MTU 247, 30 ms',
+      list: [
+        'rec item 3: stored, 655200 samples, 104 Hz, 6300.0 s, downloaded no, blocks 30',
+        'rec item 4: stored (incomplete), 650000 samples, 104 Hz, 6250.0 s, downloaded no, blocks 30',
+      ],
+    },
+    c: {
+      name: 'SWIM-0002', label: '', old: true,
+      info: 'rec: stored, 8632 samples, 104 Hz, 83.0 s, downloaded no, link 2M, MTU 247, 30 ms',
+    },
+  };
+  const params = new URLSearchParams(location.search);
+  const only = params.get('only');
+
+  const fakeLink = (id, b) => ({
+    name: b.name, device: { id }, connected: true,
+    onLine() {}, onDisconnect() {}, disconnect() {}, send: async () => {},
+    async command(text) {
+      if (text === 'label') return [`label ${b.label || 'none'}`];
+      if (text === 'rec info') return [b.info];
+      if (text === 'rec list') {
+        if (b.old) return ['rec: wrong parameter count'];
+        return [...b.list, `rec list end ${b.list.length}, free ${b.free} of 60 blocks`];
+      }
+      if (text.startsWith('rec live')) return ['rec: error, not recording'];
+      if (text === 'temp') return ['temp imu 24.1 C, chip 25.0 C'];
+      if (text === 'report list') return ['report end 0 reports, 256 free'];
+      if (text.startsWith('swim')) return ['swim: command not found'];
+      return ['rec: error, not in this fixture'];
+    },
+  });
+
+  const host = { rate: () => 104, log() {}, changed() {}, remove() {}, reports: new ReportsView() };
+  const cards = document.getElementById('cards');
+  for (const [id, b] of Object.entries(BOARDS)) {
+    if (only && id !== only) continue;
+    const s = new BoardSession(fakeLink(id, b), host);
+    s.adoptLabel(b.label);
+    s.syncPoll = () => {}; // no 1 s poll or live charts in the fixture
+    cards.append(s.card);
+    await s.refresh();
+    await s.readList();
+  }
+</script>
+</body>
+</html>
