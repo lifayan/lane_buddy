@@ -172,9 +172,9 @@ recording, named with its number).
 
 ### Upgrading a board
 
-A board holding a format-1 recording (one header at the start of the flash) shows it as recording 0,
-which takes the blocks its length covers. Nothing is lost on upgrade. Recording 0 is freed like any
-other once it is downloaded or deleted.
+The old single recording is not kept (Ryan, 2026-12-30: "no need to keep the old record, it is still
+debugging"). Any block whose header is not a valid version-2 part is free and gets erased when it is
+used, the same as a deleted block.
 
 ## Known limits
 
