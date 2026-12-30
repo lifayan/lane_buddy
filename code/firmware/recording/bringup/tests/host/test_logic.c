@@ -8,6 +8,7 @@
 #include "imu_math.h"
 #include "ble_name.h"
 #include "rec_format.h"
+#include "rec_blocks.h"
 #include "swim_cfg.h"
 #include "label_text.h"
 #include "report_store.h"
@@ -1848,6 +1849,450 @@ static void wake_start_lines(void)
 	EXPECT_STR(b, "power: started by a shake, not checked (gyro not answering)");
 }
 
+/* ---- Several recordings in 256 KB blocks (rec_blocks.h) and format-2 headers. ---- */
+
+static void v2_header_round_trip(void)
+{
+	const struct rec_header_v2 h = {.rate_hz = 104, .samples = 21840, .start_ms = 1000,
+					.stop_ms = 211000, .number = 70000, .part = 59};
+	struct rec_header_v2 got = {0};
+	struct rec_header v1;
+	uint8_t b[64];
+
+	rec_header_encode_v2(b, &h);
+	EXPECT_TRUE(b[0] == 'R' && b[1] == 'E' && b[2] == 'C' && b[3] == '1');
+	EXPECT_TRUE(b[4] == 2 && b[5] == 0);
+	EXPECT_TRUE(b[20] == 0x70 && b[21] == 0x11 && b[22] == 0x01 && b[23] == 0); /* 70000 */
+	EXPECT_TRUE(b[24] == 59);
+	EXPECT_TRUE(b[29] == 0xFF && b[REC_DOWNLOADED_OFFSET] == 0xFF && b[63] == 0xFF);
+	EXPECT_TRUE(rec_header_decode_v2(b, &got));
+	EXPECT_TRUE(got.rate_hz == 104 && got.samples == 21840 && got.start_ms == 1000 &&
+		    got.stop_ms == 211000 && got.number == 70000 && got.part == 59);
+	EXPECT_TRUE(!rec_header_decode(b, &v1)); /* not a format-1 header */
+	b[REC_DOWNLOADED_OFFSET] = REC_DOWNLOADED_MARK; /* outside the CRC */
+	EXPECT_TRUE(rec_header_decode_v2(b, &got));
+	b[24] ^= 1; /* the part is inside the CRC */
+	EXPECT_TRUE(!rec_header_decode_v2(b, &got));
+	b[24] ^= 1;
+	b[21] ^= 1; /* so is the number */
+	EXPECT_TRUE(!rec_header_decode_v2(b, &got));
+}
+
+static void v1_header_still_decodes(void)
+{
+	const struct rec_header h = {.rate_hz = 52, .samples = 99, .start_ms = 5, .stop_ms = 1905};
+	struct rec_header got;
+	struct rec_header_v2 got2;
+	uint8_t b[64];
+
+	rec_header_encode(b, &h);
+	EXPECT_TRUE(b[4] == 1);
+	EXPECT_TRUE(rec_header_decode(b, &got) && got.samples == 99 && got.rate_hz == 52);
+	EXPECT_TRUE(!rec_header_decode_v2(b, &got2));
+	EXPECT_TRUE(!rec_header_start_decode_v2(b, NULL, NULL, NULL));
+}
+
+static void v2_start_bytes(void)
+{
+	const struct rec_header_v2 h = {.rate_hz = 52, .samples = 7, .start_ms = 10, .stop_ms = 20,
+					.number = 12, .part = 3};
+	struct rec_header_v2 got;
+	uint8_t s[64], f[64];
+	uint16_t rate = 0;
+	uint32_t number = 0;
+	uint8_t part = 0;
+	bool and_ok = true;
+
+	rec_header_start_encode_v2(s, 52, 12, 3);
+	EXPECT_TRUE(s[0] == 'R' && s[4] == 2 && s[6] == 52 && s[20] == 12 && s[24] == 3);
+	for (int i = 8; i < 20; i++) {
+		EXPECT_TRUE(s[i] == 0xFF);
+	}
+	for (int i = REC_HEADER_START_BYTES_V2; i < 64; i++) {
+		EXPECT_TRUE(s[i] == 0xFF);
+	}
+	EXPECT_TRUE(!rec_header_decode_v2(s, &got)); /* no CRC yet: in progress or cut off */
+	EXPECT_TRUE(rec_header_start_decode_v2(s, &rate, &number, &part));
+	EXPECT_TRUE(rate == 52 && number == 12 && part == 3);
+	/* The finished header programs over the start bytes: it only clears bits. */
+	rec_header_encode_v2(f, &h);
+	for (int i = 0; i < 64; i++) {
+		if ((s[i] & f[i]) != f[i]) {
+			and_ok = false;
+		}
+	}
+	EXPECT_TRUE(and_ok);
+	EXPECT_TRUE(rec_header_start_decode_v2(f, &rate, &number, &part) && number == 12);
+	/* Not start bytes: erased, deleted, number 0 or erased, part over 59. */
+	memset(s, 0xFF, sizeof s);
+	EXPECT_TRUE(!rec_header_start_decode_v2(s, NULL, NULL, NULL));
+	rec_header_start_encode_v2(s, 104, 12, 3);
+	memset(s, 0, 4);
+	EXPECT_TRUE(!rec_header_start_decode_v2(s, NULL, NULL, NULL));
+	rec_header_start_encode_v2(s, 104, 0, 3);
+	EXPECT_TRUE(!rec_header_start_decode_v2(s, NULL, NULL, NULL));
+	rec_header_start_encode_v2(s, 104, 0xFFFFFFFFu, 3);
+	EXPECT_TRUE(!rec_header_start_decode_v2(s, NULL, NULL, NULL));
+	rec_header_start_encode_v2(s, 104, 1, 60);
+	EXPECT_TRUE(!rec_header_start_decode_v2(s, NULL, NULL, NULL));
+}
+
+static void block_decode_kinds(void)
+{
+	struct rec_block_info i;
+	uint8_t b[64];
+	const struct rec_header_v2 h = {.rate_hz = 104, .samples = 21840, .start_ms = 100,
+					.stop_ms = 210100, .number = 9, .part = 2};
+
+	memset(b, 0xFF, sizeof b);
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 0);
+
+	rec_header_encode_v2(b, &h);
+	EXPECT_TRUE(!rec_block_decode(b, &i));
+	EXPECT_TRUE(i.kind == RB_PART && i.complete && !i.downloaded && !i.recording);
+	EXPECT_TRUE(i.number == 9 && i.part == 2 && i.samples == 21840 && i.rate_hz == 104 &&
+		    i.start_ms == 100 && i.stop_ms == 210100);
+	b[REC_DOWNLOADED_OFFSET] = REC_DOWNLOADED_MARK;
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.downloaded);
+	memset(b, 0, 4); /* deleted: the number still counts */
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 9);
+
+	rec_header_start_encode_v2(b, 52, 11, 0); /* in progress or cut off */
+	EXPECT_TRUE(rec_block_decode(b, &i));
+	EXPECT_TRUE(i.kind == RB_PART && !i.complete && i.number == 11 && i.part == 0 &&
+		    i.samples == 0 && i.rate_hz == 52);
+	memset(b, 0, 4);
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 11);
+
+	rec_header_encode(b, &(struct rec_header){.rate_hz = 104, .samples = 5000, .stop_ms = 48000});
+	EXPECT_TRUE(!rec_block_decode(b, &i));
+	EXPECT_TRUE(i.kind == RB_V1 && i.complete && i.number == 0 && i.samples == 5000 &&
+		    i.rate_hz == 104 && i.stop_ms == 48000);
+	memset(b + 8, 0xFF, sizeof b - 8); /* format 1 cut off */
+	EXPECT_TRUE(rec_block_decode(b, &i) && i.kind == RB_V1 && !i.complete && i.rate_hz == 104);
+	memset(b, 0, 4);
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 0);
+
+	for (int k = 0; k < 64; k++) { /* old sample data */
+		b[k] = (uint8_t)(k * 37 + 5);
+	}
+	EXPECT_TRUE(!rec_block_decode(b, &i) && i.kind == RB_FREE && i.number == 0);
+}
+
+/* A complete, full part, or the last one with n samples (complete or not). */
+static struct rec_block_info part(uint32_t number, uint8_t p, uint32_t n, bool complete,
+				  bool downloaded)
+{
+	return (struct rec_block_info){.kind = RB_PART,
+				       .number = number,
+				       .part = p,
+				       .complete = complete,
+				       .downloaded = downloaded,
+				       .samples = n,
+				       .rate_hz = 104,
+				       .start_ms = complete ? 1000u + p * 210000u : 0,
+				       .stop_ms = complete ? 1000u + p * 210000u + n * 1000u / 104u
+							   : 0};
+}
+
+static void blocks_scattered(void)
+{
+	struct rec_block_info b[REC_BLOCKS] = {0};
+	struct rec_summary r[4];
+
+	b[10] = part(3, 0, REC_BLOCK_SAMPLES, true, false);
+	b[2] = part(3, 1, REC_BLOCK_SAMPLES, true, false);
+	b[40] = part(3, 2, 100, true, false);
+	b[0] = part(5, 0, 1040, true, true);
+	EXPECT_TRUE(rec_blocks_recordings(b, r, 4) == 2);
+	EXPECT_TRUE(r[0].number == 3 && r[1].number == 5);
+	EXPECT_TRUE(r[0].state == REC_STORED && !r[0].v1 && !r[0].downloaded);
+	EXPECT_TRUE(r[0].samples == 2 * 21840 + 100 && r[0].rate_hz == 104);
+	EXPECT_TRUE(r[0].blocks == 3 && r[0].readable == 3);
+	EXPECT_TRUE(r[0].block[0] == 10 && r[0].block[1] == 2 && r[0].block[2] == 40);
+	EXPECT_TRUE(r[0].duration_ms == b[40].stop_ms - b[10].start_ms);
+	EXPECT_TRUE(r[1].state == REC_STORED && r[1].downloaded && r[1].samples == 1040 &&
+		    r[1].blocks == 1 && r[1].block[0] == 0 && r[1].duration_ms == 10000);
+	/* Only max are written, the count is all of them. */
+	EXPECT_TRUE(rec_blocks_recordings(b, r, 1) == 2 && r[0].number == 3);
+	EXPECT_TRUE(rec_blocks_nth(b, 1, &r[2]) && r[2].number == 5);
+	EXPECT_TRUE(!rec_blocks_nth(b, 2, &r[2]));
+	EXPECT_TRUE(rec_blocks_find(b, 3, &r[3]) && r[3].samples == 2 * 21840 + 100);
+	EXPECT_TRUE(!rec_blocks_find(b, 4, &r[3]));
+	/* Downloaded only when every part carries the mark. */
+	b[10].downloaded = b[40].downloaded = true;
+	EXPECT_TRUE(rec_blocks_find(b, 3, &r[3]) && !r[3].downloaded);
+	b[2].downloaded = true;
+	EXPECT_TRUE(rec_blocks_find(b, 3, &r[3]) && r[3].downloaded);
+}
+
+static void blocks_missing_part(void)
+{
+	struct rec_block_info b[REC_BLOCKS] = {0};
+	struct rec_summary r;
+
+	b[5] = part(7, 0, REC_BLOCK_SAMPLES, true, false);
+	b[6] = part(7, 1, REC_BLOCK_SAMPLES, true, false);
+	b[1] = part(7, 3, 400, true, false);
+	EXPECT_TRUE(rec_blocks_find(b, 7, &r));
+	EXPECT_TRUE(r.state == REC_INCOMPLETE && r.samples == 2 * 21840);
+	EXPECT_TRUE(r.blocks == 3 && r.readable == 2);
+	EXPECT_TRUE(r.block[0] == 5 && r.block[1] == 6 && r.block[2] == 1);
+	EXPECT_TRUE(r.duration_ms == 2u * 21840u * 1000u / 104u);
+	/* Part 0 missing: nothing readable, still listed. */
+	b[5] = (struct rec_block_info){0};
+	EXPECT_TRUE(rec_blocks_find(b, 7, &r) && r.state == REC_INCOMPLETE && r.samples == 0 &&
+		    r.readable == 0 && r.blocks == 2 && r.rate_hz == 104);
+	/* A short part before the next one: readable up to its end. */
+	b[5] = part(7, 0, 300, true, false);
+	b[1] = (struct rec_block_info){0};
+	EXPECT_TRUE(rec_blocks_find(b, 7, &r) && r.state == REC_INCOMPLETE && r.samples == 300 &&
+		    r.readable == 1 && r.blocks == 2);
+}
+
+static void blocks_cut_off_last_part(void)
+{
+	struct rec_block_info b[REC_BLOCKS] = {0};
+	struct rec_summary r;
+
+	b[20] = part(4, 0, REC_BLOCK_SAMPLES, true, false);
+	b[3] = part(4, 1, 500, false, false); /* the caller counted 500 samples */
+	EXPECT_TRUE(rec_blocks_find(b, 4, &r));
+	EXPECT_TRUE(r.state == REC_INCOMPLETE && r.samples == 21840 + 500 && r.readable == 2 &&
+		    r.blocks == 2 && r.block[0] == 20 && r.block[1] == 3);
+	EXPECT_TRUE(r.duration_ms == 22340u * 1000u / 104u);
+	/* The same blocks while it runs. */
+	b[3].recording = true;
+	EXPECT_TRUE(rec_blocks_find(b, 4, &r) && r.state == REC_RECORDING &&
+		    r.samples == 21840 + 500);
+	/* A recording cut off in its first part. */
+	b[3] = (struct rec_block_info){0};
+	b[20] = part(4, 0, 77, false, false);
+	EXPECT_TRUE(rec_blocks_find(b, 4, &r) && r.state == REC_INCOMPLETE && r.samples == 77);
+}
+
+static void blocks_v1_recording(void)
+{
+	struct rec_block_info b[REC_BLOCKS] = {0};
+	struct rec_summary r[3];
+	uint32_t del = 0;
+
+	/* 21841 samples: 64 + 262092 bytes, two blocks; block 1 holds sample data. */
+	b[0] = (struct rec_block_info){.kind = RB_V1, .complete = true, .samples = 21841,
+				       .rate_hz = 104, .start_ms = 0, .stop_ms = 210000};
+	b[1] = part(9, 0, 10, true, false); /* inside the span: ignored */
+	b[5] = part(1, 0, 10, true, false);
+	EXPECT_TRUE(rec_blocks_recordings(b, r, 3) == 2);
+	EXPECT_TRUE(r[0].number == 0 && r[0].v1 && r[0].state == REC_STORED &&
+		    r[0].samples == 21841 && r[0].blocks == 2 && r[0].readable == 2 &&
+		    r[0].block[0] == 0 && r[0].block[1] == 1 && r[0].duration_ms == 210000 &&
+		    !r[0].downloaded);
+	EXPECT_TRUE(r[1].number == 1);
+	EXPECT_TRUE(rec_blocks_free(b) == 57);
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == 2 && del == REC_NO_DELETE);
+	EXPECT_TRUE(rec_blocks_next_number(b) == 2); /* the ignored part's 9 is not counted */
+	/* Exactly one block. */
+	b[0].samples = 21840;
+	EXPECT_TRUE(rec_blocks_find(b, 0, &r[2]) && r[2].blocks == 1);
+	/* Cut off: covers up to the first erased sample. */
+	b[0] = (struct rec_block_info){.kind = RB_V1, .samples = 3 * 21840, .rate_hz = 52};
+	EXPECT_TRUE(rec_blocks_find(b, 0, &r[2]) && r[2].state == REC_INCOMPLETE &&
+		    r[2].blocks == 3 && r[2].samples == 3 * 21840 && r[2].rate_hz == 52);
+	/* Downloaded: reusable as a whole. */
+	b[0].downloaded = true;
+	EXPECT_TRUE(rec_blocks_free(b) == 59);
+	/* Longer than the partition (made before it shrank): the 60 blocks, incomplete. */
+	b[0] = (struct rec_block_info){.kind = RB_V1, .complete = true, .samples = 2000000,
+				       .rate_hz = 104};
+	EXPECT_TRUE(rec_blocks_find(b, 0, &r[2]) && r[2].state == REC_INCOMPLETE &&
+		    r[2].blocks == 60 && r[2].samples == (60u * 0x40000u - 64u) / 12u);
+	EXPECT_TRUE(rec_blocks_recordings(b, r, 3) == 1); /* recording 1's block is inside */
+	/* A format-1 header anywhere but block 0 is not a recording. */
+	b[0] = (struct rec_block_info){0};
+	b[7] = (struct rec_block_info){.kind = RB_V1, .complete = true, .samples = 50, .rate_hz = 104};
+	b[1] = b[5] = (struct rec_block_info){0};
+	EXPECT_TRUE(rec_blocks_recordings(b, r, 3) == 0 && rec_blocks_free(b) == 60);
+}
+
+static void blocks_choose(void)
+{
+	struct rec_block_info b[REC_BLOCKS] = {0};
+	uint32_t del = 0;
+
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == 0 && del == REC_NO_DELETE);
+	EXPECT_TRUE(rec_blocks_free(b) == 60);
+	b[0] = part(1, 0, 10, true, false);
+	b[1] = (struct rec_block_info){.kind = RB_FREE, .number = 6}; /* deleted */
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == 1 && del == REC_NO_DELETE);
+
+	/* Full: 1 (not downloaded) in 0..19, 2 (downloaded) in 20..39 and 50, 3 (downloaded) in
+	 * 40..49 and 51..59.
+	 */
+	for (int i = 0; i < 20; i++) {
+		b[i] = part(1, (uint8_t)i, REC_BLOCK_SAMPLES, true, false);
+	}
+	for (int i = 20; i < 40; i++) {
+		b[i] = part(2, (uint8_t)(i - 20), REC_BLOCK_SAMPLES, true, true);
+	}
+	b[50] = part(2, 20, 5, true, true);
+	for (int i = 40; i < 50; i++) {
+		b[i] = part(3, (uint8_t)(i - 40), REC_BLOCK_SAMPLES, true, true);
+	}
+	for (int i = 51; i < 60; i++) {
+		b[i] = part(3, (uint8_t)(i - 41), REC_BLOCK_SAMPLES, true, true);
+	}
+	EXPECT_TRUE(rec_blocks_free(b) == 40);
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == 20 && del == 2);
+	/* 2 not fully marked: the next oldest downloaded one. */
+	b[50].downloaded = false;
+	EXPECT_TRUE(rec_blocks_free(b) == 19);
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == 40 && del == 3);
+	/* Nothing downloaded: none, unless forced, which takes the oldest. */
+	for (int i = 40; i < 60; i++) {
+		b[i].downloaded = false;
+	}
+	del = 0;
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == -ENOSPC);
+	EXPECT_TRUE(rec_blocks_free(b) == 0);
+	EXPECT_TRUE(rec_blocks_choose(b, true, &del) == 0 && del == 1);
+	/* The running recording is never taken, even by force or when marked downloaded. */
+	for (int i = 0; i < 60; i++) {
+		b[i] = part(1, (uint8_t)i, REC_BLOCK_SAMPLES, true, true);
+	}
+	b[59] = part(1, 59, 9000, false, true);
+	b[59].recording = true;
+	EXPECT_TRUE(rec_blocks_free(b) == 0);
+	EXPECT_TRUE(rec_blocks_choose(b, true, &del) == -ENOSPC);
+}
+
+static void blocks_numbering(void)
+{
+	struct rec_block_info b[REC_BLOCKS] = {0};
+
+	EXPECT_TRUE(rec_blocks_next_number(b) == 1);
+	b[4] = part(3, 0, 10, true, false);
+	b[9] = part(7, 0, 10, false, false);
+	EXPECT_TRUE(rec_blocks_next_number(b) == 8);
+	b[30] = (struct rec_block_info){.kind = RB_FREE, .number = 9}; /* deleted 9 */
+	EXPECT_TRUE(rec_blocks_next_number(b) == 10);
+	b[30] = (struct rec_block_info){0}; /* erased since */
+	EXPECT_TRUE(rec_blocks_next_number(b) == 8);
+}
+
+static void blocks_addr_across_edge(void)
+{
+	struct rec_block_info b[REC_BLOCKS] = {0};
+	struct rec_summary r;
+	uint32_t a = 0, c = 0;
+	const uint32_t full = REC_BLOCK_DATA_BYTES;
+
+	EXPECT_TRUE(full == 262080 && REC_BLOCK_SAMPLES == 21840);
+	b[10] = part(2, 0, REC_BLOCK_SAMPLES, true, false);
+	b[2] = part(2, 1, 100, true, false);
+	EXPECT_TRUE(rec_blocks_find(b, 2, &r));
+	EXPECT_TRUE(rec_blocks_addr(&r, 0, &a, &c) && a == 10 * 0x40000 + 64 && c == full);
+	EXPECT_TRUE(rec_blocks_addr(&r, full - 12, &a, &c) && a == 10 * 0x40000 + 64 + full - 12 &&
+		    c == 12);
+	EXPECT_TRUE(a + c == 11 * 0x40000); /* the block's end */
+	EXPECT_TRUE(rec_blocks_addr(&r, full, &a, &c) && a == 2 * 0x40000 + 64 && c == 1200);
+	EXPECT_TRUE(rec_blocks_addr(&r, full + 1199, &a, &c) && a == 2 * 0x40000 + 64 + 1199 &&
+		    c == 1);
+	EXPECT_TRUE(!rec_blocks_addr(&r, full + 1200, &a, &c));
+	/* The format-1 recording runs on across blocks. */
+	b[0] = (struct rec_block_info){.kind = RB_V1, .complete = true, .samples = 30000,
+				       .rate_hz = 104};
+	EXPECT_TRUE(rec_blocks_find(b, 0, &r));
+	EXPECT_TRUE(rec_blocks_addr(&r, 300000, &a, &c) && a == 64 + 300000 && c == 60000);
+	EXPECT_TRUE(!rec_blocks_addr(&r, 360000, &a, &c));
+}
+
+static void rec_list_lines(void)
+{
+	char b[160];
+	struct rec_summary r = {.number = 8, .state = REC_STORED, .samples = 389376,
+				.rate_hz = 104, .duration_ms = 3744030, .downloaded = true,
+				.blocks = 18};
+
+	rec_format_item(b, sizeof b, &r);
+	EXPECT_STR(b, "rec item 8: stored, 389376 samples, 104 Hz, 3744.0 s, downloaded yes, "
+		      "blocks 18");
+	r = (struct rec_summary){.number = 0, .state = REC_INCOMPLETE, .samples = 812,
+				 .rate_hz = 52, .duration_ms = 15615, .blocks = 1};
+	rec_format_item(b, sizeof b, &r);
+	EXPECT_STR(b, "rec item 0: stored (incomplete), 812 samples, 52 Hz, 15.6 s, downloaded no, "
+		      "blocks 1");
+	r = (struct rec_summary){.number = 9, .state = REC_RECORDING, .samples = 1234,
+				 .rate_hz = 104, .duration_ms = 11865, .blocks = 1};
+	rec_format_item(b, sizeof b, &r);
+	EXPECT_STR(b, "rec item 9: recording, 1234 samples, 104 Hz, 11.9 s, downloaded no, blocks 1");
+	EXPECT_TRUE(rec_format_item(b, 10, &r) > 10 && strlen(b) == 9);
+	rec_format_list_end(b, sizeof b, 3, 42);
+	EXPECT_STR(b, "rec list end 3, free 42 of 60 blocks");
+	rec_format_list_end(b, sizeof b, 0, 60);
+	EXPECT_STR(b, "rec list end 0, free 60 of 60 blocks");
+}
+
+static void status_line_with_free(void)
+{
+	char b[160];
+	struct rec_status s = {.state = REC_STORED, .samples = 100, .rate_hz = 52,
+			       .duration_ms = 1900, .dropped = 3, .downloaded = true};
+
+	rec_format_status_free(b, sizeof b, &s, 57, 60, "2M, MTU 247, 30 ms");
+	EXPECT_STR(b, "rec: stored, 100 samples, 52 Hz, 1.9 s, downloaded yes, dropped 3, "
+		      "free 57 of 60 blocks, link 2M, MTU 247, 30 ms");
+	s = (struct rec_status){.state = REC_IDLE};
+	rec_format_status_free(b, sizeof b, &s, 60, 60, NULL);
+	EXPECT_STR(b, "rec: idle, 0 samples, free 60 of 60 blocks");
+	/* The old line is unchanged. */
+	rec_format_status(b, sizeof b, &s, NULL);
+	EXPECT_STR(b, "rec: idle, 0 samples");
+}
+
+static bool still_n(struct rec_still *s, int n, const float a[3], const float g[3],
+		    uint16_t minutes)
+{
+	bool r = false;
+
+	for (int i = 0; i < n; i++) {
+		r = rec_still_feed(s, a, g, 104, minutes);
+	}
+	return r;
+}
+
+static void still_detector(void)
+{
+	struct rec_still s;
+	const float flat[3] = {0.1f, -0.2f, 9.75f}, rest[3] = {0.05f, 0.1f, -0.2f};
+	const float tilted[3] = {6.9f, 0, 6.9f}; /* |a| 9.76: still, any way up */
+	const float moving_g[3] = {0, 0.31f, 0}, heavy[3] = {0, 0, 10.4f}, light[3] = {0, 0, 9.2f};
+	const int one_min = 60 * 104;
+
+	rec_still_reset(&s);
+	EXPECT_TRUE(!still_n(&s, one_min - 1, flat, rest, 1));
+	EXPECT_TRUE(rec_still_feed(&s, tilted, rest, 104, 1)); /* the 6240th */
+	EXPECT_TRUE(rec_still_feed(&s, flat, rest, 104, 1));  /* stays true */
+	/* One movement starts the count again. */
+	EXPECT_TRUE(!rec_still_feed(&s, flat, moving_g, 104, 1));
+	EXPECT_TRUE(!still_n(&s, one_min - 1, flat, rest, 1));
+	EXPECT_TRUE(rec_still_feed(&s, flat, rest, 104, 1));
+	EXPECT_TRUE(!rec_still_feed(&s, heavy, rest, 104, 1));
+	EXPECT_TRUE(!still_n(&s, 100, flat, rest, 1));
+	EXPECT_TRUE(!rec_still_feed(&s, light, rest, 104, 1));
+	/* Reset starts over. */
+	still_n(&s, one_min, flat, rest, 1);
+	rec_still_reset(&s);
+	EXPECT_TRUE(!rec_still_feed(&s, flat, rest, 104, 1));
+	/* Ten minutes. */
+	rec_still_reset(&s);
+	EXPECT_TRUE(!still_n(&s, 10 * one_min - 1, flat, rest, 10));
+	EXPECT_TRUE(rec_still_feed(&s, flat, rest, 104, 10));
+	/* 0 minutes: never. */
+	rec_still_reset(&s);
+	EXPECT_TRUE(!still_n(&s, 20 * one_min, flat, rest, 0));
+	EXPECT_TRUE(!rec_still_feed(&s, flat, rest, 0, 1));
+}
+
 int main(void)
 {
 	label_is_trimmed_and_kept_byte_for_byte();
@@ -1924,6 +2369,20 @@ int main(void)
 	wake_start_lines();
 	wake_usr_press_rules();
 	wake_arm_retry_lines();
+	v2_header_round_trip();
+	v1_header_still_decodes();
+	v2_start_bytes();
+	block_decode_kinds();
+	blocks_scattered();
+	blocks_missing_part();
+	blocks_cut_off_last_part();
+	blocks_v1_recording();
+	blocks_choose();
+	blocks_numbering();
+	blocks_addr_across_edge();
+	rec_list_lines();
+	status_line_with_free();
+	still_detector();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);

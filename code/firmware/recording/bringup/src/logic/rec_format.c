@@ -109,6 +109,71 @@ bool rec_header_decode(const uint8_t in[REC_HEADER_SIZE], struct rec_header *h)
 	return true;
 }
 
+void rec_header_encode_v2(uint8_t out[REC_HEADER_SIZE], const struct rec_header_v2 *h)
+{
+	put_u32(out, REC_MAGIC);
+	put_u16(out + 4, REC_FORMAT_VERSION_2);
+	put_u16(out + 6, h->rate_hz);
+	put_u32(out + 8, h->samples);
+	put_u32(out + 12, h->start_ms);
+	put_u32(out + 16, h->stop_ms);
+	put_u32(out + 20, h->number);
+	out[24] = h->part;
+	put_u32(out + 25, rec_crc32(out, 25));
+	for (int i = 29; i < REC_HEADER_SIZE; i++) {
+		out[i] = 0xFF;
+	}
+}
+
+bool rec_header_decode_v2(const uint8_t in[REC_HEADER_SIZE], struct rec_header_v2 *h)
+{
+	if (!rec_header_start_decode_v2(in, NULL, NULL, NULL) ||
+	    get_u32(in + 25) != rec_crc32(in, 25)) {
+		return false;
+	}
+	h->rate_hz = get_u16(in + 6);
+	h->samples = get_u32(in + 8);
+	h->start_ms = get_u32(in + 12);
+	h->stop_ms = get_u32(in + 16);
+	h->number = get_u32(in + 20);
+	h->part = in[24];
+	return true;
+}
+
+void rec_header_start_encode_v2(uint8_t out[REC_HEADER_SIZE], uint16_t rate_hz, uint32_t number,
+				uint8_t part)
+{
+	for (int i = 0; i < REC_HEADER_SIZE; i++) {
+		out[i] = 0xFF;
+	}
+	put_u32(out, REC_MAGIC);
+	put_u16(out + 4, REC_FORMAT_VERSION_2);
+	put_u16(out + 6, rate_hz);
+	put_u32(out + 20, number);
+	out[24] = part;
+}
+
+bool rec_header_start_decode_v2(const uint8_t in[REC_HEADER_SIZE], uint16_t *rate_hz,
+				uint32_t *number, uint8_t *part)
+{
+	uint32_t n = get_u32(in + 20);
+
+	if (get_u32(in) != REC_MAGIC || get_u16(in + 4) != REC_FORMAT_VERSION_2 || n == 0 ||
+	    n == UINT32_MAX || in[24] > 59) {
+		return false;
+	}
+	if (rate_hz != NULL) {
+		*rate_hz = get_u16(in + 6);
+	}
+	if (number != NULL) {
+		*number = n;
+	}
+	if (part != NULL) {
+		*part = in[24];
+	}
+	return true;
+}
+
 uint16_t rec_header_rate(const uint8_t in[REC_HEADER_SIZE])
 {
 	if (get_u32(in) != REC_MAGIC || get_u16(in + 4) != REC_FORMAT_VERSION) {
@@ -222,7 +287,8 @@ static void append(char *out, size_t cap, size_t *pos, const char *fmt, ...)
 	}
 }
 
-int rec_format_status(char *out, size_t cap, const struct rec_status *s, const char *link)
+static int format_status(char *out, size_t cap, const struct rec_status *s,
+			 const uint32_t *free_blocks, uint32_t total_blocks, const char *link)
 {
 	size_t pos = 0;
 	uint32_t tenths = s->duration_ms / 100 + (s->duration_ms % 100 >= 50 ? 1 : 0);
@@ -265,8 +331,24 @@ int rec_format_status(char *out, size_t cap, const struct rec_status *s, const c
 	if (s->dropped > 0) {
 		append(out, cap, &pos, ", dropped %" PRIu32, s->dropped);
 	}
+	if (free_blocks != NULL) {
+		append(out, cap, &pos, ", free %" PRIu32 " of %" PRIu32 " blocks", *free_blocks,
+		       total_blocks);
+	}
 	if (link != NULL) {
 		append(out, cap, &pos, ", link %s", link);
 	}
 	return (int)pos;
 }
+
+int rec_format_status(char *out, size_t cap, const struct rec_status *s, const char *link)
+{
+	return format_status(out, cap, s, NULL, 0, link);
+}
+
+int rec_format_status_free(char *out, size_t cap, const struct rec_status *s,
+			   uint32_t free_blocks, uint32_t total_blocks, const char *link)
+{
+	return format_status(out, cap, s, &free_blocks, total_blocks, link);
+}
+
