@@ -232,6 +232,8 @@ class BoardReports(
     fun delete(number: Int): Job? = task { shell ->
         if (!guard("Could not delete the report") { deleteReport(shell, number) }) return@task
         if (_state.value.opened?.info?.number == number) close()
+        // a reload offered for it goes too, also when the list cannot be read again
+        _state.update { s -> if (s.changed == number) s.copy(changed = null) else s }
         reload(shell, "Report $number deleted; could not reload the list")
     }
 

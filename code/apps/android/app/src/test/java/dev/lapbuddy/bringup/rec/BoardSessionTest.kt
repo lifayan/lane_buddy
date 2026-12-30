@@ -668,6 +668,22 @@ class BoardSessionTest {
     }
 
     @Test
+    fun a_deleted_report_leaves_no_reload_offer_even_when_the_list_cannot_be_read() {
+        val replies = saved()
+        replies["report show 7"] = listOf("report: error, report changed, run report show again")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            assertEquals(7, s.reports.value.changed)
+            replies["report delete 7"] = listOf("report 7 deleted")
+            replies["report list"] = listOf("report: error, flash error (-5)")
+            s.deleteReport(7)!!.join()
+            assertEquals("Report 7 deleted; could not reload the list: flash error (-5).", s.reports.value.error)
+            assertNull(s.reports.value.changed)
+        }
+    }
+
+    @Test
     fun a_reread_error_that_arrives_after_back_is_not_shown_on_the_list() {
         val replies = saved()
         replies["report pool 7 25"] = listOf("report 7 pool 25 m")
