@@ -7,7 +7,8 @@ usage: python rec_download.py (--serial PORT | --ble NAME) -o FILE.bin [--record
 
 The board keeps several numbered recordings; `rec list` names them. With no option the newest
 is downloaded to FILE. --recording N downloads recording N to FILE. --all downloads each one
-to its own file, <FILE without extension>_r<N><extension>. Firmware without `rec list` holds
+to its own file, <FILE without extension>_r<N><extension>; at the first failure it stops and
+says which recording failed, which files are saved and which were not attempted. Firmware without `rec list` holds
 one recording: it is downloaded as before, and both options are refused.
 
 Sends `rec read <N> <offset> 4096` for each block. Checks every
@@ -307,10 +308,21 @@ def run(shell, output, number=None, every=False):
                              "download it without --recording/--all")
         save(output, *download(shell, None, single_size(shell)))
         return
-    for item in pick(items, number, every):
+    chosen = pick(items, number, every)
+    saved = []
+    for k, item in enumerate(chosen):
         print(f"# recording {item.number}: {item.state}, {item.samples} samples", file=sys.stderr)
         path = output_path(output, item.number) if every else output
-        save(path, *download(shell, item.number, item.samples * SAMPLE_SIZE))
+        try:
+            save(path, *download(shell, item.number, item.samples * SAMPLE_SIZE))
+        except (Exception, SystemExit) as e:  # a disconnect raises serial's or bleak's own
+            if not every:
+                raise
+            left = ", ".join(str(i.number) for i in chosen[k + 1 :])
+            raise SystemExit(f"\nrecording {item.number} failed: {str(e) or type(e).__name__}\n"
+                             f"saved: {', '.join(saved) or 'none'}\n"
+                             f"not attempted: {left or 'none'}") from e
+        saved.append(path)
 
 
 def main():
@@ -331,7 +343,10 @@ def main():
         try:
             run(shell, args.output, args.recording, args.all)
         finally:
-            shell.close()
+            try:
+                shell.close()
+            except Exception as e:  # must not replace the download's own message
+                print(f"# disconnect: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

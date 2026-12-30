@@ -127,6 +127,75 @@ class Picking(unittest.TestCase):
             self.assertEqual(rd.pick(self.ITEMS + [empty], every=True), self.ITEMS)
 
 
+class FailingShell(FakeShell):
+    """Reads of recording `bad` fail: a wrong CRC `times` times, or `exc` raised on send."""
+
+    def __init__(self, recs, bad, times=rd.TRIES, exc=None):
+        super().__init__(recs)
+        self.bad, self.times, self.exc = bad, times, exc
+
+    def send(self, cmd):
+        super().send(cmd)
+        if not cmd.startswith(f"rec read {self.bad} ") or not self.times:
+            return
+        if self.exc:
+            raise self.exc
+        self.times -= 1
+        head, crc = self.lines[0].rsplit(" ", 1)
+        self.lines[0] = f"{head} {int(crc, 16) ^ 1:08x}"
+
+
+class Failing(unittest.TestCase):
+    RECS = {3: b"\x03" * 24, 4: b"\x04" * 24, 5: b"\x05" * 24, 6: b"\x06" * 24}
+
+    def run_it(self, shell, **kw):
+        """(files written, the SystemExit message or None, the directory)."""
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            message = None
+            try:
+                rd.run(shell, os.path.join(d, "a.bin"), **kw)
+            except SystemExit as e:
+                message = str(e)
+            out = {}
+            for name in os.listdir(d):
+                with open(os.path.join(d, name), "rb") as f:
+                    out[name] = f.read()
+            return out, message, d
+
+    def test_bad_crc_then_good_retry(self):
+        shell = FailingShell(self.RECS, bad=6, times=1)
+        out, message, _ = self.run_it(shell)
+        self.assertIsNone(message)
+        self.assertEqual(out, {"a.bin": self.RECS[6]})
+        self.assertEqual(shell.sent.count("rec read 6 0 24"), 2)
+
+    def test_all_tries_fail_writes_no_file(self):
+        shell = FailingShell(self.RECS, bad=6)
+        out, message, _ = self.run_it(shell)
+        self.assertEqual(out, {})
+        self.assertIn("download failed at offset 0", message)
+        self.assertEqual(shell.sent.count("rec read 6 0 24"), rd.TRIES)
+
+    def test_all_says_what_failed_and_what_was_saved(self):
+        for exc, reason in ((None, "download failed at offset 0"),
+                            (OSError("device disconnected"), "device disconnected"),
+                            (TimeoutError(), "TimeoutError")):
+            with self.subTest(reason=reason):
+                out, message, d = self.run_it(FailingShell(self.RECS, bad=4, exc=exc), every=True)
+                self.assertEqual(out, {"a_r3.bin": self.RECS[3]})
+                self.assertIn(f"recording 4 failed: {reason}", message)
+                self.assertIn(f"saved: {os.path.join(d, 'a_r3.bin')}", message)
+                self.assertIn("not attempted: 5, 6", message)
+
+    def test_all_first_and_last_failures(self):
+        _, message, _ = self.run_it(FailingShell(self.RECS, bad=3), every=True)
+        self.assertIn("saved: none", message)
+        self.assertIn("not attempted: 4, 5, 6", message)
+        _, message, _ = self.run_it(FailingShell(self.RECS, bad=6), every=True)
+        self.assertIn("not attempted: none", message)
+
+
 class Downloading(unittest.TestCase):
     RECS = {3: bytes(range(12)) * 400, 4: b"\x07" * 24}
 
