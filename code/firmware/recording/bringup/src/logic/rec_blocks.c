@@ -40,7 +40,7 @@ static uint32_t deleted_number(const uint8_t hdr[REC_HEADER_SIZE])
 	t[1] = (REC_MAGIC >> 8) & 0xFF;
 	t[2] = (REC_MAGIC >> 16) & 0xFF;
 	t[3] = REC_MAGIC >> 24;
-	if (!rec_header_start_decode_v2(t, NULL, &number, NULL)) {
+	if (!rec_header_start_decode_v2(t, NULL, &number, NULL) || number > REC_NUMBER_MAX) {
 		return 0;
 	}
 	if (rec_header_decode_v2(t, &h) || (all_ff(t + 8, 12) && all_ff(t + 25, 4))) {
@@ -57,7 +57,7 @@ bool rec_block_decode(const uint8_t hdr[REC_HEADER_SIZE], struct rec_block_info 
 	uint8_t part;
 
 	*out = (struct rec_block_info){.kind = RB_FREE};
-	if (rec_header_start_decode_v2(hdr, &rate, &number, &part)) {
+	if (rec_header_start_decode_v2(hdr, &rate, &number, &part) && number <= REC_NUMBER_MAX) {
 		out->kind = RB_PART;
 		out->number = number;
 		out->part = part;
@@ -321,6 +321,9 @@ uint32_t rec_blocks_count_written(bool (*erased)(void *ctx, uint32_t i), void *c
 {
 	uint32_t lo = 0, hi = REC_BLOCK_SAMPLES; /* the first erased sample is in [lo, hi] */
 
+	if (erased(ctx, 0)) {
+		return 0;
+	}
 	for (uint32_t at = REC_SECTOR; at < REC_BLOCK_SIZE; at += REC_SECTOR) {
 		/* The first whole sample in the sector at `at`. */
 		uint32_t i = (at - REC_HEADER_SIZE + REC_SAMPLE_SIZE - 1) / REC_SAMPLE_SIZE;

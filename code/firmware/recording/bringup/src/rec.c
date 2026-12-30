@@ -16,9 +16,11 @@
  * (rec_blocks_ahead): with 3 to 4 halves left (about 10 s at 104 Hz) it chooses the next block,
  * deleting a downloaded recording if it must, from the block table in RAM; on the last pass
  * before the edge, which erases nothing in the current block, it erases the next block's first
- * sector. The pass that crosses the edge splits its write: the old block's tail, then the old
- * part's header is finished (21,840 samples, CRC), then the new block's start bytes (part + 1)
- * are written, then the rest of the half goes in the new block. Nothing waits on a header scan
+ * sector. The pass that crosses the edge splits its write: the old block's tail, then the new
+ * block's second sector is erased, then the old part's header is finished (21,840 samples,
+ * CRC), then the new block's start bytes (part + 1) are written, then the rest of the half goes
+ * in the new block (erasing its third sector first when the old block had under 64 bytes
+ * left). So a part's start bytes are only ever written over two erased sectors. Nothing waits on a header scan
  * at the edge, and the ring's other half (3.3 s at 104 Hz) covers the flash time. When no
  * block is free or reusable, the sampler's limit is set to the current block's end: the
  * recording stops there and is saved, as when the flash was full before.
@@ -508,12 +510,20 @@ static int join(void)
 	if (err == 0 && !next_erased) {
 		err = erase_block_start((uint32_t)next_block, REC_SECTOR);
 	}
+	/* The new part's second sector too, before its start bytes: a cut after them must find
+	 * erased samples past sector 0, not an older recording's data (which the count would
+	 * take as this part's). The one erase this pass would do anyway, done first.
+	 */
+	if (err == 0 && flash_area_flatten(fa, block_addr((uint32_t)next_block) + REC_SECTOR,
+					   REC_SECTOR) != 0) {
+		err = -EIO;
+	}
 	/* This order: a cut between the two leaves the old part complete and readable. */
 	err = err ?: finish_part(REC_BLOCK_SAMPLES, now);
 	err = err ?: start_part((uint32_t)next_block, cur_part + 1);
 	if (err == 0) {
 		part_start_ms = now;
-		erased_to = REC_SECTOR;
+		erased_to = 2 * REC_SECTOR;
 	}
 	next_block = -1;
 	next_erased = false;

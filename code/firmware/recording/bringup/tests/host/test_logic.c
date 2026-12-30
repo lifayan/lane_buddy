@@ -2067,12 +2067,23 @@ static void blocks_numbering(void)
 	b[0] = part(1, 0, 10, true, false);
 	b[1] = (struct rec_block_info){.kind = RB_FREE, .number = 2}; /* deleted 2 */
 	EXPECT_TRUE(rec_blocks_next_number(b) == 4); /* 3 is held */
-	/* What the start bytes can carry: REC_NUMBER_MAX is a number, 0xFFFFFFFF is not. */
+	/* A number above REC_NUMBER_MAX is a corrupt header: the block is free, and its number
+	 * counts for nothing (not even deleted).
+	 */
 	{
+		struct rec_block_info i;
 		uint8_t h[64];
 
 		rec_header_start_encode_v2(h, 104, REC_NUMBER_MAX, 0);
-		EXPECT_TRUE(rec_header_start_decode_v2(h, NULL, NULL, NULL));
+		EXPECT_TRUE(rec_block_decode(h, &i) && i.kind == RB_PART &&
+			    i.number == REC_NUMBER_MAX);
+		rec_header_start_encode_v2(h, 104, REC_NUMBER_MAX + 1, 0);
+		EXPECT_TRUE(!rec_block_decode(h, &i) && i.kind == RB_FREE && i.number == 0);
+		rec_header_encode_v2(h, &(struct rec_header_v2){.rate_hz = 104, .samples = 5,
+								.number = 0xFFFFFFFEu});
+		EXPECT_TRUE(!rec_block_decode(h, &i) && i.kind == RB_FREE && i.number == 0);
+		memset(h, 0, 4); /* deleted */
+		EXPECT_TRUE(!rec_block_decode(h, &i) && i.kind == RB_FREE && i.number == 0);
 	}
 }
 
@@ -2111,6 +2122,11 @@ static void cut_off_part_count(void)
 	f = (struct fake_block){.written = REC_BLOCK_SAMPLES, .erased_to = REC_BLOCK_SIZE};
 	EXPECT_TRUE(rec_blocks_count_written(fake_erased, &f) == REC_BLOCK_SAMPLES);
 	f = (struct fake_block){.written = 0, .erased_to = 0x2000}; /* start bytes only */
+	EXPECT_TRUE(rec_blocks_count_written(fake_erased, &f) == 0);
+	/* Cut at a join between the start bytes and the second sector's erase: only sector 0
+	 * erased, an older recording's data after it. None of that is this part's.
+	 */
+	f = (struct fake_block){.written = 0, .erased_to = 0x1000};
 	EXPECT_TRUE(rec_blocks_count_written(fake_erased, &f) == 0);
 
 	/* Rounded down to a whole ring half of the recording's data, then whole samples. */

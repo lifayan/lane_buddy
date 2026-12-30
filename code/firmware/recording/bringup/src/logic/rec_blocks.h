@@ -32,8 +32,10 @@
 /* *delete_number from rec_blocks_choose when nothing needs deleting. */
 #define REC_NO_DELETE UINT32_MAX
 
-/* The highest recording number (0xFFFFFFFF is not one: see rec_header_start_decode_v2). */
-#define REC_NUMBER_MAX 0xFFFFFFFEu
+/* The highest recording number. A header carrying a higher one is corrupt: rec_block_decode
+ * takes its block as free, with no number, so it upsets neither the order nor the numbering.
+ */
+#define REC_NUMBER_MAX 0xFFFFFFFDu
 
 enum rec_block_kind { RB_FREE, RB_PART };
 
@@ -165,6 +167,9 @@ enum rec_ahead rec_blocks_ahead(uint32_t left, bool chosen, bool erased);
  * may follow further on, so a plain binary search over the block would not do.
  */
 uint32_t rec_blocks_count_written(bool (*erased)(void *ctx, uint32_t i), void *ctx);
+/* (Sample 0 is looked at first: with it erased the count is 0, whatever follows, as after a
+ * cut between a part's start bytes and the erase of its second sector.)
+ */
 
 /* A cut-off part's sample count to keep: only whole ring halves reached the flash, and the
  * last one usually ends partway through a sample, which counts as written. Rounds the data

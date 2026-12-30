@@ -35,7 +35,9 @@ int rec_stop(void);
  */
 int rec_erase_n(uint32_t number);
 
-/* Deletes every recording. -EBUSY while recording, -EIO on a flash error. */
+/* Deletes every recording. Refused (-EBUSY) while recording, running one included: stop
+ * first. -EIO on a flash error.
+ */
 int rec_erase_all(void);
 
 /* Deletes the newest recording; 0 when there is none. As rec_erase_n otherwise. */
