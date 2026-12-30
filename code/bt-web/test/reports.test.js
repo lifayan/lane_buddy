@@ -316,3 +316,17 @@ test('a re-read whose report temps fails keeps the readings shown', async () => 
   assert.equal(saved.opened.readings.length, 2);
   assert.equal(saved.error, '');
 });
+
+test('older firmware answering report temps with its help text is given up on quickly', async () => {
+  let quiet = null;
+  const shell = {
+    async command(text, isDone, q) {
+      quiet = q;
+      throw new Error(`no reply to '${text}'`);
+    },
+  };
+  assert.equal(await readReportTemps(shell, 7), null);
+  assert.equal(typeof quiet, 'function');
+  assert.ok(quiet(['report temps 7', 'Subcommands:', '  list    : Saved swim reports']) <= 1000);
+  assert.equal(quiet(['report temp 1: 0.0 s, imu 25.0 C, chip 34.2 C']), 10000);
+});

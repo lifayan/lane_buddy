@@ -27,6 +27,7 @@ private const val RETRIES = 20
 private const val IN_PROGRESS = "in progress"
 private val NUMBER = Regex("^[0-9]+(\\.[0-9]+)?$")
 private val NOT_KNOWN = Regex("command not found|unknown parameter|wrong parameter") // older firmware's shell
+private const val HELP_QUIET_MS = 500L // older firmware answers `report temps` with report's help text: give up soon after it
 
 /** `report list`: [full] when no new swim can be saved. */
 data class ReportList(val reports: List<ReportListLine.Report>, val full: Boolean)
@@ -41,8 +42,11 @@ data class OpenedReport(
 )
 
 /* The reply lines up to the one isLast accepts, or the board's `report: error` thrown. */
-private suspend fun ask(shell: SwimShell, text: String, quiet: Long = QUIET_MS, isLast: (String) -> Boolean): List<String> {
-    val lines = shell.command(text, { isLast(it) || Protocol.parseReportReply(it) is ReportReply.Error }, { quiet })
+private suspend fun ask(shell: SwimShell, text: String, quiet: Long = QUIET_MS, isLast: (String) -> Boolean): List<String> =
+    ask(shell, text, { quiet }, isLast)
+
+private suspend fun ask(shell: SwimShell, text: String, quiet: (List<String>) -> Long, isLast: (String) -> Boolean): List<String> {
+    val lines = shell.command(text, { isLast(it) || Protocol.parseReportReply(it) is ReportReply.Error }, quiet)
     (Protocol.parseReportReply(lines.last()) as? ReportReply.Error)?.let { throw Exception(it.reason) }
     return lines
 }
@@ -70,7 +74,7 @@ suspend fun readSavedReport(shell: SwimShell, number: Int): OpenedReport {
 /** The readings from `report temps <n>`; null on any failure, firmware without the command
  *  included: the report opens without them. */
 suspend fun readReportTemps(shell: SwimShell, number: Int): List<TempReading>? = try {
-    collectReportTemps(ask(shell, "report temps $number") { Protocol.parseReportTempsLine(it) is TempsLine.End || NOT_KNOWN.containsMatchIn(it) })
+    collectReportTemps(ask(shell, "report temps $number", { got -> if (got.any { it.trim() == "Subcommands:" }) HELP_QUIET_MS else QUIET_MS }) { Protocol.parseReportTempsLine(it) is TempsLine.End || NOT_KNOWN.containsMatchIn(it) })
 } catch (e: CancellationException) {
     throw e
 } catch (_: Exception) {

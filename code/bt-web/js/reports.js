@@ -10,6 +10,7 @@ import { collectReportTemps } from './report-temps.js';
 
 const NUMBER = /^\d+(\.\d+)?$/;
 const NOT_KNOWN = /command not found|unknown parameter|wrong parameter/; // older firmware's shell
+const HELP_QUIET_MS = 500; // older firmware answers `report temps` with report's help text: give up soon after it
 const QUIET_MS = 10000;
 const DELETE_QUIET_MS = 60000; // "delete all" erases sector by sector before it answers
 const RETRY_MS = 3000;         // a swim just stopped is "in progress" until the board has settled it
@@ -49,7 +50,8 @@ export async function readSavedReport(shell, number) {
 export async function readReportTemps(shell, number) {
   try {
     const lines = await ask(shell, `report temps ${number}`,
-      (l) => parseReportTempsLine(l)?.kind === 'end' || NOT_KNOWN.test(l));
+      (l) => parseReportTempsLine(l)?.kind === 'end' || NOT_KNOWN.test(l),
+      (got) => (got.some((l) => l.trim() === 'Subcommands:') ? HELP_QUIET_MS : QUIET_MS));
     return collectReportTemps(lines);
   } catch {
     return null;
