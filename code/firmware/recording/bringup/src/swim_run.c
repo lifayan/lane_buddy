@@ -20,14 +20,15 @@
  * reports (and the recompute buffer); nothing is printed while swim_lock is held. The order is
  * rec's rec_lock, then swim_lock (rec_start and rec_erase call in holding rec_lock), and
  * report_lock, then rec_lock or swim_lock: the recompute reads the flash without swim_lock
- * held, and gives up when a start or reset has moved the epoch on meanwhile. The store's lock
- * (report_store_lock) comes first of all: swim_an takes swim_lock (to copy a final length) and
- * imu_dev_lock (temp_read) inside it, and never waits for it while feeding: a shell holding it
- * (for one store call at a time, never while printing) only defers the saving, as final lengths
- * stay in the library; the settle waits for it. It is never taken while holding swim_lock or
- * rec_lock, so a sector erase never holds up the sampler or a start. `swim report` takes it
- * (holding report_lock only, which no holder of the store's lock waits for) to check that the
- * report it says the swim is saved as has not been deleted.
+ * held, and gives up when a start or reset has moved the epoch on meanwhile. With the store's
+ * lock (report_store_lock) the order is report_lock, then the store's lock, then swim_lock,
+ * then imu_dev_lock: `swim report` takes the store's lock holding report_lock (to check that
+ * the report it says the swim is saved as has not been deleted), and swim_an takes swim_lock (to
+ * copy a final length) and imu_dev_lock (temp_read) inside it. swim_an never waits for it
+ * while feeding: a shell holding it (for one store call at a time, never while printing) only
+ * defers the saving, as final lengths stay in the library; the settle waits for it. It is never
+ * taken while holding swim_lock or rec_lock, so a sector erase never holds up the sampler or a
+ * start.
  */
 #include "swim_run.h"
 
@@ -363,9 +364,7 @@ static void report_work(k_timeout_t wait)
 				n = report_store_add_temp(rs, t_ds, imu, chip);
 				if (n == 0) {
 					rep_temps++;
-				} else if (n == -ENOSPC) { /* past the readings kept, or out of room */
-					rep_temps = REPORT_MAX_TEMPS; /* no more readings */
-				} else {
+				} else if (n != -ENOSPC) { /* out of room: tried again in 30 s */
 					report_failed(n);
 				}
 			}

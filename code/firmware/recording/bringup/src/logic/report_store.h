@@ -119,6 +119,17 @@ bool report_store_has(struct report_store *s, uint32_t number);
 int report_store_delete(struct report_store *s, uint32_t number);
 /* Deletes every report except one being written; returns how many. */
 int report_store_delete_all(struct report_store *s);
+/* A `delete all` done a report at a time, the lock released between: it takes the mark when it
+ * begins (the number of the report being written, else the next number) and deletes only
+ * reports numbered below it, so a swim being written, or begun and finished, meanwhile is kept
+ * (numbers are never reused). */
+uint32_t report_store_mark(const struct report_store *s);
+/* Deletes the oldest report numbered below mark that is not being written; returns its number,
+ * 0 when there is none, or a negative errno. */
+int report_store_delete_oldest_below(struct report_store *s, uint32_t mark);
+/* Deletes every report numbered below mark (and any whose header is unreadable) except one being
+ * written; returns how many. */
+int report_store_delete_all_below(struct report_store *s, uint32_t mark);
 /* Corrects a saved report's pool length: 0 (unset) or a positive finite value, else -EINVAL;
  * the 5 to 100 m, one-decimal rule is the caller's. -EBUSY for the report being written,
  * -ENOENT for no such report, -ENOSPC when the report's last sector is full and no sector is

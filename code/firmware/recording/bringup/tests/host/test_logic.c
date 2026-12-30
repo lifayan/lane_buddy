@@ -1232,6 +1232,40 @@ static void report_numbers_in_age_order(void)
 }
 
 /* Fails if the report being written can be deleted, corrected, or a second one begun. */
+/* Fails if a `delete all` deletes a report at or above the mark it took when it began (a swim
+ * that was being written, or begun and finished, while it erased the others), deletes the one
+ * being written, or leaves an older finished one. */
+static void report_delete_all_keeps_reports_after_its_mark(void)
+{
+	uint32_t mark;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	quick_report(1); /* 1 */
+	quick_report(1); /* 2 */
+	EXPECT_TRUE(begin50() == 3); /* being written when delete all begins */
+	report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){.set = 1});
+	mark = report_store_mark(&rs);
+	EXPECT_TRUE(mark == 3);
+	EXPECT_TRUE(report_store_delete_oldest_below(&rs, mark) == 1);
+	report_store_finish(&rs, SWIM_POS_WRIST, 0, false); /* 3 finishes meanwhile */
+	EXPECT_TRUE(report_store_delete_oldest_below(&rs, mark) == 2);
+	EXPECT_TRUE(report_store_delete_oldest_below(&rs, mark) == 0);
+	EXPECT_TRUE(report_store_delete_all_below(&rs, mark) == 0);
+	EXPECT_TRUE(list_count() == 1 && list_last.number == 3);
+
+	/* Nothing being written: the mark is the next number; a swim begun and finished
+	 * meanwhile is kept, and the one being written is never deleted. */
+	mark = report_store_mark(&rs);
+	EXPECT_TRUE(mark == 4);
+	EXPECT_TRUE(quick_report(1) == 4);
+	EXPECT_TRUE(begin50() == 5);
+	EXPECT_TRUE(report_store_delete_oldest_below(&rs, mark) == 3);
+	EXPECT_TRUE(report_store_delete_oldest_below(&rs, mark) == 0);
+	EXPECT_TRUE(report_store_delete_all_below(&rs, 6) == 1); /* 4, not 5 */
+	EXPECT_TRUE(list_count() == 1 && list_last.status == REPORT_IN_PROGRESS);
+}
+
 static void report_delete_in_progress_refused(void)
 {
 	int num;
@@ -1857,6 +1891,7 @@ int main(void)
 	report_temps_stop_at_512();
 	report_numbers_never_reused();
 	report_delete_in_progress_refused();
+	report_delete_all_keeps_reports_after_its_mark();
 	report_numbers_in_age_order();
 	report_write_not_kept_is_an_error();
 	report_unsettled_closed_incomplete();

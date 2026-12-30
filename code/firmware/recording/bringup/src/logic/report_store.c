@@ -699,6 +699,44 @@ int report_store_delete(struct report_store *s, uint32_t number)
 
 int report_store_delete_all(struct report_store *s)
 {
+	return report_store_delete_all_below(s, UINT32_MAX);
+}
+
+uint32_t report_store_mark(const struct report_store *s)
+{
+	return s->active ? s->cur : s->next;
+}
+
+struct below_walk {
+	uint32_t mark, found;
+};
+
+static int below_visit(uint32_t number, bool in_progress, void *ctx)
+{
+	struct below_walk *w = ctx;
+
+	if (in_progress || number >= w->mark) {
+		return 0;
+	}
+	w->found = number;
+	return 1;
+}
+
+int report_store_delete_oldest_below(struct report_store *s, uint32_t mark)
+{
+	struct below_walk w = {mark, 0};
+	int e;
+
+	(void)report_store_numbers(s, below_visit, &w);
+	if (w.found == 0) {
+		return 0;
+	}
+	e = erase_report(s, w.found);
+	return e ? e : (int)w.found;
+}
+
+int report_store_delete_all_below(struct report_store *s, uint32_t mark)
+{
 	int n = 0;
 
 	for (int i = 0; i < s->f->sectors; i++) {
@@ -708,7 +746,7 @@ int report_store_delete_all(struct report_store *s)
 			continue;
 		}
 		number = header_number(s, i);
-		if (s->active && number == s->cur) {
+		if ((s->active && number == s->cur) || number >= mark) {
 			continue;
 		}
 		if (erase_report(s, number) == 0) {
