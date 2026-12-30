@@ -271,6 +271,9 @@ class SwimTest {
         }
         assertEquals("IMU 24.1 °C (start 27.8, end ?).", tempText(ReportTemps(SensorTemp(24.1, 27.8, null), null)))
         assertEquals("No temperatures saved.", tempText(ReportTemps(null, null)))
+        // a temperature that rounds to minus zero shows as 0.0
+        assertEquals("IMU 0.0 °C (start 0.0, end 0.0).", tempText(ReportTemps(SensorTemp(-0.04, -0.0, 0.0), null)))
+        assertEquals("Temperature: IMU 0.0 °C, chip -0.2 °C", liveTempText(Temps(-0.04, -0.2)))
         assertEquals("Report storage full — delete some reports", ReportsState(full = true).warning)
         assertEquals("Report storage full — delete some reports", ReportsState(saving = SaveState.FULL).warning)
         assertEquals("Report not saved (storage error)", ReportsState(saving = SaveState.ERROR).warning)

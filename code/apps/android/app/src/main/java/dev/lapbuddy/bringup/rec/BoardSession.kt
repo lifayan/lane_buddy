@@ -432,6 +432,9 @@ class BoardSession(
     fun closeReport() = reportsCard.close()
     /** The opened report for Download report, once its readings are in. */
     suspend fun reportForDownload(): OpenedReport? = reportsCard.forDownload()
+    /** Download report for the opened report [number]: [save] gets it once its readings are in;
+     *  false when it was closed or switched meanwhile, or another Download was already waiting. */
+    suspend fun downloadReport(number: Int, save: suspend (OpenedReport) -> Unit): Boolean = reportsCard.download(number, save)
     fun deleteReport(number: Int): Job? = reportsCard.delete(number)
     fun deleteAllReports(): Job? = reportsCard.deleteAll()
 

@@ -33,3 +33,9 @@ test('report CSV: a cell with a comma or a quote is quoted', () => {
   opened.report.lengths[0].stroke = 'a,"b"';
   assert.match(reportCsv(opened), /,0,"a,""b""",,50,\n$/);
 });
+
+test('report CSV: a reading that rounds to minus zero is 0.0', () => {
+  const opened = read(cases.reportCsv.find((c) => collectReportTemps(c.lines)).lines);
+  opened.readings = [{ t: 0, imu: -0.04, chip: -0.0 }];
+  assert.match(reportCsv(opened), /\n0\.0,0\.0,0\.0\n$/);
+});

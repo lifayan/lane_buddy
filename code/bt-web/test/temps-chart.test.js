@@ -80,3 +80,7 @@ test('the readout, the same words as the app', () => {
   assert.equal(readoutText(R(1110, 21.5, 34.2), lengths), 'IMU 21.5 °C, Chip 34.2 °C, +18:30 from start, length 3');
   assert.equal(readoutText(R(30, null, 34.2), lengths), 'IMU —, Chip 34.2 °C, +0:30 from start');
 });
+
+test('the readout shows a temperature that rounds to minus zero as 0.0', () => {
+  assert.equal(readoutText(R(30, -0.04, -0.0), []), 'IMU 0.0 °C, Chip 0.0 °C, +0:30 from start');
+});

@@ -4,6 +4,7 @@ import java.io.File
 import java.time.ZoneId
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The summary numbers of code/bt-web/test/protocol-cases.json "reportSummary", as the web page. */
@@ -38,5 +39,14 @@ class ReportSummaryTest {
             val summary = reportSummary(collectReport(lines(c))!!, startMs, temps, ZoneId.of(c.getString("zone")), water)
             assertEquals(c.getString("name"), want(c.getJSONObject("want")), summary)
         }
+    }
+
+    @Test
+    fun `a water temp that rounds to minus zero shows as 0_0`() {
+        val c = cases.first()
+        val temps = ReportTemps(SensorTemp(-0.04, -0.01, 0.2), null)
+        val tile = reportSummary(collectReport(lines(c))!!, null, temps, ZoneId.of("UTC"), -0.04).tiles.single { it.key == "temp" }
+        assertEquals("0.0°", tile.value)
+        assertTrue(tile.sub!!, tile.sub!!.startsWith("estimated · board median 0.0°, start 0.0, end 0.2"))
     }
 }

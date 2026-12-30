@@ -68,7 +68,7 @@ fun minuteTicks(tMax: Double): List<Double> {
 fun tempsSpan(readings: List<TempReading>, lengths: List<SwimLine.Length>): Double =
     maxOf(60.0, readings.lastOrNull()?.t ?: 0.0, lengths.lastOrNull()?.let { it.start + it.secs } ?: 0.0)
 
-private fun celsius(name: String, c: Double?) = if (c == null) "$name —" else String.format(Locale.US, "%s %.1f °C", name, c)
+private fun celsius(name: String, c: Double?) = if (c == null) "$name —" else "$name ${oneDecimal(c)} °C"
 
 /** The readout of a reading, the same words as the page's: the sensors, then the time from the
  *  start (not a time of day) and the length it falls in. */

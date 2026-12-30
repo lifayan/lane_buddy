@@ -4,7 +4,7 @@ import dev.lapbuddy.bringup.ble.LinkClosed
 import java.text.DateFormat
 import java.time.Instant
 import java.util.Date
-import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -114,7 +114,7 @@ suspend fun readTemp(shell: SwimShell): Temps? {
 
 /* ---------- texts ---------- */
 
-private fun degrees(c: Double?) = if (c == null) "?" else String.format(Locale.US, "%.1f", c)
+private fun degrees(c: Double?) = if (c == null) "?" else oneDecimal(c)
 
 /** The live temperature while recording. */
 fun liveTempText(t: Temps): String = "Temperature: IMU ${degrees(t.imu)} °C, chip ${degrees(t.chip)} °C"
@@ -150,6 +150,8 @@ data class ReportsState(
     val busy: Boolean = false,
     val note: String = "",
     val error: String? = null,
+    /** Download report is waiting for the opened report's readings. */
+    val preparing: Boolean = false,
 ) {
     val warning: String?
         get() = when {
@@ -179,6 +181,7 @@ class BoardReports(
     private var wanted: Int? = null
     /* The opened report's `report temps`, while on its way. */
     @Volatile private var reading: CompletableDeferred<Unit>? = null
+    private val downloading = AtomicBoolean(false)
 
     fun setSaving(saving: SaveState?) = _state.update { it.copy(saving = saving) }
 
@@ -194,6 +197,22 @@ class BoardReports(
         val number = _state.value.opened?.info?.number
         reading?.await()
         return _state.value.opened?.takeIf { it.info.number == number }
+    }
+
+    /** Download report for the opened report [number]: [save] gets it once its readings are in,
+     *  [ReportsState.preparing] while it waits. False, with nothing saved, when the report was
+     *  closed or switched meanwhile, or another Download was already under way (a second tap). */
+    suspend fun download(number: Int, save: suspend (OpenedReport) -> Unit): Boolean {
+        if (!downloading.compareAndSet(false, true)) return false
+        try {
+            if (reading != null) _state.update { it.copy(preparing = true) }
+            val opened = forDownload()?.takeIf { it.info.number == number } ?: return false
+            save(opened)
+            return true
+        } finally {
+            _state.update { it.copy(preparing = false) }
+            downloading.set(false)
+        }
     }
 
     fun load(): Job? {
@@ -213,26 +232,32 @@ class BoardReports(
     fun delete(number: Int): Job? = task { shell ->
         if (!guard("Could not delete the report") { deleteReport(shell, number) }) return@task
         if (_state.value.opened?.info?.number == number) close()
-        reload(shell)
+        // a reload offered for it goes too, also when the list cannot be read again
+        _state.update { s -> if (s.changed == number) s.copy(changed = null) else s }
+        reload(shell, "Report $number deleted; could not reload the list")
     }
 
     fun deleteAll(): Job? = task { shell ->
         _state.update { it.copy(note = "Deleting…") }
-        if (guard("Could not delete the reports") { deleteAllReports(shell) }) close()
-        reload(shell) // some may be gone even when it failed
+        if (guard("Could not delete the reports") { deleteAllReports(shell) }) {
+            close()
+            reload(shell, "Reports deleted; could not reload the list")
+        } else {
+            reload(shell) // some may be gone even when it failed
+        }
     }
 
-    /** Sets the opened report's pool length. */
+    /** Sets the opened report's pool length. The report shows the new one once it is read again
+     *  with its distances; until then (or if that fails) the tile and field keep the old one. */
     fun setPool(text: String): Job? {
         val number = _state.value.opened?.info?.number ?: return null
         return task { shell ->
-            val set = guard("Could not set the pool length") {
-                val metres = setReportPool(shell, number, text)
-                _state.update { s -> s.copy(opened = s.opened?.let { it.copy(report = it.report.copy(pool = metres)) }) }
+            if (!guard("Could not set the pool length") { setReportPool(shell, number, text) }) return@task
+            // the distances changed; if they could not be read, the report is offered for a reload
+            if (!guard("Pool length saved; could not reload the report") { fetchReport(shell, number) } && wanted == number) {
+                _state.update { it.copy(changed = number) }
             }
-            if (!set) return@task
-            guard(OPEN_FAILED) { fetchReport(shell, number) } // the distances changed
-            reload(shell)
+            reload(shell, "Pool length saved; could not reload the list")
         }
     }
 
@@ -287,14 +312,15 @@ class BoardReports(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (wanted == number && e.message.orEmpty().startsWith("report changed")) _state.update { it.copy(changed = number) }
+            if (wanted != number) return // closed meanwhile: its error is not the list's
+            if (e.message.orEmpty().startsWith("report changed")) _state.update { it.copy(changed = number) }
             throw e
         }
     }
 
-    /* The list, then what follows from it. */
-    private suspend fun reload(shell: SwimShell) {
-        guard("Could not read the saved reports") {
+    /* The list, then what follows from it; [failed] starts the error if it cannot be read. */
+    private suspend fun reload(shell: SwimShell, failed: String = "Could not read the saved reports") {
+        guard(failed) {
             val list = readReportList(shell)
             val opened = _state.value.opened
             val listed = list.reports.find { it.number == opened?.info?.number }
@@ -302,7 +328,10 @@ class BoardReports(
                 it.copy(
                     reports = list.reports,
                     full = list.full,
-                    saving = if (!list.full && it.saving == SaveState.FULL) null else it.saving, // there is room again
+                    // there is room again
+                    saving = if (!list.full && (it.saving == SaveState.FULL || it.saving == SaveState.ERROR)) null else it.saving,
+                    // deleted: nothing to reload
+                    changed = it.changed?.takeIf { n -> list.reports.any { r -> r.number == n } },
                 )
             }
             if (opened != null && listed == null) close()

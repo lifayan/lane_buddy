@@ -1,6 +1,7 @@
 // The numbers at the top of a swim report, live or saved: distance per stroke, the time span and
 // the tiles, as display texts. The app's rec/ReportSummary.kt gives the same; the shared cases are
 // "reportSummary" in test/protocol-cases.json.
+import { oneDecimal } from './report-temps.js';
 
 const UNKNOWN = '—';
 const STROKES = { freestyle: 'Freestyle', backstroke: 'Backstroke', '?': 'Unknown stroke' };
@@ -8,7 +9,7 @@ const STROKES = { freestyle: 'Freestyle', backstroke: 'Backstroke', '?': 'Unknow
 const two = (n) => String(n).padStart(2, '0');
 const tenths = (seconds) => Math.round(seconds * 10); // the board's times have one decimal
 const metresText = (m) => m.toLocaleString('en-US');
-const degrees = (c) => (c === null ? UNKNOWN : c.toFixed(1));
+const degrees = (c) => (c === null ? UNKNOWN : oneDecimal(c));
 
 /** H:MM:SS */
 function duration(t) {

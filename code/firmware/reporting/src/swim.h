@@ -65,6 +65,8 @@ void swim_feed(const float acc[3], const float gyr[3]);
 void swim_finish(void);
 /* Samples fed since swim_reset. */
 uint32_t swim_samples(void);
+/* The analysis's time in seconds: the samples fed over its rate (the lengths' time base). */
+float swim_time_s(void);
 /* The position decided from the motion; SWIM_POS_UNKNOWN until it settles. Once set it stays. */
 enum swim_pos swim_position(void);
 /* The final lengths of a method (SWIM_POS_WRIST or SWIM_POS_HEAD), oldest first; returns their

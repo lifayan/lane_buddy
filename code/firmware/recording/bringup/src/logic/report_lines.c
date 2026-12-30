@@ -142,6 +142,8 @@ int report_error_format(char *out, size_t cap, int err, uint32_t number)
 		return snprintf(out, cap, "report: error, no report %" PRIu32, number);
 	case -ENOSPC:
 		return snprintf(out, cap, "report: error, report storage full");
+	case -EAGAIN:
+		return snprintf(out, cap, "report: error, report changed, run report show again");
 	default:
 		return snprintf(out, cap, "report: error, flash error (%d)", err);
 	}
@@ -156,4 +158,12 @@ int report_saving_format(char *out, size_t cap, int number)
 		return snprintf(out, cap, "swim not saved, report storage full");
 	}
 	return snprintf(out, cap, "swim not saved, report storage error");
+}
+
+int report_saving_failed(int number, int err, unsigned int kept)
+{
+	if (err == -ENOSPC) {
+		return kept > 0 ? number : -ENOSPC;
+	}
+	return -EIO;
 }

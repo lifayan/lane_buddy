@@ -6,7 +6,7 @@ import {
 } from './protocol.js';
 import { downloadReport } from './report-csv.js';
 import { collectReport } from './swim.js';
-import { collectReportTemps } from './report-temps.js';
+import { collectReportTemps, oneDecimal } from './report-temps.js';
 
 const NUMBER = /^\d+(\.\d+)?$/;
 const NOT_KNOWN = /command not found|unknown parameter|wrong parameter/; // older firmware's shell
@@ -92,7 +92,7 @@ export async function readTemp(shell) {
 
 /* ---------- texts ---------- */
 
-const degrees = (c) => (c === null ? '?' : c.toFixed(1));
+const degrees = (c) => (c === null ? '?' : oneDecimal(c));
 
 /** The live temperature while recording. */
 export const liveTempText = ({ imu, chip }) => `Temperature: IMU ${degrees(imu)} °C, chip ${degrees(chip)} °C`;
@@ -131,6 +131,7 @@ export class SavedReports {
     this.wanted = null;  // the report open or opening: a read that ends later shows only this one
     this.note = '';      // what is being done
     this.reading = null; // the opened report's `report temps`, while on its way
+    this.preparing = false; // Download is waiting for those readings
     this.error = '';
     this.pending = 0;    // tasks queued or running
     this.queue = Promise.resolve();
@@ -190,7 +191,8 @@ export class SavedReports {
     const { reports, full } = await readReportList(this.host.shell);
     this.reports = reports;
     this.full = full;
-    if (!full && this.saving === 'full') this.saving = null; // there is room again
+    if (!full && (this.saving === 'full' || this.saving === 'error')) this.saving = null; // there is room again
+    if (!reports.some((r) => r.number === this.reloadable)) this.reloadable = 0; // deleted: nothing to reload
     if (this.opened && !reports.some((r) => r.number === this.opened.info.number)) this.show(null);
     this.render();
     clearTimeout(this.timer);
@@ -229,7 +231,8 @@ export class SavedReports {
         if (this.reading === reading) this.reading = null;
       }
     } catch (e) {
-      if (isChanged(e) && this.wanted === number) this.reloadable = number;
+      if (this.wanted !== number) return; // closed meanwhile: its error is not the list's
+      if (isChanged(e)) this.reloadable = number;
       throw e;
     }
   }
@@ -242,11 +245,23 @@ export class SavedReports {
     this.render();
   }
 
-  /** Saves the opened report's CSV, its readings included, as a file. Needs no board. */
-  download() {
-    return this.readyToDownload().then((opened) => {
-      if (opened) downloadReport(this.host.name, this.host.label(), opened);
-    });
+  /** Saves the opened report's CSV, its readings included, as a file. Needs no board. While it
+   *  waits for the readings it is `preparing`, and another tap does nothing. */
+  async download(save = (opened) => downloadReport(this.host.name, this.host.label(), opened)) {
+    if (this.preparing) return;
+    if (this.reading) {
+      this.preparing = true;
+      this.render();
+    }
+    try {
+      const opened = await this.readyToDownload();
+      if (opened) save(opened);
+    } finally {
+      if (this.preparing) {
+        this.preparing = false;
+        this.render();
+      }
+    }
   }
 
   /** The opened report once its readings are in: a CSV built before would look like one from
@@ -257,24 +272,33 @@ export class SavedReports {
     return this.opened?.info.number === number ? this.opened : null;
   }
 
-  /** Sets the opened report's pool from the text typed ('' forgets it), then reads it again.
-   *  Resolves true when the board took the value, even if the re-read failed. */
+  /* After a change the board made: reads again with `read`, and if that fails says the change
+   * was made and the re-read failed (the first failure only). Resolves false when it failed. */
+  async reread(done, what, read) {
+    try {
+      await read();
+      return true;
+    } catch (e) {
+      if (!this.error && this.host.connected()) this.error = `${done}; could not reload the ${what}: ${e.message}.`;
+      return false;
+    }
+  }
+
+  /** Sets the opened report's pool from the text typed ('' forgets it), then reads it again: the
+   *  pool shows changed once the re-read has its distances. Resolves true when the board took the
+   *  value, even if the re-read failed. */
   savePool(text) {
     if (!this.opened) return Promise.resolve(false);
     const { number } = this.opened.info;
     let set = false;
     return this.task('Could not set the pool length', async () => {
-      const metres = await setReportPool(this.host.shell, number, text);
+      await setReportPool(this.host.shell, number, text);
       set = true;
-      if (this.opened?.info.number === number) {
-        this.opened = { ...this.opened, report: { ...this.opened.report, pool: metres } };
+      // the distances changed; if they could not be read, the report is offered for a reload
+      if (!await this.reread('Pool length saved', 'report', () => this.fetchReport(number)) && this.wanted === number) {
+        this.reloadable = number;
       }
-      try {
-        await this.fetchReport(number); // the distances changed
-      } catch (e) {
-        this.error = `Pool length set, but the report could not be read again: ${e.message}.`;
-      }
-      await this.fetchList();
+      await this.reread('Pool length saved', 'list', () => this.fetchList());
     }).then(() => set);
   }
 
@@ -287,7 +311,8 @@ export class SavedReports {
     return this.task('Could not delete the report', async () => {
       await deleteReport(this.host.shell, r.number);
       if (this.opened?.info.number === r.number) this.show(null);
-      await this.fetchList();
+      if (this.reloadable === r.number) this.reloadable = 0;
+      await this.reread(`Report ${r.number} deleted`, 'list', () => this.fetchList());
     });
   }
 
@@ -298,9 +323,12 @@ export class SavedReports {
       try {
         await deleteReport(this.host.shell, 'all');
         this.show(null);
-      } finally {
-        await this.fetchList(); // some may be gone even when it failed
+        this.reloadable = 0;
+      } catch (e) {
+        await this.fetchList().catch(() => {}); // some may be gone even when it failed
+        throw e;
       }
+      await this.reread('Reports deleted', 'list', () => this.fetchList());
     });
   }
 }

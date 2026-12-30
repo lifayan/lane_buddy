@@ -109,10 +109,27 @@ int report_store_set_position(struct report_store *s, enum swim_pos pos);
  * method is erased. -ENOSPC when lengths were lost for want of space (kept as incomplete). */
 int report_store_finish(struct report_store *s, enum swim_pos pos, uint32_t dropped,
 			bool truncated);
+/* Ends the report being written as incomplete, with the position given (its analysis was
+ * given up before it settled: its last lengths went with it), truncated and dropped 0. A
+ * report with no length is erased. -EINVAL with no report being written. */
+int report_store_close_incomplete(struct report_store *s, enum swim_pos pos);
+/* Whether report number exists (being written or saved): reads one sector header at most. */
+bool report_store_has(struct report_store *s, uint32_t number);
 /* -EBUSY for the report being written, -ENOENT for no such report. */
 int report_store_delete(struct report_store *s, uint32_t number);
 /* Deletes every report except one being written; returns how many. */
 int report_store_delete_all(struct report_store *s);
+/* A `delete all` done a report at a time, the lock released between: it takes the mark when it
+ * begins (the number of the report being written, else the next number) and deletes only
+ * reports numbered below it, so a swim being written, or begun and finished, meanwhile is kept
+ * (numbers are never reused). */
+uint32_t report_store_mark(const struct report_store *s);
+/* Deletes the oldest report numbered below mark that is not being written; returns its number,
+ * 0 when there is none, or a negative errno. */
+int report_store_delete_oldest_below(struct report_store *s, uint32_t mark);
+/* Deletes every report numbered below mark (and any whose header is unreadable) except one being
+ * written; returns how many. */
+int report_store_delete_all_below(struct report_store *s, uint32_t mark);
 /* Corrects a saved report's pool length: 0 (unset) or a positive finite value, else -EINVAL;
  * the 5 to 100 m, one-decimal rule is the caller's. -EBUSY for the report being written,
  * -ENOENT for no such report, -ENOSPC when the report's last sector is full and no sector is

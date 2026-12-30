@@ -650,8 +650,9 @@ int report_store_set_position(struct report_store *s, enum swim_pos pos)
 	return e;
 }
 
-int report_store_finish(struct report_store *s, enum swim_pos pos, uint32_t dropped,
-			bool truncated)
+/* The END record; incomplete marks it as a report that lost lengths, whatever s->lost says. */
+static int end_report(struct report_store *s, enum swim_pos pos, uint32_t dropped,
+		      bool truncated, bool incomplete)
 {
 	uint8_t r[REC_SZ];
 	int e;
@@ -667,9 +668,25 @@ int report_store_finish(struct report_store *s, enum swim_pos pos, uint32_t drop
 	r[1] = (uint8_t)pos;
 	put_u32(r + 2, dropped);
 	r[6] = truncated;
-	r[7] = s->lost != 0; /* lengths were lost: incomplete, but the position is known */
+	r[7] = incomplete || s->lost != 0; /* lengths lost: incomplete, but the position is known */
 	e = s->cur_slot <= LAST_SLOT ? write_rec(s, s->cur_sec, s->cur_slot, r) : -ENOSPC;
 	return s->lost ? s->lost : e;
+}
+
+int report_store_finish(struct report_store *s, enum swim_pos pos, uint32_t dropped,
+			bool truncated)
+{
+	return end_report(s, pos, dropped, truncated, false);
+}
+
+int report_store_close_incomplete(struct report_store *s, enum swim_pos pos)
+{
+	return end_report(s, pos, 0, true, true);
+}
+
+bool report_store_has(struct report_store *s, uint32_t number)
+{
+	return number != 0 && sector_of(s, number, 0) >= 0;
 }
 
 int report_store_delete(struct report_store *s, uint32_t number)
@@ -682,6 +699,44 @@ int report_store_delete(struct report_store *s, uint32_t number)
 
 int report_store_delete_all(struct report_store *s)
 {
+	return report_store_delete_all_below(s, UINT32_MAX);
+}
+
+uint32_t report_store_mark(const struct report_store *s)
+{
+	return s->active ? s->cur : s->next;
+}
+
+struct below_walk {
+	uint32_t mark, found;
+};
+
+static int below_visit(uint32_t number, bool in_progress, void *ctx)
+{
+	struct below_walk *w = ctx;
+
+	if (in_progress || number >= w->mark) {
+		return 0;
+	}
+	w->found = number;
+	return 1;
+}
+
+int report_store_delete_oldest_below(struct report_store *s, uint32_t mark)
+{
+	struct below_walk w = {mark, 0};
+	int e;
+
+	(void)report_store_numbers(s, below_visit, &w);
+	if (w.found == 0) {
+		return 0;
+	}
+	e = erase_report(s, w.found);
+	return e ? e : (int)w.found;
+}
+
+int report_store_delete_all_below(struct report_store *s, uint32_t mark)
+{
 	int n = 0;
 
 	for (int i = 0; i < s->f->sectors; i++) {
@@ -691,7 +746,7 @@ int report_store_delete_all(struct report_store *s)
 			continue;
 		}
 		number = header_number(s, i);
-		if (s->active && number == s->cur) {
+		if ((s->active && number == s->cur) || number >= mark) {
 			continue;
 		}
 		if (erase_report(s, number) == 0) {

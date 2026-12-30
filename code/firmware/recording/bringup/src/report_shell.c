@@ -283,6 +283,7 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 		report_store_unlock();
 	}
 	if (err != 0) {
+		/* -EAGAIN (the position settled while the totals were read): "report changed" */
 		return reply_store_error(sh, err, number);
 	}
 	report_list_format(line, sizeof(line), &m, metres);
@@ -304,8 +305,7 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 			err = -EAGAIN; /* the position settled meanwhile, or the report went */
 		}
 		if (err != 0) {
-			return err == -EAGAIN ? reply_error(sh, "report changed, run report show again")
-					      : reply_store_error(sh, err, number);
+			return reply_store_error(sh, err, number); /* -EAGAIN: "report changed" */
 		}
 		for (int j = 0; j < b.n; j++) {
 			(void)swim_report_stream_line(&sum, k + j + 2, &b.l[j], m.pool_m, 0,
@@ -388,36 +388,29 @@ static int cmd_temps(const struct shell *sh, size_t argc, char **argv)
 
 /* ---- delete ---- */
 
-/* The oldest report not being recorded. */
-static int first_done(uint32_t number, bool in_progress, void *ctx)
-{
-	if (in_progress) {
-		return 0;
-	}
-	*(uint32_t *)ctx = number;
-	return 1;
-}
-
-/* One report at a time, so the swim analysis is never kept from its report for long. */
+/* One report at a time, so the swim analysis is never kept from its report for long. Only
+ * reports numbered below the mark taken at the start are deleted: a swim being recorded then,
+ * or begun and finished during the erases, is kept.
+ */
 static int delete_all(struct report_store *rs)
 {
+	uint32_t mark;
+
+	(void)report_store_lock(K_FOREVER);
+	mark = report_store_mark(rs);
+	report_store_unlock();
 	for (;;) {
-		uint32_t number = 0;
-		int err;
+		int n;
 
 		(void)report_store_lock(K_FOREVER);
-		(void)report_store_numbers(rs, first_done, &number); /* headers only */
-		report_store_unlock();
-		(void)report_store_lock(K_FOREVER);
-		if (number == 0) {
-			(void)report_store_delete_all(rs); /* any report whose header is unreadable */
-			report_store_unlock();
-			return 0;
+		n = report_store_delete_oldest_below(rs, mark); /* a finished report stays finished */
+		if (n == 0) {
+			/* any report whose header is unreadable */
+			(void)report_store_delete_all_below(rs, mark);
 		}
-		err = report_store_delete(rs, number); /* a finished report stays finished */
 		report_store_unlock();
-		if (err != 0) {
-			return err;
+		if (n <= 0) {
+			return n;
 		}
 	}
 }
