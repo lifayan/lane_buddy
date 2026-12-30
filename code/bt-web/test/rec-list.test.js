@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   readRecList, forceVictim, roomText, STORAGE_FULL, isStorageFull, forcePrompt, deletePrompt,
-  recordingText, startAllPrompt,
+  recordingText, startAllPrompt, showsOldButtons, forceChoice, roomState, downloadDisabled,
 } from '../js/rec-list.js';
 
 /** Replies up to the first line isDone accepts, else rejects as the link does on silence. */
@@ -148,4 +148,73 @@ test('start all asks once, naming each board\'s recording', () => {
   // a board without the list (older firmware) keeps the old words
   assert.match(startAllPrompt([{ title: 'OLD', victim: null }]),
     /^OLD has a recording that was not downloaded\. Record over and start anyway\?/);
+});
+
+const LIST = {
+  free: 0,
+  recordings: [
+    { number: 9, state: 'stored', samples: 10, rateHz: 52, seconds: 60, downloaded: false },
+    { number: 8, state: 'stored', samples: 10, rateHz: 104, seconds: 252, downloaded: false },
+  ],
+};
+
+test('the old buttons show unless a list is shown', () => {
+  assert.equal(showsOldButtons(null), true);      // older firmware
+  assert.equal(showsOldButtons(undefined), true); // not read yet, or the read failed
+  assert.equal(showsOldButtons(LIST), false);
+  assert.equal(showsOldButtons({ free: 60, recordings: [] }), false);
+});
+
+test('force: a fresh list names the victim', () => {
+  assert.deepEqual(forceChoice(LIST, true), { victim: LIST.recordings[1] });
+});
+
+test('force: older firmware keeps the old question, with no victim', () => {
+  assert.deepEqual(forceChoice(null, true), { victim: null });
+  assert.deepEqual(forceChoice(null, false), { victim: null });
+});
+
+test('force: a failed list read refuses, even with an older list in hand', () => {
+  assert.match(forceChoice(LIST, false).error, /could not read the list of recordings/);
+  assert.match(forceChoice(undefined, false).error, /could not read the list of recordings/);
+  assert.match(forceChoice(undefined, true).error, /could not read the list of recordings/);
+});
+
+test('force: nothing to delete refuses', () => {
+  const running = { free: 0, recordings: [{ number: 3, state: 'recording', samples: 5, rateHz: 104, seconds: 1, downloaded: false }] };
+  assert.match(forceChoice(running, true).error, /no recording/);
+});
+
+test('room: free from the status poll when it has one, else the list', () => {
+  const list = { free: 10, recordings: [] };
+  assert.equal(roomState({ state: 'idle', free: 46, dropped: 0 }, list, 104).text, 'Nothing recorded. Room for about 2 h 41 min.');
+  assert.equal(roomState({ state: 'idle', free: null, dropped: 0 }, list, 104).text, 'Nothing recorded. Room for about 35 min.');
+});
+
+test('room: the picked rate on an idle board, the running one while recording', () => {
+  const list = { free: 1, recordings: [{ number: 2, state: 'stored', samples: 5, rateHz: 104, seconds: 1, downloaded: true }] };
+  assert.equal(roomState({ state: 'stored', free: 1, dropped: 0 }, list, 104).text, 'Room for about 3 min.');
+  assert.equal(roomState({ state: 'stored', free: 1, dropped: 0 }, list, 52).text, 'Room for about 7 min.');
+  const rec = { free: 1, recordings: [{ number: 3, state: 'recording', samples: 5, rateHz: 52, seconds: 1, downloaded: false }] };
+  assert.equal(roomState({ state: 'recording', free: 1, dropped: 0 }, rec, 104).text, 'Room for about 7 min.');
+});
+
+test('room: storage full in red only when not recording', () => {
+  assert.deepEqual(roomState({ state: 'stored', free: 0, dropped: 0 }, LIST, 104), { text: STORAGE_FULL, full: true });
+  const rec = { free: 0, recordings: [{ number: 3, state: 'recording', samples: 5, rateHz: 104, seconds: 1, downloaded: false }] };
+  assert.deepEqual(roomState({ state: 'recording', free: 0, dropped: 0 }, rec, 104),
+    { text: 'No room left after this recording.', full: false });
+});
+
+test('room: dropped samples are added', () => {
+  assert.equal(roomState({ state: 'stored', free: 60, dropped: 1200 }, { free: 60, recordings: [LIST.recordings[0]] }, 104).text,
+    'Room for about 3 h 30 min. 1,200 samples dropped.');
+});
+
+test('download is disabled while busy or recording', () => {
+  const r = LIST.recordings[0];
+  assert.equal(downloadDisabled(r, { busy: false, recording: false }), false);
+  assert.equal(downloadDisabled(r, { busy: true, recording: false }), true);
+  assert.equal(downloadDisabled(r, { busy: false, recording: true }), true); // the board answers busy
+  assert.equal(downloadDisabled({ ...r, samples: 0 }, { busy: false, recording: false }), true);
 });

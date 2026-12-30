@@ -156,9 +156,13 @@ async function startAll() {
   const send = (list, force) => Promise.all(list.map((s) => s.sendStart(force).catch((e) => e.message)));
   try {
     let errs = await send(targets, false);
-    const held = targets.filter((s, i) => isStorageFull(errs[i]));
+    const full = targets.filter((s, i) => isStorageFull(errs[i]));
+    const choices = await Promise.all(full.map((s) => s.forceChoice()));
+    // a board whose recording to delete is unknown is not forced: it shows why
+    full.forEach((s, k) => { if (choices[k].error) errs[targets.indexOf(s)] = choices[k].error; });
+    const held = full.filter((s, k) => !choices[k].error);
+    const victims = choices.filter((c) => !c.error).map((c) => c.victim);
     if (held.length) {
-      const victims = await Promise.all(held.map((s) => s.forceVictim()));
       const again = confirm(startAllPrompt(held.map((s, i) => ({ title: s.title, victim: victims[i] }))));
       if (again) {
         const forced = await send(held, true);
@@ -196,6 +200,8 @@ if (!navigator.bluetooth) {
 
 ui.connect.addEventListener('click', connect);
 ui.startAll.addEventListener('click', startAll);
+// a card's "Room for about …" follows the rate the next recording will use
+document.querySelectorAll('input[name=rate]').forEach((r) => r.addEventListener('change', () => sessions.forEach((s) => s.render())));
 ui.stopAll.addEventListener('click', stopAll);
 $('clear-log').addEventListener('click', () => { ui.log.textContent = ''; });
 

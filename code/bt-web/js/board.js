@@ -12,7 +12,7 @@ import { reportSummary } from './report-summary.js';
 import { summaryHtml } from './report-view.js';
 import { SavedReports, setClock, readTemp, liveTempText } from './reports.js';
 import { downloadReport } from './report-csv.js';
-import { readRecList, forceVictim, roomText, isStorageFull, forcePrompt, deletePrompt, recordingText, clock } from './rec-list.js';
+import { readRecList, isStorageFull, forcePrompt, deletePrompt, recordingText, clock, showsOldButtons, forceChoice, roomState, downloadDisabled } from './rec-list.js';
 
 const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
@@ -207,7 +207,7 @@ export class BoardSession {
     ui.stop.disabled = !on || this.busy || !recording;
     ui.download.disabled = !on || this.busy || !hasCopy;
     ui.del.disabled = !on || this.busy || recording || !s || s.state === 'idle';
-    ui.actions.hidden = this.recList !== null; // the one-recording buttons, for older firmware
+    ui.actions.hidden = !showsOldButtons(this.recList); // the one-recording buttons
     this.renderList();
     ui.pool.disabled = !on || this.swimBusy;
     ui.rest.disabled = !on || this.swimBusy;
@@ -288,7 +288,7 @@ export class BoardSession {
       const del = row.querySelector('.rec-delete');
       // the board answers `rec read` with busy while recording
       if (download) {
-        download.disabled = this.busy || recording;
+        download.disabled = downloadDisabled(r, { busy: this.busy, recording });
         download.title = recording ? 'Stop the recording to download' : '';
       }
       if (del) del.disabled = this.busy;
@@ -332,18 +332,9 @@ export class BoardSession {
   /** Under the list: the room left (from the status poll's free count when it has one), or
    *  that storage is full. */
   renderRoom() {
-    const { ui } = this;
-    const s = this.status;
-    const { recordings } = this.recList;
-    const free = s.free ?? this.recList.free;
-    const running = recordings.find((r) => r.state === 'recording');
-    const rate = running ? running.rateHz : this.host.rate();
-    let text = roomText(free, rate);
-    if (free > 0) text += '.';
-    if (recordings.length === 0) text = `Nothing recorded. ${text}`;
-    if (s.dropped) text += ` ${num(s.dropped)} samples dropped.`;
-    ui.copy.textContent = text;
-    ui.copy.classList.toggle('full', free <= 0);
+    const { text, full } = roomState(this.status, this.recList, this.host.rate());
+    this.ui.copy.textContent = text;
+    this.ui.copy.classList.toggle('full', full);
   }
 
   /** render(), then tell the page (tab dot, Start all / Stop all). */
@@ -460,19 +451,24 @@ export class BoardSession {
     return s;
   }
 
-  /** Reads `rec list` into the card. Older firmware without it keeps the one-recording area.
-   *  A failure keeps the list the card has and says why. */
+  /** Reads `rec list` into the card; resolves to true when the card's list is now current
+   *  (also on older firmware, which has none: recList null). A failure keeps the list the card
+   *  has, says why, and resolves to false. */
   async readList() {
-    if (!this.connected || this.recList === null) return;
+    if (this.recList === null) return true;
+    if (!this.connected) return false;
     this.listBusy = true;
+    let ok = false;
     try {
       this.recList = await readRecList(this.link);
+      ok = true;
     } catch (e) {
       this.showError(`Could not read the list of recordings: ${e.message}.`);
     } finally {
       this.listBusy = false;
     }
     this.update();
+    return ok;
   }
 
   /* While recording, ask for the status every second and run the live loop. */
@@ -795,16 +791,19 @@ export class BoardSession {
     return err;
   }
 
-  /** The recording a forced start would delete, from a fresh list; null on older firmware. */
-  async forceVictim() {
-    await this.readList();
-    return this.recList ? forceVictim(this.recList.recordings) : null;
+  /** What a forced start would delete, from a fresh list: {victim} (null on older firmware) or
+   *  {error} when it cannot be known. */
+  async forceChoice() {
+    const ok = await this.readList();
+    return forceChoice(this.recList, ok);
   }
 
   async start() {
     let err = await this.sendStart(false);
     if (isStorageFull(err)) {
-      if (!confirm(forcePrompt(this.title, await this.forceVictim()))) return;
+      const choice = await this.forceChoice();
+      if (choice.error) throw new Error(`Could not start: ${choice.error}.`);
+      if (!confirm(forcePrompt(this.title, choice.victim))) return;
       err = await this.sendStart(true);
     }
     if (err) throw new Error(`Could not start: ${err}.`);

@@ -93,3 +93,40 @@ export function recordingText(r, liveSeconds = null) {
   if (r.state === 'incomplete') parts.push('cut off by a reset');
   return { name, detail: parts.join(' · ') };
 }
+
+/* ---------- the card's decisions ---------- */
+
+/** The card's one-recording Download CSV and Delete show unless a list is shown: on older
+ *  firmware (null), and also while the list is unknown (undefined: not read yet, or the read
+ *  failed), since bare `rec read` and `rec erase` act on the newest recording on any firmware. */
+export const showsOldButtons = (recList) => !recList;
+
+/** What a forced start would delete, after a fresh `rec list` (readOk false when it failed):
+ *  {victim} (null on older firmware, whose question names none) or {error} to refuse the start,
+ *  so a recording is never deleted unnamed. */
+export function forceChoice(recList, readOk) {
+  if (recList === null) return { victim: null };
+  if (!readOk || !recList) return { error: 'could not read the list of recordings, so the one a forced start would delete is unknown' };
+  const victim = forceVictim(recList.recordings);
+  return victim ? { victim } : { error: 'storage full and no recording to delete' };
+}
+
+/** The line under the list, {text, full}: the room left at the rate the next recording uses
+ *  (the running one's while recording, else pickedRate), free from the status poll when it has
+ *  it. Storage full shows (full: true, in red) only when not recording. */
+export function roomState(status, recList, pickedRate) {
+  const free = status?.free ?? recList.free;
+  const running = recList.recordings.find((r) => r.state === 'recording');
+  const recording = status?.state === 'recording' || !!running;
+  let text;
+  if (free <= 0 && recording) text = 'No room left after this recording.';
+  else if (free <= 0) text = STORAGE_FULL;
+  else text = `${roomText(free, running ? running.rateHz : pickedRate)}.`;
+  if (recList.recordings.length === 0) text = `Nothing recorded. ${text}`;
+  if (status?.dropped) text += ` ${status.dropped.toLocaleString('en-US')} samples dropped.`;
+  return { text, full: free <= 0 && !recording };
+}
+
+/** A row's Download CSV is disabled while the card is busy, while the board records (it
+ *  answers `rec read` with busy), and when the recording has no samples. */
+export const downloadDisabled = (r, { busy, recording }) => busy || recording || r.samples === 0;
