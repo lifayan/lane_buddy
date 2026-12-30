@@ -22,7 +22,28 @@ data class RecStatus(
     val link: String?,
     /** The stored recording is unreadable: nothing to download or recompute, only erase helps. */
     val damaged: Boolean = false,
+    /** Free and reusable blocks (of 60), null on firmware with one recording. */
+    val free: Int? = null,
 )
+
+/** A line of `rec list`. */
+sealed class RecListLine {
+    /** One recording; [state] is STORED, INCOMPLETE or RECORDING. Numbers go up to 2^32 - 1. */
+    data class Item(
+        val number: Long,
+        val state: RecState,
+        val samples: Int,
+        val rateHz: Int,
+        val seconds: Double,
+        val downloaded: Boolean,
+        val blocks: Int,
+    ) : RecListLine()
+    /** [free]: the free and reusable blocks. */
+    data class End(val count: Int, val free: Int) : RecListLine()
+}
+
+/** One recording of `rec list`. */
+typealias Recording = RecListLine.Item
 
 /** The newest samples while recording: rows of 6, ax ay az (m/s²) then gx gy gz (rad/s). */
 class LiveChunk(val first: Int, val count: Int, val samples: FloatArray)
@@ -138,7 +159,36 @@ object Protocol {
             dropped = get(Regex("dropped (\\d+)"))?.toInt() ?: 0,
             link = link,
             damaged = "damaged" in fields,
+            free = get(Regex("free (\\d+) of \\d+ blocks"))?.toInt(),
         )
+    }
+
+    private val REC_ITEM = Regex(
+        "^rec item (\\d+): (recording|stored \\(incomplete\\)|stored), (\\d+) samples, (\\d+) Hz, " +
+            "(\\d+(?:\\.\\d+)?) s, downloaded (yes|no), blocks (\\d+)$",
+    )
+    private val REC_LIST_END = Regex("^rec list end (\\d+), free (\\d+) of \\d+ blocks$")
+
+    /** A line of `rec list`, null for any other line. As parseRecListLine in protocol.js. */
+    fun parseRecListLine(line: String): RecListLine? {
+        val t = line.trim()
+        REC_ITEM.find(t)?.groupValues?.let { g ->
+            return RecListLine.Item(
+                number = g[1].toLong(),
+                state = when (g[2]) {
+                    "recording" -> RecState.RECORDING
+                    "stored" -> RecState.STORED
+                    else -> RecState.INCOMPLETE
+                },
+                samples = g[3].toInt(),
+                rateHz = g[4].toInt(),
+                seconds = g[5].toDouble(),
+                downloaded = g[6] == "yes",
+                blocks = g[7].toInt(),
+            )
+        }
+        val m = REC_LIST_END.find(t) ?: return null
+        return RecListLine.End(m.groupValues[1].toInt(), m.groupValues[2].toInt())
     }
 
     private val ERROR = Regex("rec: error, (.*)$")

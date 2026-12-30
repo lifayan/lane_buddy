@@ -76,7 +76,7 @@ fun BoardsScreen(hub: BoardHub, asker: Asker, onAddBoard: () -> Unit) {
                 }
                 if (on.size > 1) {
                     Button(
-                        onClick = { hub.launch { hub.startAll { asker.ask(it, "Record over") } } },
+                        onClick = { hub.launch { hub.startAll { asker.ask(it, "Start anyway") } } },
                         enabled = !groupBusy && idle > 0,
                     ) { Text(StartAll.buttonText(idle, on.size)) }
                     Button(
