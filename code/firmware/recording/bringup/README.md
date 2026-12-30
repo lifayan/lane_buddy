@@ -11,7 +11,7 @@ Every reply is one line, the same over serial and BLE.
 |---|---|
 | `rec` / `rec info` | The running or newest recording, then `, free <n> of 60 blocks` |
 | `rec list` | `rec item <number>: <state>, <samples> samples, <rate> Hz, <s> s, downloaded yes\|no, blocks <count>` per recording, oldest first, then `rec list end <count>, free <n> of 60 blocks` |
-| `rec start [104\|52] [force]` | `rec: recording, <rate> Hz`, or `rec: error, storage full (rec start force)`. `force` takes the oldest downloaded recording, else the oldest |
+| `rec start [104\|52] [force]` | `rec: recording, <rate> Hz`, or `rec: error, storage full (rec start force)`. `force` takes the oldest downloaded recording, else the oldest, and so again at each join of the recording it starts (never itself) |
 | `rec stop` | The status line |
 | `rec read [<number>] <offset> <len>` | `rec data ...` lines, then `rec end <offset> <len>`. No number: the newest. Busy while recording. Reading to the end marks the recording downloaded |
 | `rec erase [<number>\|all]` | The status line. No number: the newest. A recording can be deleted while another records, but not the running one, and `rec erase all` is refused while recording (`rec: error, busy: recording`) |

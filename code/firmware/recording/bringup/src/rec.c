@@ -14,7 +14,8 @@
  * offset into a place in the current block, and erases as it goes, one whole sector ahead of
  * the data: erasing 256 KB at once would take seconds. Near a block's end it looks ahead
  * (rec_blocks_ahead): with 3 to 4 halves left (about 10 s at 104 Hz) it chooses the next block,
- * deleting a downloaded recording if it must, from the block table in RAM; on the last pass
+ * deleting a downloaded recording if it must (any older one, oldest downloaded first, when the
+ * recording was started with force), from the block table in RAM; on the last pass
  * before the edge, which erases nothing in the current block, it erases the next block's first
  * sector. The pass that crosses the edge splits its write: the old block's tail, then the new
  * block's second sector is erased, then the old part's header is finished (21,840 samples,
@@ -122,6 +123,7 @@ static int next_block;	       /* writer: the block chosen for the next part, or 
 static bool next_erased;       /* writer: its first sector is erased */
 static bool no_next;	       /* writer: none was free: stop at this block's end */
 static bool finishing;	       /* writer: in finish(), which chooses no block ahead */
+static bool forced; /* the running recording was started with force: its joins choose with force */
 static uint32_t last_dropped;  /* the last finished recording's dropped samples */
 
 static const struct sensor_trigger trig = {
@@ -470,7 +472,7 @@ static void look_ahead(uint32_t left)
 	}
 	(void)k_mutex_lock(&blk_lock, K_FOREVER);
 	if (what == RA_CHOOSE) {
-		i = cur_part >= REC_BLOCKS - 1 ? -ENOSPC : choose_block(false);
+		i = cur_part >= REC_BLOCKS - 1 ? -ENOSPC : choose_block(forced);
 		if (i >= 0) {
 			next_block = i;
 		}
@@ -504,7 +506,7 @@ static int join(void)
 	}
 	(void)k_mutex_lock(&blk_lock, K_FOREVER);
 	if (next_block < 0) { /* not chosen ahead (should not happen) */
-		next_block = choose_block(false);
+		next_block = choose_block(forced);
 		err = next_block < 0 ? next_block : 0;
 	}
 	if (err == 0 && !next_erased) {
@@ -751,6 +753,7 @@ static int start_locked(uint16_t hz, bool force)
 	next_block = -1;
 	next_erased = false;
 	no_next = false;
+	forced = force;
 	atomic_set(&dropped, 0);
 	atomic_set(&finish_req, 0);
 	atomic_set(&still_stop, 0);

@@ -95,7 +95,8 @@ stop paying off.
 - When no block is free, it takes a downloaded recording, oldest first, and **deletes that whole
   recording** (the first sector of each of its blocks is erased) before using any of its blocks. So
   a half-overwritten recording never shows in the list.
-- A recording that hasn't been downloaded is never taken, except by `rec start … force`.
+- A recording that hasn't been downloaded is never taken, except by `rec start … force`, at the
+  start or at any join of the recording it started.
 
 ### Recording
 
@@ -106,8 +107,8 @@ stop paying off.
   erases it ahead of time, so the switch costs no samples. At the end it finishes the current
   part's header (its sample count and CRC) and goes on in the new block with part + 1. The
   recording's blocks don't need to be next to each other.
-- **Storage full mid-recording:** if no block is free or reusable when one is needed, the recording
-  stops and is saved, as it does today when the flash is full.
+- **Storage full mid-recording:** if no block is free or reusable when one is needed (with force:
+  no other recording is left), the recording stops and is saved, as it does today when the flash is full.
 - **Power cut mid-recording:** the last part is found as incomplete by scanning its block for the
   first erased sample, exactly as today. Earlier parts are complete. A part whose header was never
   finished is the last part.
@@ -134,7 +135,7 @@ Old clients keep working; the new forms add a recording number.
 | `rec list` | One line per recording, oldest first: `rec item <number>: stored, <samples> samples, <rate> Hz, <s> s, downloaded yes\|no, blocks <count>` (`stored (incomplete)` and `recording` as in `rec info`). Then `rec list end <count>, free <n> of 60 blocks`. |
 | `rec read <number> <offset> <len>` | As today's `rec read`, over the recording's parts joined in order. `rec read <offset> <len>` keeps meaning the newest recording. |
 | `rec erase <number>` / `rec erase all` | Deletes one recording, or all of them. `rec erase` alone keeps deleting the newest. |
-| `rec start [104\|52] [force]` | Error `storage full (rec start force)` when no block is free or reusable. `force` deletes the oldest recording first, downloaded or not. |
+| `rec start [104\|52] [force]` | Error `storage full (rec start force)` when no block is free or reusable. `force` deletes the oldest downloaded recording, else the oldest, and the recording keeps forcing at its joins (never deleting itself), so the swim is recorded even if it outgrows that room. |
 | `rec stop`, `rec live <from>` | Unchanged; they act on the running recording. |
 
 ### Web page (`code/bt-web`)
@@ -153,14 +154,16 @@ Room for about 2 h 41 min
   `XIAO-7D74_head_r8_<time>.csv`.
 - **Delete per row:** asks first, as today.
 - **Storage full:** the card says "Storage full: download or delete a recording to record". Start
-  then asks before forcing, naming the recording it will delete.
+  then asks before forcing, naming the recording it will delete: "Start anyway deletes recording N
+  (not downloaded), and older recordings too if this one runs out of room."
 - **Start all:** keeps its behaviour, with "storage full" in place of "not downloaded".
 
 ### App (`code/apps/android`)
 
 Each board card shows the same list, without Download: number, length, rate, downloaded, and Delete
 (it asks first). It also shows the room left and the storage-full message, and the force-start
-prompt names the recording it will delete.
+prompt names the recording it will delete, and says older recordings go too if the new one runs
+out of room.
 
 The shared protocol cases in `bt-web/test/protocol-cases.json` gain `rec item`, `rec list end` and
 the `free` field, so both parsers are tested against the same lines.

@@ -58,10 +58,12 @@ export const isStorageFull = (err) => !!err && /storage full|not downloaded/.tes
 /** "recording 7 (4:12, not downloaded)" */
 const named = (r) => `recording ${r.number} (${clock(r.seconds)}, ${r.downloaded ? 'downloaded' : 'not downloaded'})`;
 
-/** Start's question before forcing. victim null: older firmware with one recording. */
+/** Start's question before forcing. victim null: older firmware with one recording. A forced
+ *  recording keeps forcing at its joins, so it may delete more than the one named. */
 export function forcePrompt(title, victim) {
   if (!victim) return `The recording on ${title} has not been downloaded. Record over it?`;
-  return `Storage on ${title} is full. Start anyway and delete ${named(victim)}?`;
+  return `Storage on ${title} is full. Start anyway deletes ${named(victim)}, ` +
+    'and older recordings too if this one runs out of room.';
 }
 
 const andList = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
@@ -74,7 +76,8 @@ export function startAllPrompt(held) {
       `not downloaded. Record over and start anyway?${cancel}`;
   }
   const lines = held.map((h) => `${h.title}: ${h.victim ? named(h.victim) : 'its recording that was not downloaded'}`);
-  return `Storage is full on ${andList(held.map((h) => h.title))}. Start anyway and delete:\n${lines.join('\n')}${cancel}`;
+  return `Storage is full on ${andList(held.map((h) => h.title))}. Start anyway deletes:\n${lines.join('\n')}\n` +
+    `and older recordings too if a recording runs out of room.${cancel}`;
 }
 
 /** Delete's question; louder for a recording not downloaded. */

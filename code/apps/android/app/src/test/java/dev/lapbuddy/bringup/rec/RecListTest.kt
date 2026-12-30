@@ -121,6 +121,12 @@ class RecListTest {
         assertTrue(t, t.startsWith("Storage on XIAO-7D74 (head) is full."))
         assertTrue(t, "recording 7 (4:12, not downloaded)" in t)
         assertTrue("recording 3 (1:00, downloaded)" in forcePrompt("X", rec(3, seconds = 60.0, downloaded = true)))
+        // a forced recording keeps forcing at its joins, so it may take more than the one named
+        assertEquals(
+            "Storage on XIAO-7D74 (head) is full. Start anyway deletes recording 7 (4:12, not downloaded), " +
+                "and older recordings too if this one runs out of room.",
+            t,
+        )
         // older firmware
         assertTrue(forcePrompt("X", null).endsWith("has not been downloaded. Record over it?"))
     }
@@ -155,6 +161,8 @@ class RecListTest {
         assertTrue(t, t.startsWith("Storage is full on XIAO-A (head) and XIAO-B."))
         assertTrue(t, "XIAO-A (head): recording 7 (4:12, not downloaded)" in t)
         assertTrue(t, "XIAO-B: recording 3 (1:00, not downloaded)" in t)
+        assertTrue(t, t.startsWith("Storage is full on XIAO-A (head) and XIAO-B. Start anyway deletes:\n"))
+        assertTrue(t, "\nand older recordings too if a recording runs out of room.\n\nCancel" in t)
         assertTrue(t, t.endsWith("Cancel starts only the other boards."))
         // a board without the list (older firmware) keeps the old words
         assertTrue(startAllPrompt(listOf(HeldBoard("OLD", null))).startsWith("OLD has a recording that was not downloaded. Record over and start anyway?"))

@@ -2045,6 +2045,27 @@ static void blocks_choose(void)
 	b[59].recording = true;
 	EXPECT_TRUE(rec_blocks_free(b) == 0);
 	EXPECT_TRUE(rec_blocks_choose(b, true, &del) == -ENOSPC);
+
+	/* A forced recording's join: the running one (1, the lowest number and not downloaded)
+	 * is passed over; a downloaded one goes first, then the oldest of the rest.
+	 */
+	for (int i = 0; i < 20; i++) {
+		b[i] = part(1, (uint8_t)i, REC_BLOCK_SAMPLES, true, false);
+	}
+	b[19] = part(1, 19, 9000, false, false);
+	b[19].recording = true;
+	for (int i = 20; i < 40; i++) {
+		b[i] = part(2, (uint8_t)(i - 20), REC_BLOCK_SAMPLES, true, false);
+	}
+	for (int i = 40; i < 60; i++) {
+		b[i] = part(3, (uint8_t)(i - 40), REC_BLOCK_SAMPLES, true, true);
+	}
+	EXPECT_TRUE(rec_blocks_choose(b, true, &del) == 40 && del == 3);
+	for (int i = 40; i < 60; i++) {
+		b[i].downloaded = false;
+	}
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == -ENOSPC);
+	EXPECT_TRUE(rec_blocks_choose(b, true, &del) == 20 && del == 2);
 }
 
 static void blocks_numbering(void)

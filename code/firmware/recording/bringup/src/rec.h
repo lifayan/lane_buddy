@@ -20,8 +20,10 @@ bool rec_present(void);
 
 /* Starts a new recording at rate_hz (104 or 52) in the lowest free block, else in the oldest
  * downloaded recording's (deleted as a whole first), else, with force only, the oldest
- * recording's. -EINVAL rate, -EBUSY already recording, -ENOSPC no block free or reusable (and
- * not force), -ENODEV sensor not ready, -EIO flash or sensor error.
+ * recording's. A forced recording chooses the same way at each join (never itself), so the
+ * swim is recorded even if it outgrows the first recording it deletes. -EINVAL rate, -EBUSY
+ * already recording, -ENOSPC no block free or reusable (and not force), -ENODEV sensor not
+ * ready, -EIO flash or sensor error.
  */
 int rec_start(uint16_t rate_hz, bool force);
 

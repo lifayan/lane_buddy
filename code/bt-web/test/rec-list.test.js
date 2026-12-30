@@ -110,6 +110,9 @@ test('the force prompt names the recording it deletes', () => {
   assert.match(t, /^Storage on XIAO-7D74 \(head\) is full\./);
   assert.match(t, /recording 7 \(4:12, not downloaded\)/);
   assert.match(forcePrompt('X', { number: 3, state: 'stored', seconds: 60, rateHz: 104, downloaded: true }), /recording 3 \(1:00, downloaded\)/);
+  // a forced recording keeps forcing at its joins, so it may take more than the one named
+  assert.equal(t, 'Storage on XIAO-7D74 (head) is full. Start anyway deletes recording 7 (4:12, not downloaded), ' +
+    'and older recordings too if this one runs out of room.');
   // older firmware, or a list that could not be read
   assert.match(forcePrompt('X', null), /has not been downloaded\. Record over it\?/);
 });
@@ -144,6 +147,8 @@ test('start all asks once, naming each board\'s recording', () => {
   assert.match(t, /^Storage is full on XIAO-A \(head\) and XIAO-B\./);
   assert.match(t, /XIAO-A \(head\): recording 7 \(4:12, not downloaded\)/);
   assert.match(t, /XIAO-B: recording 3 \(1:00, not downloaded\)/);
+  assert.match(t, /^Storage is full on XIAO-A \(head\) and XIAO-B\. Start anyway deletes:\n/);
+  assert.match(t, /\nand older recordings too if a recording runs out of room\.\n\nCancel/);
   assert.match(t, /Cancel starts only the other boards\.$/);
   // a board without the list (older firmware) keeps the old words
   assert.match(startAllPrompt([{ title: 'OLD', victim: null }]),

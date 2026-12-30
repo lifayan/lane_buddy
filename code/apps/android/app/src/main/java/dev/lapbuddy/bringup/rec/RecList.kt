@@ -63,10 +63,12 @@ fun isStorageFull(err: String?): Boolean = err != null && ("storage full" in err
 /** "recording 7 (4:12, not downloaded)" */
 private fun named(r: Recording) = "recording ${r.number} (${clock(r.seconds)}, ${if (r.downloaded) "downloaded" else "not downloaded"})"
 
-/** Start's question before forcing; [victim] null on older firmware with one recording. */
+/** Start's question before forcing; [victim] null on older firmware with one recording. A forced
+ *  recording keeps forcing at its joins, so it may delete more than the one named. */
 fun forcePrompt(title: String, victim: Recording?): String =
     if (victim == null) "The recording on $title has not been downloaded. Record over it?"
-    else "Storage on $title is full. Start anyway and delete ${named(victim)}?"
+    else "Storage on $title is full. Start anyway deletes ${named(victim)}, " +
+        "and older recordings too if this one runs out of room."
 
 /** A board Start all holds back until asked, and what forcing it deletes (null: older firmware). */
 data class HeldBoard(val title: String, val victim: Recording?)
@@ -83,7 +85,8 @@ fun startAllPrompt(held: List<HeldBoard>): String {
         return "$titles $what not downloaded. Record over and start anyway?$cancel"
     }
     val lines = held.joinToString("\n") { "${it.title}: ${it.victim?.let(::named) ?: "its recording that was not downloaded"}" }
-    return "Storage is full on $titles. Start anyway and delete:\n$lines$cancel"
+    return "Storage is full on $titles. Start anyway deletes:\n$lines\n" +
+        "and older recordings too if a recording runs out of room.$cancel"
 }
 
 /** Delete's question; louder for a recording not downloaded. */
