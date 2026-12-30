@@ -1267,6 +1267,57 @@ static void report_write_not_kept_is_an_error(void)
 	EXPECT_TRUE(m.status == REPORT_INCOMPLETE && m.lengths == 1);
 }
 
+/* Fails if a report whose analysis never settled (given up after the settle wait) reads as
+ * complete, loses its position or lengths, or is kept with no length. */
+static void report_unsettled_closed_incomplete(void)
+{
+	struct report_meta m;
+	enum swim_pos pos;
+	int free0;
+
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	free0 = report_store_free(&rs);
+	EXPECT_TRUE(begin50() == 1);
+	report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){.set = 1});
+	report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){.set = 1});
+	EXPECT_TRUE(report_store_set_position(&rs, SWIM_POS_WRIST) == 0);
+	EXPECT_TRUE(report_store_close_incomplete(&rs, SWIM_POS_WRIST) == 0);
+	for (int pass = 0; pass < 2; pass++) { /* before and after a reboot */
+		EXPECT_TRUE(report_store_meta(&rs, 1, &m) == 0);
+		EXPECT_TRUE(m.status == REPORT_INCOMPLETE && m.pos == SWIM_POS_WRIST &&
+			    m.lengths == 2);
+		EXPECT_TRUE(read_lengths(1, &pos) == 2 && pos == SWIM_POS_WRIST);
+		EXPECT_TRUE(ff_remount() == 0);
+	}
+	EXPECT_TRUE(begin50() == 2); /* closed: a new report can begin */
+	EXPECT_TRUE(report_store_close_incomplete(&rs, SWIM_POS_UNKNOWN) == 0); /* no length */
+	EXPECT_TRUE(report_store_meta(&rs, 2, &m) == -ENOENT);
+	EXPECT_TRUE(report_store_free(&rs) == free0 - 1);
+	EXPECT_TRUE(report_store_close_incomplete(&rs, SWIM_POS_WRIST) == -EINVAL);
+}
+
+/* Fails if report_store_has misses a report being written or finished, or still finds one
+ * deleted or erased for having no length. */
+static void report_has_follows_deletes(void)
+{
+	ff_reset(REPORT_MAX_SECTORS);
+	report_store_mount(&rs, &ff);
+	EXPECT_TRUE(!report_store_has(&rs, 1));
+	EXPECT_TRUE(begin50() == 1);
+	EXPECT_TRUE(report_store_has(&rs, 1));
+	report_store_add_length(&rs, SWIM_POS_WRIST, &(struct swim_length){.set = 1});
+	report_store_finish(&rs, SWIM_POS_WRIST, 0, false);
+	EXPECT_TRUE(report_store_has(&rs, 1) && !report_store_has(&rs, 2));
+	EXPECT_TRUE(ff_remount() == 0 && report_store_has(&rs, 1));
+	EXPECT_TRUE(report_store_delete(&rs, 1) == 0);
+	EXPECT_TRUE(!report_store_has(&rs, 1));
+	EXPECT_TRUE(begin50() == 2);
+	report_store_finish(&rs, SWIM_POS_WRIST, 0, false); /* no length: erased */
+	EXPECT_TRUE(!report_store_has(&rs, 2));
+	EXPECT_TRUE(!report_store_has(&rs, 0));
+}
+
 /* Fails if a report cut by a power loss takes any position but the last one the live analysis
  * settled on (here head, with more wrist lengths), shows lengths before any position was set,
  * or a repeated position is written again. */
@@ -1526,6 +1577,16 @@ static void report_reply_lines(void)
 	EXPECT_STR(b, "swim not saved, report storage full");
 	report_saving_format(b, sizeof b, -EIO);
 	EXPECT_STR(b, "swim not saved, report storage error");
+	/* a report that changed while `report show` read it (its position settled) */
+	report_error_format(b, sizeof b, -EAGAIN, 7);
+	EXPECT_STR(b, "report: error, report changed, run report show again");
+	/* after a failed write: a part-report kept for want of space is still being saved as
+	 * that report; nothing kept, or another error, is not saved */
+	EXPECT_TRUE(report_saving_failed(7, -ENOSPC, 3) == 7);
+	EXPECT_TRUE(report_saving_failed(7, -ENOSPC, 0) == -ENOSPC);
+	EXPECT_TRUE(report_saving_failed(7, -EIO, 3) == -EIO);
+	EXPECT_TRUE(report_saving_failed(7, -EIO, 0) == -EIO);
+	EXPECT_TRUE(report_saving_failed(7, -ETIMEDOUT, 0) == -EIO);
 	/* number 0: an error about no one report (report list) */
 	report_error_format(b, sizeof b, -ENOENT, 0);
 	EXPECT_STR(b, "report: error, flash error (-2)");
@@ -1798,6 +1859,8 @@ int main(void)
 	report_delete_in_progress_refused();
 	report_numbers_in_age_order();
 	report_write_not_kept_is_an_error();
+	report_unsettled_closed_incomplete();
+	report_has_follows_deletes();
 	report_power_cut_keeps_live_position();
 	report_delete_stops_when_clearing_fails();
 	report_mount_ignores_discard_erase_error();

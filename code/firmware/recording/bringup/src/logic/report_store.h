@@ -109,6 +109,12 @@ int report_store_set_position(struct report_store *s, enum swim_pos pos);
  * method is erased. -ENOSPC when lengths were lost for want of space (kept as incomplete). */
 int report_store_finish(struct report_store *s, enum swim_pos pos, uint32_t dropped,
 			bool truncated);
+/* Ends the report being written as incomplete, with the position given (its analysis was
+ * given up before it settled: its last lengths went with it), truncated and dropped 0. A
+ * report with no length is erased. -EINVAL with no report being written. */
+int report_store_close_incomplete(struct report_store *s, enum swim_pos pos);
+/* Whether report number exists (being written or saved): reads one sector header at most. */
+bool report_store_has(struct report_store *s, uint32_t number);
 /* -EBUSY for the report being written, -ENOENT for no such report. */
 int report_store_delete(struct report_store *s, uint32_t number);
 /* Deletes every report except one being written; returns how many. */

@@ -56,6 +56,11 @@ uint32_t swim_samples(void)
 	return g.samples;
 }
 
+float swim_time_s(void)
+{
+	return now_s();
+}
+
 enum swim_pos swim_position(void)
 {
 	return swim_lengths_position();

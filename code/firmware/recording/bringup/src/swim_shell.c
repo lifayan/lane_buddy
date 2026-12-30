@@ -1,8 +1,10 @@
 /* Shell command:  swim report          the swim report lines (see swim.h in reporting/):
  *                                      "swim position ...", "swim pool ...", then "swim saving
- *                                      report 7" or "swim not saved, report storage full"
- *                                      when the swim is (or could not be) saved as a report on
- *                                      the board (see report_shell.c), one "swim len ..." per
+ *                                      report 7" (also for a part kept when the storage ran
+ *                                      out; nothing once report 7 is deleted) or "swim not
+ *                                      saved, report storage full" (or "... error") when the
+ *                                      swim is (or could not be) saved as a report on the
+ *                                      board (see report_shell.c), one "swim len ..." per
  *                                      length, "swim end ..."; first "swim: recomputing
  *                                      <n> samples" and "swim: recomputed in <s> s" when the
  *                                      analysis is rebuilt from the flash

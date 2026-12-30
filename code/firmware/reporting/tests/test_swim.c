@@ -1067,6 +1067,23 @@ static void streamed_format_equals_report_format(void)
 	}
 }
 
+/* Fails if swim_time_s is not the samples fed over the analysis's own rate (the lengths' time
+ * base), or does not start again at 0 on a reset. */
+static void time_is_samples_over_rate(void)
+{
+	const struct swim_cfg cfg = {100.5f, {0, 0, 0}, NULL, 0};
+	const float acc[3] = {0, 0, 9.8f}, gyr[3] = {0, 0, 0};
+
+	swim_reset(&cfg);
+	NEAR(swim_time_s(), 0.0f, 1e-6f);
+	for (int i = 0; i < 201; i++) {
+		swim_feed(acc, gyr);
+	}
+	NEAR(swim_time_s(), 2.0f, 1e-5f);
+	swim_reset(&cfg);
+	NEAR(swim_time_s(), 0.0f, 1e-6f);
+}
+
 static void no_swimming_reports_nothing(void)
 {
 	const struct swim_cfg cfg = {FS, {0, 0, 0}, count_length, 0};
@@ -1531,6 +1548,7 @@ int main(void)
 	report_lines_exact();
 	streamed_format_equals_report_format();
 	no_swimming_reports_nothing();
+	time_is_samples_over_rate();
 	position_wrist_and_head();
 	position_wrist_in_a_short_pool();
 	truncates_at_max_lengths();

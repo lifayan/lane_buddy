@@ -283,6 +283,7 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 		report_store_unlock();
 	}
 	if (err != 0) {
+		/* -EAGAIN (the position settled while the totals were read): "report changed" */
 		return reply_store_error(sh, err, number);
 	}
 	report_list_format(line, sizeof(line), &m, metres);
@@ -304,8 +305,7 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 			err = -EAGAIN; /* the position settled meanwhile, or the report went */
 		}
 		if (err != 0) {
-			return err == -EAGAIN ? reply_error(sh, "report changed, run report show again")
-					      : reply_store_error(sh, err, number);
+			return reply_store_error(sh, err, number); /* -EAGAIN: "report changed" */
 		}
 		for (int j = 0; j < b.n; j++) {
 			(void)swim_report_stream_line(&sum, k + j + 2, &b.l[j], m.pool_m, 0,
@@ -398,7 +398,10 @@ static int first_done(uint32_t number, bool in_progress, void *ctx)
 	return 1;
 }
 
-/* One report at a time, so the swim analysis is never kept from its report for long. */
+/* One report at a time, so the swim analysis is never kept from its report for long. Each
+ * check for the report being recorded and its delete are one lock hold: a swim that finishes
+ * meanwhile is never taken for a finished report to delete.
+ */
 static int delete_all(struct report_store *rs)
 {
 	for (;;) {
@@ -407,8 +410,6 @@ static int delete_all(struct report_store *rs)
 
 		(void)report_store_lock(K_FOREVER);
 		(void)report_store_numbers(rs, first_done, &number); /* headers only */
-		report_store_unlock();
-		(void)report_store_lock(K_FOREVER);
 		if (number == 0) {
 			(void)report_store_delete_all(rs); /* any report whose header is unreadable */
 			report_store_unlock();
