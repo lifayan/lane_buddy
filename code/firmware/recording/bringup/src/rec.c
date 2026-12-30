@@ -21,10 +21,10 @@
  * block's second sector is erased, then the old part's header is finished (21,840 samples,
  * CRC), then the new block's start bytes (part + 1) are written, then the rest of the half goes
  * in the new block (erasing its third sector first when the old block had under 64 bytes
- * left). So a part's start bytes are only ever written over two erased sectors. Nothing waits on a header scan
- * at the edge, and the ring's other half (3.3 s at 104 Hz) covers the flash time. When no
- * block is free or reusable, the sampler's limit is set to the current block's end: the
- * recording stops there and is saved, as when the flash was full before.
+ * left). So a part's start bytes are only ever written over two erased sectors. Nothing waits
+ * on a header scan at the edge, and the ring's other half (3.3 s at 104 Hz) covers the flash
+ * time. When no block is free or reusable, the sampler's limit is set to the current block's
+ * end: the recording stops there and is saved, as when the flash was full before.
  *
  * Stop finishes the current part's header (count, start and stop uptimes, CRC). A part cut off
  * by a reset has start bytes only: its samples are found by looking for the first erased sample
@@ -68,7 +68,8 @@
 /* Bytes of the recording's data in one block. */
 #define PART_BYTES REC_BLOCK_DATA_BYTES
 
-BUILD_ASSERT(DT_REG_SIZE(REC_NODE) == REC_BLOCKS * REC_BLOCK_SIZE, "rec partition is not 60 blocks");
+BUILD_ASSERT(DT_REG_SIZE(REC_NODE) == REC_BLOCKS * REC_BLOCK_SIZE,
+	     "rec partition is not 60 blocks");
 
 static const struct flash_area *const fa = PARTITION_BY_NODE(REC_NODE);
 

@@ -197,6 +197,14 @@ bool rec_blocks_find(const struct rec_block_info b[REC_BLOCKS], uint32_t number,
 	return true;
 }
 
+/* Reusable without force: not running, and downloaded or with no readable samples (cut before
+ * its first ring half, or part 0 lost), which can never be read, so never marked downloaded.
+ */
+static bool reusable(const struct rec_summary *r)
+{
+	return r->state != REC_RECORDING && (r->downloaded || r->samples == 0);
+}
+
 static uint8_t lowest_block(const struct rec_summary *r)
 {
 	uint8_t lo = r->block[0];
@@ -227,7 +235,7 @@ int rec_blocks_choose(const struct rec_block_info b[REC_BLOCKS], bool force,
 		while (next_recording(b, after, &n)) {
 			after = n;
 			summary_of(b, n, &r);
-			if (r.state != REC_RECORDING && (r.downloaded || pass == 1)) {
+			if (reusable(&r) || (pass == 1 && r.state != REC_RECORDING)) {
 				*delete_number = n;
 				return lowest_block(&r);
 			}
@@ -250,7 +258,7 @@ uint32_t rec_blocks_free(const struct rec_block_info b[REC_BLOCKS])
 	while (next_recording(b, after, &n)) {
 		after = n;
 		summary_of(b, n, &r);
-		if (r.state != REC_RECORDING && r.downloaded) {
+		if (reusable(&r)) {
 			count += r.blocks;
 		}
 	}

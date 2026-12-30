@@ -2068,6 +2068,30 @@ static void blocks_choose(void)
 	EXPECT_TRUE(rec_blocks_choose(b, true, &del) == 20 && del == 2);
 }
 
+/* A recording with no readable samples (cut before its first ring half, or part 0 lost) can
+ * never be read, so never marked downloaded: it is reused as if it were.
+ */
+static void blocks_choose_empty(void)
+{
+	struct rec_block_info b[REC_BLOCKS] = {0};
+	uint32_t del = 0;
+
+	for (int i = 0; i < 58; i++) {
+		b[i] = part(1, (uint8_t)i, REC_BLOCK_SAMPLES, true, false);
+	}
+	b[58] = part(2, 0, 0, false, false); /* cut before its first half reached the flash */
+	b[59] = part(3, 1, 500, true, false); /* part 0 lost */
+	EXPECT_TRUE(rec_blocks_free(b) == 2);
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == 58 && del == 2);
+	b[58] = part(4, 0, 0, false, false);
+	b[58].recording = true; /* the running one, before its first half: never */
+	EXPECT_TRUE(rec_blocks_free(b) == 1);
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == 59 && del == 3);
+	b[59] = part(3, 0, 500, false, false); /* now it has samples: kept */
+	EXPECT_TRUE(rec_blocks_free(b) == 0);
+	EXPECT_TRUE(rec_blocks_choose(b, false, &del) == -ENOSPC);
+}
+
 static void blocks_numbering(void)
 {
 	struct rec_block_info b[REC_BLOCKS] = {0};
@@ -2445,6 +2469,7 @@ int main(void)
 	blocks_missing_part();
 	blocks_cut_off_last_part();
 	blocks_choose();
+	blocks_choose_empty();
 	blocks_numbering();
 	cut_off_part_count();
 	writer_join_ahead();

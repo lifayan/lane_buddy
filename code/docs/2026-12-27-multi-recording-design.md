@@ -90,7 +90,9 @@ stop paying off.
 ### Which blocks are free
 
 - A block is **free** when its header is erased.
-- A block is **reusable** when its recording has been downloaded.
+- A block is **reusable** when its recording has been downloaded, or has no readable samples (cut
+  off before its first samples reached the flash, or its part 0 lost): it can never be read, so
+  never marked downloaded.
 - A new recording takes free blocks first, lowest address first.
 - When no block is free, it takes a downloaded recording, oldest first, and **deletes that whole
   recording** (the first sector of each of its blocks is erased) before using any of its blocks. So

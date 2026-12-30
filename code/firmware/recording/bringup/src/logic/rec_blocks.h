@@ -107,14 +107,17 @@ bool rec_blocks_find(const struct rec_block_info b[REC_BLOCKS], uint32_t number,
 /* The block to record into next (a start, or a join), or -ENOSPC:
  * 1. the lowest free block (*delete_number = REC_NO_DELETE);
  * 2. else the oldest downloaded recording, which the caller must delete as a whole first
- *    (*delete_number = its number); the lowest of its blocks is returned;
+ *    (*delete_number = its number); the lowest of its blocks is returned. A recording with no
+ *    readable samples counts as downloaded: it can never be read, so never marked;
  * 3. else, with force only, the oldest recording, downloaded or not, deleted the same way.
  * The running recording is never chosen.
  */
 int rec_blocks_choose(const struct rec_block_info b[REC_BLOCKS], bool force,
 		      uint32_t *delete_number);
 
-/* Blocks a new recording could use: free, plus those of downloaded recordings (not running). */
+/* Blocks a new recording could use: free, plus those of downloaded recordings and of ones with
+ * no readable samples (not running).
+ */
 uint32_t rec_blocks_free(const struct rec_block_info b[REC_BLOCKS]);
 
 /* The number for a new recording: 1 + the highest number in any header, deleted ones
