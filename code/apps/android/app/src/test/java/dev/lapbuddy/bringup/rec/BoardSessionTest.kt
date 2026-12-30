@@ -687,6 +687,23 @@ class BoardSessionTest {
     }
 
     @Test
+    fun a_good_pool_save_whose_report_reread_fails_offers_a_reload() {
+        val replies = saved()
+        replies["report pool 7 25"] = listOf("report 7 pool 25 m")
+        val t = board(replies)
+        withSession(t) { s ->
+            s.openReport(7)!!.join()
+            replies["report show 7"] = listOf("report: error, flash error (-5)")
+            s.setReportPool("25")!!.join()
+            assertEquals(7, s.reports.value.changed)
+            replies["report show 7"] = listOf(row7, temps) + report.map { if (it == "swim pool 50 m") "swim pool 25 m" else it }
+            s.openReport(7)!!.join()
+            assertNull(s.reports.value.changed)
+            assertEquals(25.0, s.reports.value.opened!!.report.pool!!, 0.0)
+        }
+    }
+
+    @Test
     fun a_refused_report_pool_keeps_the_report() {
         val replies = saved()
         replies["report pool 7 200"] = listOf("report: error, pool must be 5 to 100 m, or off")

@@ -120,6 +120,19 @@ export function listHtml(groups) {
 
 /* ---------- on the page ---------- */
 
+/** The Download button and share icon while Download waits for the readings: they say so, and
+ *  are aria-disabled="true" (another tap does nothing: download() ignores it); kept focusable. */
+export function showPreparing(csv, share, preparing) {
+  const text = preparing ? 'Preparing…' : 'Download report';
+  csv.textContent = text;
+  share.setAttribute('aria-label', text);
+  share.title = text;
+  for (const b of [csv, share]) {
+    if (preparing) b.setAttribute('aria-disabled', 'true');
+    else b.removeAttribute('aria-disabled');
+  }
+}
+
 export class ReportsView {
   constructor() {
     const $ = (id) => document.getElementById(id);
@@ -267,12 +280,7 @@ export class ReportsView {
     ui.reload.hidden = !saved.reloadable;
     ui.reload.textContent = `Reload report ${saved.reloadable}`;
     ui.reload.disabled = saved.off;
-    // waiting for the readings: says so, and another tap does nothing (download() ignores it)
-    const download = saved.preparing ? 'Preparing…' : 'Download report';
-    ui.csv.textContent = download;
-    ui.share.setAttribute('aria-label', download);
-    ui.share.title = download;
-    for (const b of [ui.csv, ui.share]) b.toggleAttribute('aria-disabled', saved.preparing);
+    showPreparing(ui.csv, ui.share, saved.preparing);
     ui.save.disabled = saved.off || info.status === 'in progress';
     ui.pool.disabled = ui.save.disabled;
     ui.del.disabled = ui.save.disabled;

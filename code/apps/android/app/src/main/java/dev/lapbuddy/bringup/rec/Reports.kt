@@ -232,7 +232,6 @@ class BoardReports(
     fun delete(number: Int): Job? = task { shell ->
         if (!guard("Could not delete the report") { deleteReport(shell, number) }) return@task
         if (_state.value.opened?.info?.number == number) close()
-        _state.update { s -> s.copy(changed = s.changed?.takeIf { it != number }) } // nothing left to reload
         reload(shell, "Report $number deleted; could not reload the list")
     }
 
@@ -240,7 +239,6 @@ class BoardReports(
         _state.update { it.copy(note = "Deleting…") }
         if (guard("Could not delete the reports") { deleteAllReports(shell) }) {
             close()
-            _state.update { it.copy(changed = null) }
             reload(shell, "Reports deleted; could not reload the list")
         } else {
             reload(shell) // some may be gone even when it failed
@@ -253,7 +251,10 @@ class BoardReports(
         val number = _state.value.opened?.info?.number ?: return null
         return task { shell ->
             if (!guard("Could not set the pool length") { setReportPool(shell, number, text) }) return@task
-            guard("Pool length saved; could not reload the report") { fetchReport(shell, number) } // the distances changed
+            // the distances changed; if they could not be read, the report is offered for a reload
+            if (!guard("Pool length saved; could not reload the report") { fetchReport(shell, number) } && wanted == number) {
+                _state.update { it.copy(changed = number) }
+            }
             reload(shell, "Pool length saved; could not reload the list")
         }
     }

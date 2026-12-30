@@ -273,12 +273,14 @@ export class SavedReports {
   }
 
   /* After a change the board made: reads again with `read`, and if that fails says the change
-   * was made and the re-read failed (the first failure only). */
+   * was made and the re-read failed (the first failure only). Resolves false when it failed. */
   async reread(done, what, read) {
     try {
       await read();
+      return true;
     } catch (e) {
       if (!this.error && this.host.connected()) this.error = `${done}; could not reload the ${what}: ${e.message}.`;
+      return false;
     }
   }
 
@@ -292,7 +294,10 @@ export class SavedReports {
     return this.task('Could not set the pool length', async () => {
       await setReportPool(this.host.shell, number, text);
       set = true;
-      await this.reread('Pool length saved', 'report', () => this.fetchReport(number)); // the distances changed
+      // the distances changed; if they could not be read, the report is offered for a reload
+      if (!await this.reread('Pool length saved', 'report', () => this.fetchReport(number)) && this.wanted === number) {
+        this.reloadable = number;
+      }
       await this.reread('Pool length saved', 'list', () => this.fetchList());
     }).then(() => set);
   }

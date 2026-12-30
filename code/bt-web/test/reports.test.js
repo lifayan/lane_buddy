@@ -473,3 +473,16 @@ test('a temperature that rounds to minus zero shows as 0.0', () => {
     'IMU 0.0 °C (start 0.0, end 0.0).');
   assert.equal(liveTempText({ imu: -0.04, chip: -0.2 }), 'Temperature: IMU 0.0 °C, chip -0.2 °C');
 });
+
+test('a good pool save whose report re-read fails offers a reload of that report', async () => {
+  const replies = SAVED();
+  const saved = boardWith(replies);
+  await saved.open(7);
+  replies['report show 7'] = ['report: error, flash error (-5)'];
+  await saved.savePool('25');
+  assert.equal(saved.reloadable, 7);
+  replies['report show 7'] = [R7, TEMP, BODY[0], 'swim pool 25 m', ...BODY.slice(2), END];
+  await saved.open(saved.reloadable);
+  assert.equal(saved.reloadable, 0);
+  assert.equal(saved.opened.report.pool, 25);
+});

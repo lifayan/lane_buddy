@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  showPreparing,
   summaryHtml, headerDate, screenTitle, reportStart, reportGroups, listHtml, screenUpdate,
 } from '../js/report-view.js';
 import { reportSummary } from '../js/report-summary.js';
@@ -160,4 +161,24 @@ test('summary block: a water temp that rounds to minus zero shows as 0.0', () =>
   const html = summaryHtml(reportSummary(report, { startMs: c.startMs, temps, water: -0.04 }), report);
   assert.match(html, /<span class="tile-value">0\.0°<\/span>/);
   assert.match(html, /board median 0\.0°, start 0\.0, end 0\.2/);
+});
+
+test('Download preparing: the text, and aria-disabled="true" while waiting, gone after', () => {
+  const el = () => ({
+    attrs: {}, textContent: '', title: '',
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; },
+  });
+  const csv = el();
+  const share = el();
+  showPreparing(csv, share, true);
+  assert.equal(csv.textContent, 'Preparing…');
+  assert.equal(csv.attrs['aria-disabled'], 'true');
+  assert.equal(share.attrs['aria-disabled'], 'true');
+  assert.equal(share.attrs['aria-label'], 'Preparing…');
+  showPreparing(csv, share, false);
+  assert.equal(csv.textContent, 'Download report');
+  assert.equal(share.attrs['aria-label'], 'Download report');
+  assert.equal('aria-disabled' in csv.attrs, false);
+  assert.equal('aria-disabled' in share.attrs, false);
 });

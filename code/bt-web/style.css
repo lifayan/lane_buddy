@@ -658,7 +658,7 @@ button.round {
     radial-gradient(farthest-side at 100% 50%, var(--rs-shade), transparent) right / 1rem 100% no-repeat scroll;
 }
 @media (prefers-color-scheme: dark) { .rs-scroll, .temps-scroll { --rs-shade: rgb(157 179 188 / 0.45); } }
-button[aria-disabled] { opacity: 0.6; cursor: progress; }
+button[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
 .rs-scroll thead th { position: sticky; top: 0; background: var(--rs-bg); }
 .opened-pool[disabled] { opacity: 0.5; }
 .temps { font-size: 0.9375rem; }
