@@ -37,6 +37,8 @@ data class CardState(
     val liveTick: Int = 0,
     /** The temperatures while connected, else null. */
     val temps: Temps? = null,
+    /** The board's recordings (`rec list`), shown on firmware that keeps several. */
+    val recList: ListState = ListState.Unknown,
 )
 
 /** What the console shows for one board (as the old single-board screen did). */
@@ -51,8 +53,9 @@ data class BoardLogView(
 
 sealed interface StartResult {
     data object Started : StartResult
-    /** The board holds a recording that was not downloaded; start(force = true) records over it. */
-    data object NeedsForce : StartResult
+    /** Storage is full (or, on older firmware, its one recording was not downloaded);
+     *  start(force = true) deletes [victim], null on older firmware. */
+    data class NeedsForce(val victim: Recording?) : StartResult
     data class Failed(val message: String) : StartResult
 }
 
@@ -140,7 +143,9 @@ class BoardSession(
     /** Disconnects and stops everything; the card keeps its last battery and log. */
     fun close() {
         closeLink()
-        _card.update { it.copy(conn = ConnState.DISCONNECTED, status = null, linkText = null, busy = false, temps = null) }
+        _card.update {
+            it.copy(conn = ConnState.DISCONNECTED, status = null, linkText = null, busy = false, temps = null, recList = ListState.Unknown)
+        }
     }
 
     private fun closeLink() {
@@ -160,6 +165,7 @@ class BoardSession(
             // A slow first status is shown as an error, but the battery and check list still come.
             try {
                 refresh()
+                readList()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -196,7 +202,8 @@ class BoardSession(
     }
 
     private fun onDisconnected() {
-        _card.update { it.copy(status = null, linkText = null, busy = false) }
+        // the next connect may find other firmware
+        _card.update { it.copy(status = null, linkText = null, busy = false, recList = ListState.Unknown) }
         syncPoll()
     }
 
@@ -209,11 +216,40 @@ class BoardSession(
         val before = _card.value.status?.state
         if (s != null) _card.update { it.copy(status = s, linkText = s.link ?: it.linkText) }
         syncPoll()
-        // a recording began or ended: the board's saved reports changed with it
+        // a recording began or ended (also by itself: storage full, or the board lay still): the
+        // board's saved reports and its list of recordings changed with it
         if (s != null && before != null && (before == RecState.RECORDING) != (s.state == RecState.RECORDING)) {
             reportsCard.load()
+            readList()
         }
         return s
+    }
+
+    /** Reads `rec list` into the card; true when the card's list is now current (also on older
+     *  firmware, which has none). A failure keeps the list the card has, says why, and returns false. */
+    suspend fun readList(): Boolean {
+        if (_card.value.recList == ListState.OldFirmware) return true
+        val l = link ?: return false
+        if (!connected) return false
+        filter.listBusy = true
+        return try {
+            val list = readRecList { text, isDone -> l.command(text, isDone, replyMs) }
+            _card.update { it.copy(recList = if (list == null) ListState.OldFirmware else ListState.Shown(list)) }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showError("Could not read the list of recordings: ${e.message}.")
+            false
+        } finally {
+            filter.listBusy = false
+        }
+    }
+
+    /** What a forced start would delete, from a fresh list. */
+    suspend fun forceChoice(): ForceChoice {
+        val ok = readList()
+        return forceChoice(_card.value.recList, ok)
     }
 
     /** Pauses the status poll and live loop while the app is not on screen; the board keeps recording. */
@@ -476,11 +512,11 @@ class BoardSession(
     }
 
     suspend fun start(force: Boolean = false): StartResult {
-        val err = sendStart(force)
-        return when {
-            err == null -> StartResult.Started
-            "not downloaded" in err && !force -> StartResult.NeedsForce
-            else -> StartResult.Failed("Could not start: $err.")
+        val err = sendStart(force) ?: return StartResult.Started
+        if (force || !isStorageFull(err)) return StartResult.Failed("Could not start: $err.")
+        return when (val c = forceChoice()) {
+            is ForceChoice.Delete -> StartResult.NeedsForce(c.victim)
+            is ForceChoice.Refuse -> StartResult.Failed("Could not start: ${c.error}.")
         }
     }
 
@@ -502,6 +538,18 @@ class BoardSession(
         val l = link ?: throw IllegalStateException("not connected")
         l.command("rec erase").firstNotNullOfOrNull(Protocol::parseError)?.let { throw Exception("Could not delete: $it.") }
         refresh()
+    }
+
+    /** Deletes one recording of the list (`rec erase <n>`); the caller asks first. */
+    suspend fun deleteRecording(number: Long) {
+        val l = link ?: throw IllegalStateException("not connected")
+        val err = l.command("rec erase $number").firstNotNullOfOrNull(Protocol::parseError)
+        if (err != null) {
+            readList()
+            throw Exception("Could not delete recording $number: $err.")
+        }
+        refresh()
+        readList()
     }
 
     /* ---------- console ---------- */

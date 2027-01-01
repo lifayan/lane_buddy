@@ -74,6 +74,7 @@ class ProtocolTest {
                     "dropped" -> got!!.dropped
                     "link" -> got!!.link
                     "damaged" -> got!!.damaged
+                    "free" -> got!!.free
                     else -> fail("unknown field $key")
                 }
                 if (w is Number && g is Number) assertEquals("$line: $key", w.toDouble(), g.toDouble(), 1e-9)
@@ -215,6 +216,23 @@ class ProtocolTest {
 
     @Test
     fun temp() = check("temp", { Temps(it.doubleOrNull("imu"), it.doubleOrNull("chip")) }, Protocol::parseTempLine)
+
+    @Test
+    fun recList() = check("recList", { w ->
+        if (w.getString("kind") == "end") {
+            RecListLine.End(w.getInt("count"), w.getInt("free"))
+        } else {
+            RecListLine.Item(
+                number = w.getLong("number"),
+                state = RecState.valueOf(w.getString("state").uppercase()),
+                samples = w.getInt("samples"),
+                rateHz = w.getInt("rateHz"),
+                seconds = w.getDouble("seconds"),
+                downloaded = w.getBoolean("downloaded"),
+                blocks = w.getInt("blocks"),
+            )
+        }
+    }, Protocol::parseRecListLine)
 
     @Test
     fun reportList() = check("reportList", { w ->

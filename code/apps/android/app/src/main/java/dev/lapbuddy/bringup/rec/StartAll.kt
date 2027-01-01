@@ -11,20 +11,10 @@ object StartAll {
     /** The connected boards Start all sends to: not recording and not in the middle of an action. */
     fun targets(boards: List<Board>): List<Board> = boards.filter { !it.recording && !it.busy }
 
-    /** The targets that refused because their last recording was not downloaded. */
+    /** The targets that refused for lack of room: storage full, or on older firmware a recording
+     *  that was not downloaded. `force` would get past either; startAllPrompt() asks about them. */
     fun held(targets: List<Board>, replies: List<StartReply>): List<Board> =
-        targets.filterIndexed { i, _ -> replies[i].error?.contains("not downloaded") == true }
-
-    /** The one question asked about all held boards together. */
-    fun question(held: List<Board>): String {
-        val names = held.joinToString(", ") { it.title }
-        val what = if (held.size == 1) {
-            "has a recording that was not downloaded. Record over it"
-        } else {
-            "have recordings that were not downloaded. Record over them"
-        }
-        return "$names $what and start anyway?\n\nCancel starts only the other boards."
-    }
+        targets.filterIndexed { i, _ -> isStorageFull(replies[i].error) }
 
     fun buttonText(idle: Int, connected: Int): String =
         if (idle in 1 until connected) "Start the other $idle" else "Start all"

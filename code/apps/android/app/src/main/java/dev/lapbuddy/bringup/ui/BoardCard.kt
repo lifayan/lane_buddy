@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -39,13 +40,21 @@ import androidx.compose.ui.unit.dp
 import dev.lapbuddy.bringup.ble.ConnState
 import dev.lapbuddy.bringup.rec.BoardHub
 import dev.lapbuddy.bringup.rec.BoardSession
+import dev.lapbuddy.bringup.rec.ListState
+import dev.lapbuddy.bringup.rec.RecList
 import dev.lapbuddy.bringup.rec.RecState
+import dev.lapbuddy.bringup.rec.Recording
 import dev.lapbuddy.bringup.rec.StartResult
 import dev.lapbuddy.bringup.rec.batteryText
+import dev.lapbuddy.bringup.rec.deletePrompt
 import dev.lapbuddy.bringup.rec.elapsedText
+import dev.lapbuddy.bringup.rec.forcePrompt
 import dev.lapbuddy.bringup.rec.liveTempText
 import dev.lapbuddy.bringup.rec.notDownloaded
 import dev.lapbuddy.bringup.rec.powerOffQuestion
+import dev.lapbuddy.bringup.rec.recordingText
+import dev.lapbuddy.bringup.rec.roomState
+import dev.lapbuddy.bringup.rec.showsOldButtons
 import dev.lapbuddy.bringup.rec.statusText
 import kotlinx.coroutines.delay
 
@@ -139,8 +148,21 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
                 if (on) rssi?.let { Text("${signalBars(it)} $it dBm", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
             }
             if (on) card.battery?.let { Text(batteryText(it), style = MaterialTheme.typography.bodySmall) }
+            val list = (card.recList as? ListState.Shown)?.list
             if (on) {
-                Text(if (st == null) "Asking the board…" else statusText(st))
+                when {
+                    st == null -> Text("Asking the board…")
+                    list != null -> RecordingList(s, title, list, card.busy, if (recording) st.seconds else null, asker, hub)
+                    else -> Text(statusText(st))
+                }
+                if (st != null && list != null) {
+                    val room = roomState(st, list, rate)
+                    Text(
+                        room.text,
+                        color = if (room.full) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = if (room.full) FontWeight.Bold else null,
+                    )
+                }
                 st?.let { elapsedText(it, rate) }?.let { Text(it, color = statusColors().recording, fontWeight = FontWeight.Bold) }
                 card.temps?.let { Text(liveTempText(it), style = MaterialTheme.typography.bodySmall) }
             }
@@ -160,10 +182,13 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
                     } else {
                         Button(onClick = { hub.launch { start(s, title, asker) } }, enabled = !card.busy) { Text("Start") }
                     }
-                    OutlinedButton(
-                        onClick = { hub.launch { delete(s, title, asker) } },
-                        enabled = !card.busy && !recording && st != null && st.state != RecState.IDLE,
-                    ) { Text("Delete") }
+                    // the one-recording Delete, unless the list is shown (older firmware, or a failed read)
+                    if (showsOldButtons(card.recList)) {
+                        OutlinedButton(
+                            onClick = { hub.launch { delete(s, title, asker) } },
+                            enabled = !card.busy && !recording && st != null && st.state != RecState.IDLE,
+                        ) { Text("Delete") }
+                    }
                     OutlinedButton(onClick = { s.close() }) { Text("Disconnect") }
                     OutlinedButton(onClick = { hub.launch { powerOff(s, title, recording, asker) } }, enabled = !card.busy) {
                         Text("Power off")
@@ -179,10 +204,45 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
 
 private const val LABEL_PAUSE_MS = 1_500L
 
+/** The board's recordings, newest first, each with Delete; the running one has no button. */
+@Composable
+private fun RecordingList(s: BoardSession, title: String, list: RecList, busy: Boolean, liveSeconds: Double?, asker: Asker, hub: BoardHub) {
+    Column {
+        list.recordings.forEachIndexed { i, r ->
+            if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val text = recordingText(r, liveSeconds)
+            val live = r.state == RecState.RECORDING
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(text.name, fontWeight = FontWeight.Bold)
+                    Text(
+                        text.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (live) statusColors().recording else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!live) {
+                    OutlinedButton(
+                        onClick = { hub.launch { deleteRecording(s, title, r, asker) } },
+                        enabled = !busy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text("Delete") }
+                }
+            }
+        }
+    }
+}
+
+/** Delete on a row: always asks first, louder for a recording not downloaded. */
+private suspend fun deleteRecording(s: BoardSession, title: String, r: Recording, asker: Asker) {
+    if (!asker.ask(deletePrompt(title, r), if (r.downloaded) "Delete" else "Delete anyway")) return
+    s.action { s.deleteRecording(r.number) }
+}
+
 private suspend fun start(s: BoardSession, title: String, asker: Asker) {
     var r = s.action { s.start() }
-    if (r == StartResult.NeedsForce) {
-        if (!asker.ask("The recording on $title has not been downloaded. Record over it?", "Record over")) return
+    if (r is StartResult.NeedsForce) {
+        if (!asker.ask(forcePrompt(title, r.victim), if (r.victim == null) "Record over" else "Delete and start")) return
         r = s.action { s.start(force = true) }
     }
     if (r is StartResult.Failed) s.showError(r.message)

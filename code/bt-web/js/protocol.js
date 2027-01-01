@@ -75,6 +75,7 @@ export function parseStatus(line) {
   const seconds = get(/^(\d+(?:\.\d+)?) s$/);
   const max = get(/^max (\d+) samples$/);
   const dropped = get(/^dropped (\d+)$/);
+  const free = get(/^free (\d+) of \d+ blocks$/);
   return {
     state: m[1] === 'stored (incomplete)' ? 'incomplete' : m[1],
     samples: Number(m[2]),
@@ -84,8 +85,29 @@ export function parseStatus(line) {
     downloaded: get(/^downloaded (yes|no)$/) === 'yes',
     dropped: dropped !== null ? Number(dropped) : 0,
     damaged: fields.includes('damaged'), // nothing to download, only Delete (erase) helps
+    free: free !== null ? Number(free) : null, // free and reusable blocks; null on older firmware
     link,
   };
+}
+
+const REC_ITEM = /^rec item (\d+): (recording|stored \(incomplete\)|stored), (\d+) samples, (\d+) Hz, (\d+(?:\.\d+)?) s, downloaded (yes|no), blocks (\d+)$/;
+const REC_LIST_END = /^rec list end (\d+), free (\d+) of \d+ blocks$/;
+
+/** A line of `rec list`, by kind: 'item' {number, state ('stored', 'incomplete' or
+ *  'recording'), samples, rateHz, seconds, downloaded, blocks}, or 'end' {count, free} with free
+ *  the free and reusable blocks. null for any other line. */
+export function parseRecListLine(line) {
+  const t = line.trim();
+  let m = REC_ITEM.exec(t);
+  if (m) {
+    return {
+      kind: 'item', number: Number(m[1]), state: m[2] === 'stored (incomplete)' ? 'incomplete' : m[2],
+      samples: Number(m[3]), rateHz: Number(m[4]), seconds: Number(m[5]), downloaded: m[6] === 'yes',
+      blocks: Number(m[7]),
+    };
+  }
+  m = REC_LIST_END.exec(t);
+  return m ? { kind: 'end', count: Number(m[1]), free: Number(m[2]) } : null;
 }
 
 /** `rec: error, <reason>` → reason, else null. */

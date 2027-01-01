@@ -42,6 +42,7 @@ class BoardHubTest {
             r.putIfAbsent("swim rest", listOf("swim rest 15 s"))
             r.putIfAbsent("report list", listOf("report end 0 reports, 256 free"))
             r.putIfAbsent("temp", listOf("temp imu 24.1 C, chip 25.0 C"))
+            r.putIfAbsent("rec list", listOf("rec: wrong parameter count")) // older firmware, unless a test says otherwise
             t.answer = { r[it] ?: if (it.startsWith("clock set ")) listOf("clock 1767000000") else emptyList() }
             transports[address] = t
         }
@@ -94,7 +95,7 @@ class BoardHubTest {
             boards.replies["B"]!!["rec start 104 force"] = listOf(recording)
             val asked = mutableListOf<String>()
             hub.startAll { asked += it; true }
-            assertEquals(listOf(StartAll.question(listOf(Board("B", "XIAO-7D74", false, false)))), asked)
+            assertEquals(listOf(startAllPrompt(listOf(HeldBoard("XIAO-7D74", null)))), asked)
             assertTrue("rec start 104 force" in boards.transports["B"]!!.sent())
             assertTrue("rec start 104" in boards.transports["C"]!!.sent())
             assertFalse("rec start 104 force" in boards.transports["C"]!!.sent())
@@ -115,6 +116,66 @@ class BoardHubTest {
             assertEquals("Not started: its last recording was not downloaded.", b.card.value.error)
             assertFalse("rec start 104 force" in boards.transports["B"]!!.sent())
             assertNull(c.card.value.error)
+        }
+    }
+
+    private val full = "rec: error, storage full (rec start force)"
+    private val list7 = listOf(
+        "rec item 7: stored, 26208 samples, 104 Hz, 252.0 s, downloaded no, blocks 60",
+        "rec list end 1, free 0 of 60 blocks",
+    )
+
+    @Test
+    fun start_all_names_the_recording_each_full_board_deletes() {
+        val boards = Boards()
+        boards.replies["B"] = mutableMapOf("rec info" to listOf(stored), "rec list" to list7, "rec start 104" to listOf(full))
+        boards.replies["C"] = mutableMapOf("rec info" to listOf(idle), "rec start 104" to listOf(recording))
+        withHub(boards) { hub ->
+            hub.add("XIAO-7D74", "B")
+            hub.add("XIAO-1111", "C")
+            connectAll(boards)
+            boards.replies["B"]!!["rec start 104 force"] = listOf(recording)
+            val asked = mutableListOf<String>()
+            hub.startAll { asked += it; true }
+            assertEquals(1, asked.size)
+            assertTrue(asked[0], "XIAO-7D74: recording 7 (4:12, not downloaded)" in asked[0])
+            assertTrue("rec start 104 force" in boards.transports["B"]!!.sent())
+        }
+    }
+
+    @Test
+    fun start_all_declined_on_a_full_board_says_storage_full() {
+        val boards = Boards()
+        boards.replies["B"] = mutableMapOf("rec info" to listOf(stored), "rec list" to list7, "rec start 104" to listOf(full))
+        withHub(boards) { hub ->
+            val b = hub.add("XIAO-7D74", "B")
+            connectAll(boards)
+            hub.startAll { false }
+            assertEquals("Not started: storage full.", b.card.value.error)
+            assertFalse("rec start 104 force" in boards.transports["B"]!!.sent())
+        }
+    }
+
+    @Test
+    fun start_all_leaves_out_a_board_whose_list_could_not_be_read() {
+        val boards = Boards()
+        boards.replies["B"] = mutableMapOf("rec info" to listOf(stored), "rec list" to list7, "rec start 104" to listOf(full))
+        boards.replies["C"] = mutableMapOf("rec info" to listOf(stored), "rec start 104" to listOf(held))
+        withHub(boards) { hub ->
+            val b = hub.add("XIAO-7D74", "B")
+            hub.add("XIAO-1111", "C")
+            connectAll(boards)
+            boards.replies["B"]!!["rec list"] = listOf("rec: error, flash error")
+            boards.replies["C"]!!["rec start 104 force"] = listOf(recording)
+            val asked = mutableListOf<String>()
+            hub.startAll { asked += it; true }
+            assertEquals(listOf(startAllPrompt(listOf(HeldBoard("XIAO-1111", null)))), asked)
+            assertFalse("rec start 104 force" in boards.transports["B"]!!.sent())
+            assertTrue("rec start 104 force" in boards.transports["C"]!!.sent())
+            assertEquals(
+                "Could not start: could not read the list of recordings, so the one a forced start would delete is unknown.",
+                b.card.value.error,
+            )
         }
     }
 

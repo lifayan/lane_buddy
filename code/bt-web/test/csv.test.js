@@ -53,3 +53,10 @@ test('fileName joins board, label and time, safe for any filesystem', () => {
   assert.equal(fileName('XIAO-F89D', ' a/b:c*?  ', at), 'XIAO-F89D_a-b-c_2026-12-20T05-01-47.csv');
   assert.equal(fileName('XIAO-F89D', '小明', at), 'XIAO-F89D_小明_2026-12-20T05-01-47.csv');
 });
+
+test('fileName carries the recording number when given', () => {
+  const at = new Date('2026-12-20T05:01:47.123Z');
+  assert.equal(fileName('XIAO-7D74', 'head', at, 8), 'XIAO-7D74_head_r8_2026-12-20T05-01-47.csv');
+  assert.equal(fileName('XIAO-7D74', '', at, 12), 'XIAO-7D74_r12_2026-12-20T05-01-47.csv');
+  assert.equal(fileName('XIAO-7D74', 'head', at, null), 'XIAO-7D74_head_2026-12-20T05-01-47.csv');
+});

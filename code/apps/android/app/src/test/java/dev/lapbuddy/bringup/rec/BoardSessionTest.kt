@@ -29,6 +29,7 @@ class BoardSessionTest {
         replies.putIfAbsent("clock set 1767000000", listOf("clock 1767000000"))
         replies.putIfAbsent("report list", listOf("report end 0 reports, 256 free"))
         replies.putIfAbsent("temp", listOf("temp imu 24.1 C, chip 25.0 C"))
+        replies.putIfAbsent("rec list", listOf("rec: wrong parameter count")) // older firmware, unless a test says otherwise
         // firmware before `report temps`, unless a test says otherwise
         for (n in 7..8) replies.putIfAbsent("report temps $n", listOf("report: command not found"))
         answer = { replies[it] ?: emptyList() }
@@ -96,7 +97,7 @@ class BoardSessionTest {
         )
         val t = board(replies)
         withSession(t) { s ->
-            assertEquals(StartResult.NeedsForce, s.start())
+            assertEquals(StartResult.NeedsForce(null), s.start())
             replies["rec start 104 force"] = listOf(recording)
             replies["rec info"] = listOf(recording)
             replies["rec live 0"] = listOf("rec: error, not recording")
@@ -193,7 +194,7 @@ class BoardSessionTest {
         val t = board(mutableMapOf("test" to listOf("checks: imu ble")))
         withSession(t, replyMs = 200) { s ->
             delay(400)
-            assertEquals(connectCommands, t.sent().filter { it != "temp" }) // the temperature poll runs alongside
+            assertEquals(connectCommands - "rec list", t.sent().filter { it != "temp" }) // the temperature poll runs alongside
             assertEquals("no reply to 'rec info'", s.card.value.error)
             assertEquals(3.9, s.card.value.battery!!.volts!!, 1e-9)
         }
@@ -400,7 +401,7 @@ class BoardSessionTest {
     }
 
     private val connectCommands =
-        listOf("clock set 1767000000", "rec info", "label", "test battery", "test", "swim pool", "swim rest", "report list")
+        listOf("clock set 1767000000", "rec info", "rec list", "label", "test battery", "test", "swim pool", "swim rest", "report list")
 
     private val row7 = "report 7: 2026-12-29T09:31:00Z, complete, 1 lengths, 50 m"
     private val going = "report 7: 2026-12-29T09:31:00Z, in progress, 1 lengths, 50 m"
@@ -863,6 +864,113 @@ class BoardSessionTest {
             assertTrue(s.card.value.status!!.damaged)
             assertNull(s.readSwimReport())
             assertFalse("swim report" in t.sent())
+        }
+    }
+
+    /* ---------- the recording list ---------- */
+
+    private val list78 = listOf(
+        "rec item 7: stored, 26208 samples, 104 Hz, 252.0 s, downloaded no, blocks 2",
+        "rec item 8: stored, 2000 samples, 104 Hz, 19.2 s, downloaded yes, blocks 1",
+        "rec list end 2, free 0 of 60 blocks",
+    )
+    private val full = "rec: error, storage full (rec start force)"
+
+    private fun shown(s: BoardSession) = (s.card.value.recList as? ListState.Shown)?.list
+
+    @Test
+    fun connect_reads_the_recording_list_newest_first_out_of_the_console() {
+        val t = board(mutableMapOf("rec info" to listOf(stored), "rec list" to list78))
+        withSession(t) { s ->
+            val list = shown(s) ?: throw AssertionError("no list: ${s.card.value.recList}")
+            assertEquals(listOf(8L, 7L), list.recordings.map { it.number })
+            assertEquals(0, list.free)
+            assertNull(s.card.value.error)
+            val console = s.log.value.console
+            assertFalse(console.toString(), console.any { it.startsWith("rec item ") || it.startsWith("rec list end") })
+        }
+    }
+
+    @Test
+    fun older_firmware_keeps_the_old_card() {
+        val t = board(mutableMapOf("rec info" to listOf(stored)))
+        withSession(t) { s ->
+            assertEquals(ListState.OldFirmware, s.card.value.recList)
+            assertTrue(showsOldButtons(s.card.value.recList))
+            assertNull(s.card.value.error)
+        }
+    }
+
+    @Test
+    fun a_failed_list_read_keeps_the_old_buttons_and_says_why() {
+        val t = board(mutableMapOf("rec info" to listOf(stored), "rec list" to listOf("rec: error, flash error")))
+        withSession(t) { s ->
+            assertEquals(ListState.Unknown, s.card.value.recList)
+            assertTrue(showsOldButtons(s.card.value.recList))
+            assertEquals("Could not read the list of recordings: flash error.", s.card.value.error)
+        }
+    }
+
+    @Test
+    fun start_on_full_storage_names_the_recording_force_deletes() {
+        val replies = mutableMapOf("rec info" to listOf(stored), "rec list" to list78, "rec start 104" to listOf(full))
+        val t = board(replies)
+        withSession(t) { s ->
+            val r = s.start()
+            assertEquals(StartResult.NeedsForce(shown(s)!!.recordings.first { it.number == 8L }), r)
+            assertEquals(2, t.sent().count { it == "rec list" }) // read again before asking
+            assertFalse("rec start 104 force" in t.sent())
+        }
+    }
+
+    @Test
+    fun start_is_refused_when_the_list_cannot_be_read_before_forcing() {
+        val replies = mutableMapOf("rec info" to listOf(stored), "rec list" to list78, "rec start 104" to listOf(full))
+        val t = board(replies)
+        withSession(t) { s ->
+            replies["rec list"] = listOf("rec: error, flash error")
+            assertEquals(
+                StartResult.Failed("Could not start: could not read the list of recordings, so the one a forced start would delete is unknown."),
+                s.start(),
+            )
+            assertFalse("rec start 104 force" in t.sent())
+        }
+    }
+
+    @Test
+    fun a_recording_starting_reads_the_list_again() {
+        val replies = mutableMapOf("rec info" to listOf(idle), "rec list" to listOf("rec list end 0, free 60 of 60 blocks"))
+        val t = board(replies)
+        withSession(t) { s ->
+            replies["rec start 104"] = listOf(recording)
+            replies["rec info"] = listOf(recording)
+            replies["rec live 0"] = listOf("rec: error, not recording")
+            replies["rec list"] = listOf("rec item 1: recording, 10 samples, 104 Hz, 0.1 s, downloaded no, blocks 1", "rec list end 1, free 59 of 60 blocks")
+            assertEquals(StartResult.Started, s.start())
+            assertEquals(listOf(1L), shown(s)!!.recordings.map { it.number })
+        }
+    }
+
+    @Test
+    fun delete_recording_sends_its_number_and_reads_the_list_again() {
+        val replies = mutableMapOf("rec info" to listOf(stored), "rec list" to list78, "rec erase 7" to listOf(stored))
+        val t = board(replies)
+        withSession(t) { s ->
+            replies["rec list"] = listOf(list78[1], "rec list end 1, free 58 of 60 blocks")
+            s.action { s.deleteRecording(7) }
+            assertTrue("rec erase 7" in t.sent())
+            assertEquals(listOf(8L), shown(s)!!.recordings.map { it.number })
+            assertNull(s.card.value.error)
+        }
+    }
+
+    @Test
+    fun delete_recording_error_is_shown() {
+        val replies = mutableMapOf("rec info" to listOf(stored), "rec list" to list78, "rec erase 9" to listOf("rec: error, no recording 9"))
+        val t = board(replies)
+        withSession(t) { s ->
+            s.action { s.deleteRecording(9) }
+            assertEquals("Could not delete recording 9: no recording 9.", s.card.value.error)
         }
     }
 }

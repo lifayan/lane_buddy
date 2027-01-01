@@ -61,9 +61,10 @@ class BoardHub(
     fun setVisible(visible: Boolean) = _sessions.value.forEach { it.setVisible(visible) }
 
     /**
-     * Starts every connected board that is not recording, all at once. Boards holding a recording
-     * that was not downloaded are asked about once, together, through [askHeld]; declining starts
-     * only the others.
+     * Starts every connected board that is not recording, all at once. Boards that are full are
+     * asked about once, together, through [askHeld], naming the recording each would delete;
+     * declining starts only the others. A board whose list can't be read is not forced: its card
+     * says why.
      */
     suspend fun startAll(askHeld: suspend (question: String) -> Boolean) {
         val connected = _sessions.value.filter { it.connected }
@@ -73,10 +74,22 @@ class BoardHub(
         _groupBusy.value = true
         try {
             val replies = sendAll(targets, force = false)
-            val held = StartAll.held(StartAll.targets(boards), replies).map { b -> targets.first { it.address == b.id } }
             val final = replies.toMutableList()
+            val full = StartAll.held(StartAll.targets(boards), replies).map { b -> targets.first { it.address == b.id } }
+            val choices = coroutineScope { full.map { s -> async { s.forceChoice() } }.awaitAll() }
+            val held = mutableListOf<BoardSession>()
+            val victims = mutableListOf<Recording?>()
+            full.forEachIndexed { k, s ->
+                when (val c = choices[k]) {
+                    is ForceChoice.Refuse -> final[targets.indexOf(s)] = StartReply(c.error)
+                    is ForceChoice.Delete -> {
+                        held += s
+                        victims += c.victim
+                    }
+                }
+            }
             if (held.isNotEmpty()) {
-                val again = askHeld(StartAll.question(held.map { Board(it.address, title(it), false, false) }))
+                val again = askHeld(startAllPrompt(held.mapIndexed { i, s -> HeldBoard(title(s), victims[i]) }))
                 val forced = if (again) sendAll(held, force = true) else emptyList()
                 held.forEachIndexed { i, s ->
                     val at = targets.indexOf(s)
@@ -84,7 +97,10 @@ class BoardHub(
                         final[at] = forced[i]
                     } else {
                         final[at] = StartReply(null)
-                        s.showError("Not started: its last recording was not downloaded.")
+                        s.showError(
+                            if (s.card.value.recList is ListState.Shown) "Not started: storage full."
+                            else "Not started: its last recording was not downloaded.",
+                        )
                     }
                 }
             }

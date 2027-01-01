@@ -1,8 +1,9 @@
-// One connected board: its link, recording status, live charts, battery, download and swim
-// report, shown as a card built from <template id="board-card">; its saved reports are on the
-// Reports tab. The page (app.js) holds one BoardSession per board.
+// One connected board: its link, recording status, live charts, battery, its recordings (a list
+// with Download CSV and Delete on each, or one recording on older firmware) and swim report, shown
+// as a card built from <template id="board-card">; its saved reports are on the Reports tab. The
+// page (app.js) holds one BoardSession per board.
 import { BoardLink } from './ble.js';
-import { parseStatus, parseError, parseLiveLine, parseBattery, parseTempLine, parseLabel, parseLabelError, labelCommand, decodeSamples, SAMPLE_SIZE } from './protocol.js';
+import { parseStatus, parseError, parseLiveLine, parseBattery, parseTempLine, parseLabel, parseLabelError, labelCommand, decodeSamples, parseRecListLine, SAMPLE_SIZE } from './protocol.js';
 import { LiveStore, LivePanel } from './chart.js';
 import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
@@ -11,6 +12,7 @@ import { reportSummary } from './report-summary.js';
 import { summaryHtml } from './report-view.js';
 import { SavedReports, setClock, readTemp, liveTempText } from './reports.js';
 import { downloadReport } from './report-csv.js';
+import { readRecList, isStorageFull, forcePrompt, deletePrompt, recordingText, clock, showsOldButtons, forceChoice, roomState, downloadDisabled } from './rec-list.js';
 
 const FIRMWARE = 'bringup';
 const BATTERY_EVERY_MS = 30000;
@@ -23,12 +25,7 @@ const isLabelDone = (line) => parseLabel(line) !== null || parseLabelError(line)
 
 /* ---------- formatting ---------- */
 
-export const clock = (s) => {
-  const t = Math.max(0, Math.round(s));
-  const ss = String(t % 60).padStart(2, '0');
-  if (t < 3600) return `${Math.floor(t / 60)}:${ss}`;
-  return `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${ss}`;
-};
+export { clock };
 const num = (n) => n.toLocaleString('en-US');
 /** Bytes as "940 bytes", "176 kB" or "1.2 MB" (1 kB = 1000 bytes). */
 function size(bytes) {
@@ -55,6 +52,10 @@ export class BoardSession {
     this.link = link;
     this.host = host;
     this.status = null;     // last parsed `rec info`
+    this.recList = undefined; // {recordings (newest first), free} from `rec list`; null on older
+                              // firmware (one recording); undefined until asked
+    this.listBusy = false;  // the page's own `rec list` is running: its lines stay out of the log
+    this.listKey = '';      // the rows on the card, to rebuild them only when the list changes
     this.busy = false;      // a download or action is running
     this.pollTimer = 0;
     this.quietData = 0;     // `rec data` lines hidden from the log during a download
@@ -114,7 +115,8 @@ export class BoardSession {
       battery: q('.battery'), batteryFill: q('.battery-fill'), batteryText: q('.battery-text'),
       batteryCheck: q('.battery-check'),
       start: q('.start'), stop: q('.stop'), elapsed: q('.elapsed'),
-      copy: q('.copy'), download: q('.download'), del: q('.delete'),
+      copy: q('.copy'), actions: q('.copy-row .actions'), download: q('.download'), del: q('.delete'),
+      list: q('.rec-list'),
       transfer: q('.transfer'), fill: q('.rope-fill'), rope: q('.rope'), transferText: q('.transfer-text'),
       error: q('.error'),
       pool: q('.pool'), rest: q('.rest'), position: q('.position'), refresh: q('.refresh'), reportNote: q('.report-note'),
@@ -205,6 +207,8 @@ export class BoardSession {
     ui.stop.disabled = !on || this.busy || !recording;
     ui.download.disabled = !on || this.busy || !hasCopy;
     ui.del.disabled = !on || this.busy || recording || !s || s.state === 'idle';
+    ui.actions.hidden = !showsOldButtons(this.recList); // the one-recording buttons
+    this.renderList();
     ui.pool.disabled = !on || this.swimBusy;
     ui.rest.disabled = !on || this.swimBusy;
     ui.refresh.disabled = !on || this.swimBusy;
@@ -235,6 +239,11 @@ export class BoardSession {
       ui.elapsed.textContent = '';
     }
 
+    if (this.recList) {
+      this.renderRoom();
+      return;
+    }
+    ui.copy.classList.remove('full');
     let text;
     switch (s.state) {
       case 'idle':
@@ -256,6 +265,76 @@ export class BoardSession {
     }
     if (s.dropped) text += ` ${num(s.dropped)} samples dropped.`;
     ui.copy.textContent = text;
+  }
+
+  /** The rows of `rec list`, newest first, each with Download CSV and Delete. Rebuilt only when
+   *  the list changes, so a button keeps its focus through the 1 s status poll. */
+  renderList() {
+    const { ui } = this;
+    const list = this.connected ? this.recList : null;
+    ui.list.hidden = !list || list.recordings.length === 0;
+    if (!list) return;
+    const key = JSON.stringify(list.recordings.map((r) => [r.number, r.state, r.samples, r.downloaded]));
+    if (key !== this.listKey) {
+      this.listKey = key;
+      ui.list.replaceChildren(...list.recordings.map((r) => this.recordingRow(r)));
+    }
+    const live = this.status?.state === 'recording' ? this.status.seconds : null;
+    const recording = this.status?.state === 'recording';
+    list.recordings.forEach((r, i) => {
+      const row = ui.list.children[i];
+      row.querySelector('.rec-detail').textContent = recordingText(r, live).detail;
+      const download = row.querySelector('.rec-download');
+      const del = row.querySelector('.rec-delete');
+      // the board answers `rec read` with busy while recording
+      if (download) {
+        download.disabled = downloadDisabled(r, { busy: this.busy, recording });
+        download.title = recording ? 'Stop the recording to download' : '';
+      }
+      if (del) del.disabled = this.busy;
+    });
+  }
+
+  recordingRow(r) {
+    const li = document.createElement('li');
+    li.className = 'rec-row';
+    li.classList.toggle('is-live', r.state === 'recording');
+    li.classList.toggle('is-new', r.state !== 'recording' && !r.downloaded);
+    const text = recordingText(r);
+    const name = document.createElement('span');
+    name.className = 'rec-name';
+    name.textContent = text.name;
+    const detail = document.createElement('span');
+    detail.className = 'rec-detail';
+    detail.textContent = text.detail;
+    li.append(name, detail);
+    if (r.state === 'recording') return li;
+    const actions = document.createElement('span');
+    actions.className = 'rec-actions';
+    if (r.samples > 0) {
+      const download = document.createElement('button');
+      download.className = 'primary rec-download';
+      download.textContent = 'Download CSV';
+      download.setAttribute('aria-label', `Download recording ${r.number} as CSV`);
+      download.addEventListener('click', () => this.action(() => this.downloadRecording(r.number)));
+      actions.append(download);
+    }
+    const del = document.createElement('button');
+    del.className = 'danger rec-delete';
+    del.textContent = 'Delete';
+    del.setAttribute('aria-label', `Delete recording ${r.number}`);
+    del.addEventListener('click', () => this.action(() => this.deleteRecording(r.number)));
+    actions.append(del);
+    li.append(actions);
+    return li;
+  }
+
+  /** Under the list: the room left (from the status poll's free count when it has one), or
+   *  that storage is full. */
+  renderRoom() {
+    const { text, full } = roomState(this.status, this.recList, this.host.rate());
+    this.ui.copy.textContent = text;
+    this.ui.copy.classList.toggle('full', full);
   }
 
   /** render(), then tell the page (tab dot, Start all / Stop all). */
@@ -287,6 +366,7 @@ export class BoardSession {
     }
     try {
       await this.refresh();
+      await this.readList();
     } catch (e) {
       this.showError(e.message);
     }
@@ -302,6 +382,7 @@ export class BoardSession {
     clearInterval(this.batteryTimer);
     this.log(`${this.title} disconnected`, 'note');
     this.status = null;
+    this.recList = undefined; // the next connect may find other firmware
     this.linkText = '';
     this.syncPoll();
     this.update();
@@ -333,6 +414,7 @@ export class BoardSession {
       this.quietData++;
       return;
     }
+    if (this.listBusy && (line === '$ rec list' || parseRecListLine(line))) return; // shown as the list
     if (line.startsWith('$ ')) {
       if (/^\$ rec (read|info)\b/.test(line) && this.busy) return; // download traffic
       if (/^\$ rec info$/.test(line) && this.pollTimer) return;   // the 1 s status poll
@@ -360,9 +442,33 @@ export class BoardSession {
     }
     this.syncPoll();
     this.update();
-    // a recording began or ended: the board's saved reports changed with it
-    if (s && before && (before === 'recording') !== (s.state === 'recording')) this.saved.load();
+    // a recording began or ended (also by itself: storage full, or the board lay still): the
+    // board's saved reports and its list of recordings changed with it
+    if (s && before && (before === 'recording') !== (s.state === 'recording')) {
+      this.saved.load();
+      await this.readList();
+    }
     return s;
+  }
+
+  /** Reads `rec list` into the card; resolves to true when the card's list is now current
+   *  (also on older firmware, which has none: recList null). A failure keeps the list the card
+   *  has, says why, and resolves to false. */
+  async readList() {
+    if (this.recList === null) return true;
+    if (!this.connected) return false;
+    this.listBusy = true;
+    let ok = false;
+    try {
+      this.recList = await readRecList(this.link);
+      ok = true;
+    } catch (e) {
+      this.showError(`Could not read the list of recordings: ${e.message}.`);
+    } finally {
+      this.listBusy = false;
+    }
+    this.update();
+    return ok;
   }
 
   /* While recording, ask for the status every second and run the live loop. */
@@ -685,10 +791,19 @@ export class BoardSession {
     return err;
   }
 
+  /** What a forced start would delete, from a fresh list: {victim} (null on older firmware) or
+   *  {error} when it cannot be known. */
+  async forceChoice() {
+    const ok = await this.readList();
+    return forceChoice(this.recList, ok);
+  }
+
   async start() {
     let err = await this.sendStart(false);
-    if (err && /not downloaded/.test(err)) {
-      if (!confirm(`The recording on ${this.title} has not been downloaded. Record over it?`)) return;
+    if (isStorageFull(err)) {
+      const choice = await this.forceChoice();
+      if (choice.error) throw new Error(`Could not start: ${choice.error}.`);
+      if (!confirm(forcePrompt(this.title, choice.victim))) return;
       err = await this.sendStart(true);
     }
     if (err) throw new Error(`Could not start: ${err}.`);
@@ -726,30 +841,61 @@ export class BoardSession {
     await this.refresh();
   }
 
+  /** Deletes one recording of the list (`rec erase <n>`), after asking. */
+  async deleteRecording(number) {
+    const r = this.recList?.recordings.find((x) => x.number === number);
+    if (!r || !confirm(deletePrompt(this.title, r))) return;
+    const lines = await this.link.command(`rec erase ${number}`);
+    const err = lines.map(parseError).find((e) => e !== null);
+    if (err) {
+      await this.readList();
+      throw new Error(`Could not delete recording ${number}: ${err}.`);
+    }
+    await this.refresh();
+    await this.readList();
+  }
+
   setProgress(f, text) {
     this.ui.fill.style.width = `${(f * 100).toFixed(1)}%`;
     this.ui.rope.setAttribute('aria-valuenow', String(Math.round(f * 100)));
     this.ui.transferText.textContent = text;
   }
 
+  /** The one recording of older firmware. */
   async download() {
     const s = await this.refresh();
     if (!s || s.damaged || !(s.state === 'stored' || s.state === 'incomplete') || s.samples === 0) {
       throw new Error('There is no recording on the board to download.');
     }
+    await this.save(s, null);
+  }
+
+  /** One recording of the list, by number (`rec read <n> …`). */
+  async downloadRecording(number) {
+    await this.readList();
+    const r = this.recList?.recordings.find((x) => x.number === number);
+    if (!r) throw new Error(`Recording ${number} is no longer on the board.`);
+    if (r.state === 'recording' || r.samples === 0) throw new Error(`Recording ${number} has nothing to download yet.`);
+    await this.save(r, number);
+    await this.readList(); // it now shows as downloaded
+  }
+
+  /** Downloads s ({samples, rateHz, seconds}) and saves it as CSV; number null for the newest. */
+  async save(s, number) {
     await this.readLabel(); // the CSV carries the board's label as it is now
     const total = s.samples * SAMPLE_SIZE;
+    const say = (t) => (number === null ? t[0].toUpperCase() + t.slice(1) : `Recording ${number}: ${t}`);
     const t0 = performance.now();
     this.quietData = 0;
     this.ui.transfer.hidden = false;
-    this.setProgress(0, `Downloading ${size(total)}…`);
+    this.setProgress(0, say(`downloading ${size(total)}…`));
     let bytes;
     try {
       bytes = await downloadAll(this.link, total, (f) => {
         const secs = (performance.now() - t0) / 1000;
         const left = f > 0 ? secs / f - secs : 0;
-        this.setProgress(f, `${Math.round(f * 100)}%, ${size(Math.round(f * total))} of ${size(total)}, ${clock(left)} left`);
-      });
+        this.setProgress(f, say(`${Math.round(f * 100)}%, ${size(Math.round(f * total))} of ${size(total)}, ${clock(left)} left`));
+      }, number);
     } catch (e) {
       this.setProgress(0, '');
       this.ui.transfer.hidden = true;
@@ -763,11 +909,11 @@ export class BoardSession {
     const csv = toCsv(meta, decodeSamples(bytes));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-    a.download = fileName(this.name, this.label);
+    a.download = fileName(this.name, this.label, new Date(), number);
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    this.setProgress(1, `Downloaded ${size(total)} in ${secs.toFixed(1)} s (${size(Math.round(total / secs))}/s). ` +
-      `Saved ${a.download}, ${size(csv.length)}, ${num(s.samples)} samples.`);
+    this.setProgress(1, say(`downloaded ${size(total)} in ${secs.toFixed(1)} s (${size(Math.round(total / secs))}/s). ` +
+      `Saved ${a.download}, ${size(csv.length)}, ${num(s.samples)} samples.`));
     this.log(`downloaded ${num(total)} bytes in ${this.quietData} checked lines`, 'note');
     await this.refresh();
   }

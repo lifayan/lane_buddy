@@ -15,24 +15,13 @@ class StartAllTest {
     }
 
     @Test
-    fun held_are_the_not_downloaded_replies() {
-        val replies = listOf(StartReply("recording not downloaded, use force"), StartReply(null))
-        assertEquals(listOf(b), StartAll.held(listOf(b, c), replies))
+    fun held_are_the_replies_a_force_would_get_past() {
+        val full = listOf(StartReply("storage full (rec start force)"), StartReply(null))
+        assertEquals(listOf(b), StartAll.held(listOf(b, c), full))
+        // older firmware's one recording not downloaded
+        val old = listOf(StartReply(null), StartReply("recording not downloaded (rec start force)"))
+        assertEquals(listOf(c), StartAll.held(listOf(b, c), old))
         assertEquals(emptyList<Board>(), StartAll.held(listOf(b, c), listOf(StartReply("flash error"), StartReply(null))))
-    }
-
-    @Test
-    fun question_for_one_and_for_several() {
-        assertEquals(
-            "XIAO-F89D (Alice) has a recording that was not downloaded. Record over it and start anyway?\n\n" +
-                "Cancel starts only the other boards.",
-            StartAll.question(listOf(a)),
-        )
-        assertEquals(
-            "XIAO-F89D (Alice), XIAO-7D74 have recordings that were not downloaded. Record over them and start anyway?\n\n" +
-                "Cancel starts only the other boards.",
-            StartAll.question(listOf(a, b)),
-        )
     }
 
     @Test

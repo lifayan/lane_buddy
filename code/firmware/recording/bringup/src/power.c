@@ -14,7 +14,7 @@
  * CONFIG_BRINGUP_IDLE_OFF_MIN minutes (0: never).
  *
  * With CONFIG_BRINGUP_REC_AUTOSTART_HZ set (off by default), a wake from off (USR or a shake)
- * starts a recording, unless the stored one has not been downloaded yet (rec_autostart).
+ * starts a recording, unless storage is full of recordings not yet downloaded (rec_autostart).
  */
 #include <stdio.h>
 
@@ -217,8 +217,8 @@ static void autostart(void)
 
 	if (err == 0) {
 		printk("rec: started on wake at %d Hz\n", CONFIG_BRINGUP_REC_AUTOSTART_HZ);
-	} else if (err == -EEXIST) {
-		printk("rec: not started on wake, the last recording is not downloaded\n");
+	} else if (err == -ENOSPC) {
+		printk("rec: not started on wake, storage full (download or delete a recording)\n");
 	} else {
 		printk("rec: not started on wake (%d)\n", err);
 	}
