@@ -24,10 +24,15 @@
 #define HEAD_BLOCKS 8     /* head after this many head blocks (not wrist yet) */
 #define B_START 8 /* boundary kinds beside SWIM_TURN and SWIM_REST */
 #define B_END 9
+#define STROKE_WIN_S 10.0f /* wrist: the stroke either side of a rest, over this long, */
+#define STROKE_MIN 4       /* from at least this many firm cycles each side */
+#define REF_N 3            /* full lengths behind the reference (their median) */
 
+/* wall: the swimmer turned around across it (a turn; a rest holding a turn-around, see wall_of) */
 struct span {
 	float e, n;
 	uint8_t kind;
+	bool wall;
 };
 
 /* Where the cycles are counted: an array, or a ring with the count ever added to it. */
@@ -52,6 +57,10 @@ struct builder {
 	int max, n;
 	bool truncated;
 	uint8_t prev_kind;
+	bool prev_wall; /* prev is at a wall: a turn, or a rest judged so by wall_of */
+	/* the last REF_N full lengths, newest at ref_at - 1: cycles and time (0.1 s) */
+	uint16_t ref_cyc[REF_N], ref_ds[REF_N];
+	uint8_t ref_n, ref_at;
 	float prev_next;
 	uint32_t cyc_before, br_before; /* cycles before prev_next - TOL; breaths before prev_next
 					 * (before the first cycle at the start) */
@@ -156,6 +165,7 @@ static int merge_close(struct span *a, int n)
 	for (int i = 0; i < n; i++) {
 		if (m > 0 && (double)a[i].e - (double)a[m - 1].n < (double)MERGE_S) {
 			a[m - 1].n = fmaxf(a[m - 1].n, a[i].n);
+			a[m - 1].wall |= a[i].wall;
 		} else {
 			a[m++] = a[i];
 		}
@@ -188,7 +198,9 @@ static int build_bounds(int ni)
 		}
 		for (int i = 0; i < nl; i++) {
 			if (inside[i]) {
-				rests[nr + moved++] = (struct span){loose[i].e, loose[i].n, SWIM_REST};
+				/* an absorbed turn is a turn-around in the rest; a stop is not */
+				rests[nr + moved++] = (struct span){loose[i].e, loose[i].n, SWIM_REST,
+								    loose[i].kind == SWIM_TURN};
 			} else {
 				loose[keep++] = loose[i];
 			}
@@ -234,8 +246,9 @@ static float median(float *x, int n)
 	return n % 2 ? x[n / 2] : (x[n / 2 - 1] + x[n / 2]) / 2;
 }
 
-/* wrist_stroke_feature over the firm peaks in [a, b] still in the ring, then the threshold */
-static uint8_t wrist_stroke(float a, float b)
+/* wrist_stroke_feature over the firm peaks in [a, b] still in the ring, then the threshold;
+ * unknown from fewer than min peaks */
+static uint8_t wrist_stroke_min(float a, float b, int min)
 {
 	const struct swim_peaks *p = swim_wrist_firm();
 	const float *z = swim_wrist_firm_z();
@@ -248,10 +261,15 @@ static uint8_t wrist_stroke(float a, float b)
 			zs[n++] = z[i];
 		}
 	}
-	if (n == 0) {
+	if (n == 0 || n < min) {
 		return SWIM_STROKE_UNKNOWN;
 	}
 	return median(zs, n) < SWIM_WRIST_BACK_THRESHOLD ? SWIM_STROKE_BACK : SWIM_STROKE_FREE;
+}
+
+static uint8_t wrist_stroke(float a, float b)
+{
+	return wrist_stroke_min(a, b, 1);
 }
 
 /* freestyle when more than 5% of the length's samples exceed 2.5 rad/s (breathing spikes) */
@@ -272,16 +290,79 @@ static float start_of(const struct builder *b)
 	return b->prev_kind == B_START ? b->cyc.first : b->prev_next;
 }
 
+/* Whether boundary bd is at a wall: a turn; a rest where the swimmer turned around (bd->wall);
+ * and on the wrist a rest across which the stroke changes between freestyle and backstroke, as
+ * told by at least STROKE_MIN firm cycles within STROKE_WIN_S on each side (swimming, not arm
+ * movement at the wall): swimmers change stroke at the wall, and the wrist orientation at firm
+ * cycles is no heading across that change. The start and end of the swim are not. */
+static bool wall_of(const struct ctx *c, const struct span *bd)
+{
+	if (bd->kind == SWIM_TURN || (bd->kind == SWIM_REST && bd->wall)) {
+		return true;
+	}
+	if (bd->kind != SWIM_REST || c->method != SWIM_POS_WRIST) {
+		return false;
+	}
+	uint8_t before = wrist_stroke_min(bd->e - STROKE_WIN_S, bd->e + TOL, STROKE_MIN);
+	uint8_t after = wrist_stroke_min(bd->n - TOL, bd->n + STROKE_WIN_S, STROKE_MIN);
+
+	return before != SWIM_STROKE_UNKNOWN && after != SWIM_STROKE_UNKNOWN && before != after;
+}
+
+static float median3(const uint16_t *v, int n)
+{
+	if (n < 3) {
+		return n == 1 ? v[0] : ((float)v[0] + (float)v[1]) / 2;
+	}
+	uint16_t lo = v[0] < v[1] ? v[0] : v[1], hi = v[0] < v[1] ? v[1] : v[0];
+
+	return v[2] < lo ? lo : v[2] > hi ? hi : v[2];
+}
+
+/* Whether a length next to a rest looks like a length: at least half the cycles of the
+ * reference and at most twice its time, the reference being the median of the last REF_N full
+ * lengths (any length before the first). A swimmer who stops a few strokes after a wall and
+ * turns back (28 Dec 2026), or who drifts and stands for a minute in a small pool, has not swum
+ * a length. */
+static bool like_a_length(const struct builder *b, uint32_t cycles, float dur)
+{
+	if (b->ref_n == 0) {
+		return true;
+	}
+	return 2.0f * (float)cycles >= median3(b->ref_cyc, b->ref_n) &&
+	       dur * 10.0f <= 2.0f * median3(b->ref_ds, b->ref_n);
+}
+
+static void add_ref(struct builder *b, uint32_t cycles, float dur)
+{
+	float ds = dur * 10.0f;
+
+	b->ref_cyc[b->ref_at] = (uint16_t)(cycles > UINT16_MAX ? UINT16_MAX : cycles);
+	b->ref_ds[b->ref_at] = (uint16_t)(ds >= (float)UINT16_MAX ? UINT16_MAX : ds > 0 ? ds : 0);
+	b->ref_at = (uint8_t)((b->ref_at + 1) % REF_N);
+	if (b->ref_n < REF_N) {
+		b->ref_n++;
+	}
+}
+
 /* The length from prev to boundary bd, then bd becomes prev. */
 static void emit(struct builder *b, const struct ctx *c, const struct span *bd)
 {
 	float a = start_of(b);
+	bool wall = wall_of(c, bd);
 	uint32_t before = b->prev_kind == B_START ? 0 : b->cyc_before;
 	uint32_t to = count_to(&c->cyc, bd->e + TOL, true);
 	uint32_t cycles = to > before ? to - before : 0;
 
 	b->rested |= b->prev_kind == SWIM_REST;
 	if (cycles) {
+		bool next_to_rest = b->prev_kind == SWIM_REST || bd->kind == SWIM_REST;
+		float dur = bd->e - a;
+		bool full = b->prev_wall && wall && (!next_to_rest || like_a_length(b, cycles, dur));
+
+		if (full) {
+			add_ref(b, cycles, dur);
+		}
 		if (b->rested && b->kept) {
 			b->set++;
 		}
@@ -301,7 +382,7 @@ static void emit(struct builder *b, const struct ctx *c, const struct span *bd)
 				.start = a,
 				.end = bd->e,
 				.cycles = (uint16_t)(cycles > UINT16_MAX ? UINT16_MAX : cycles),
-				.full = b->prev_kind == SWIM_TURN && bd->kind == SWIM_TURN,
+				.full = full,
 				.stops = (uint8_t)(stops > UINT8_MAX ? UINT8_MAX : stops),
 				.stroke = SWIM_STROKE_UNKNOWN,
 				.breaths = -1,
@@ -328,6 +409,7 @@ static void emit(struct builder *b, const struct ctx *c, const struct span *bd)
 		return;
 	}
 	b->prev_kind = bd->kind;
+	b->prev_wall = wall;
 	b->prev_next = bd->n;
 	b->cyc_before = count_to(&c->cyc, bd->n - TOL, false);
 	if (c->method == SWIM_POS_HEAD) {
@@ -432,7 +514,11 @@ static int gather(const struct builder *b, const struct ctx *c, float *cap)
 		    (b->prev_kind != B_START && e->end <= b->prev_next)) {
 			continue;
 		}
-		keep_item((struct span){e->end, e->next, e->kind}, &n, cap);
+		bool turned = fabsf((float)e->yaw) > SWIM_TURN_DEG;
+
+		keep_item((struct span){e->end, e->next, e->kind,
+					e->kind == SWIM_TURN || (e->kind == SWIM_REST && turned)},
+			  &n, cap);
 	}
 	for (int g = 0; g < b->ngaps; g++) {
 		keep_item(b->gaps[g], &n, cap);
@@ -506,7 +592,7 @@ static bool add_gap(struct builder *b, float a, float t)
 	if (b->ngaps == GAP_MAX) {
 		return false;
 	}
-	b->gaps[b->ngaps++] = (struct span){a, t, SWIM_REST};
+	b->gaps[b->ngaps++] = (struct span){a, t, SWIM_REST, false}; /* no heading known */
 	return true;
 }
 
@@ -539,7 +625,7 @@ int swim_build_lengths(const struct swim_event *ev, int nev, const float *cyc, i
 				break;
 			}
 		}
-		const struct span end = {cyc[ncyc - 1], cyc[ncyc - 1], B_END};
+		const struct span end = {cyc[ncyc - 1], cyc[ncyc - 1], B_END, false};
 
 		emit(&b, &c, &end);
 	}
@@ -672,7 +758,7 @@ void swim_lengths_step(float now, bool at_end)
 		}
 		advance(b, &c, at_end, upto, at_end ? INFINITY : horizon);
 		if (at_end && !full) {
-			const struct span end = {b->cyc.last, b->cyc.last, B_END};
+			const struct span end = {b->cyc.last, b->cyc.last, B_END, false};
 
 			emit(b, &c, &end);
 		}

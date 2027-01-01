@@ -206,7 +206,12 @@ def twist_deg(qa, qb):
 
 
 def firm_peaks(g):
-    """Sample indices of the firm arm cycles in the 1 Hz low-passed wrist |gyro|."""
+    """Sample indices of the firm arm cycles in the 1 Hz low-passed wrist |gyro|.
+
+    Since 2027-01-01 the board (code/firmware/reporting, swim_stream.c) also drops a lone firm
+    peak, one with no other loose peak 0.5-4 s away on either side (arm movement at the wall).
+    This prototype does not; replay_check.py, not swim.py, is the contract.
+    """
     return find_peaks(g, distance=int(0.9 * FS), prominence=2.0, height=4.0)[0]
 
 

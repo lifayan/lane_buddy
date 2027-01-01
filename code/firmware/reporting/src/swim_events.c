@@ -7,7 +7,7 @@
 #include "swim_orient.h"
 #include "swim_stream.h"
 
-#define TURN_DEG 100.0f
+#define TURN_DEG SWIM_TURN_DEG
 #define SCAN_DEG 120.0f
 #define STOP_S 5.0f
 #define REST_S 60.0f
@@ -509,6 +509,8 @@ static bool wrist_final(const struct run_ev *r, float upto)
 {
 	struct pk loose = pk_of(swim_wrist_loose(), upto), firm = pk_of(swim_wrist_firm(), upto);
 	const struct pk *lists[2] = {&loose, &firm};
+	/* each list is settled this far: the firm list holds back a peak waiting for a neighbour */
+	const float settled[2] = {upto, fminf(upto, swim_wrist_firm_settled_s())};
 	const float min_s[2] = {GAP_S, STOP_S};
 	float len = r->ev.next - r->ev.end, reach = r->x;
 
@@ -526,7 +528,7 @@ static bool wrist_final(const struct run_ev *r, float upto)
 			for (int j = j0 < 0 ? 0 : j0; j < l->m; j++) {
 				float a = at(l, j);
 				bool open = j + 1 >= l->m;
-				float b = open ? upto : at(l, j + 1); /* open: a lower bound */
+				float b = open ? settled[i] : at(l, j + 1); /* open: a lower bound */
 				/* one starting inside the pause sorts among its gaps: unless it merges
 				 * there, it splits the pause and everything after it re-merges */
 				bool inside = a < r->x;

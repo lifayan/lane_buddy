@@ -7,6 +7,14 @@
  * turns left over less than 10 s apart are one. The first length starts at the first cycle, the
  * last ends at the last; a length without a cycle is dropped (the set still goes up across it).
  *
+ * A length is full when both of its boundaries are at a wall: a turn, or a rest where the swimmer
+ * turned around (a rest event of |yaw| over SWIM_TURN_DEG, or one that absorbed a turn) or, on
+ * the wrist, across which the stroke changes between freestyle and backstroke (at least 4 firm
+ * cycles within 10 s on each side). A rest with no such sign (a long cycle gap, a stop, a rest
+ * of small yaw) is mid-pool. A length next to a rest is full only if it also looks like a length:
+ * at least half the cycles and at most twice the time of the median of the last 3 full lengths,
+ * so that a stop a few strokes after a wall, turning back, is no length.
+ *
  * A boundary is final, and with it the length that ends there, once nothing that becomes final
  * later can merge with it or absorb it: the method's next final event cannot start before its
  * next + 10 s (swim_events_pending), and a cycle at or after next + 10 s has settled far enough
@@ -40,7 +48,7 @@ bool swim_lengths_truncated(enum swim_pos method);
  * (ascending). Writes at most max lengths to out and returns their count; *truncated tells if
  * there were more, or if a chain of merges spanning more than one build's items (48) had to be
  * cut, so a boundary may differ from build_lengths. stroke is unknown, breaths -1 and final_at 0
- * (no stream behind them). */
+ * (no stream behind them), so no rest is a wall by a stroke change here. */
 int swim_build_lengths(const struct swim_event *ev, int nev, const float *cyc, int ncyc,
 		       struct swim_length *out, int max, bool *truncated);
 

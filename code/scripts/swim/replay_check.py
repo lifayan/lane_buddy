@@ -10,10 +10,11 @@ row), prints a table per recording and the contract side by side for both rates,
 CONTRACT PASS or CONTRACT FAIL: <reasons> (exit code 1).
 
 Each board's recordings run in date order, each seeded with the previous one's final gyro bias,
-as the board stores it (F89D: 20 Dec from 0, 26 Dec, 28 Dec; 7D74: 26 Dec from 0, 28 Dec).
+as the board stores it (F89D: 20 Dec from 0, 26 Dec, 28 Dec, 1 Jan; 7D74: 26 Dec from 0, 28 Dec,
+1 Jan).
 
 What blocks (wrist only, freestyle only for now; both rates):
-  - position: `wrist` on every wrist recording (20, 26, 28 Dec and 28 Dec mirrored);
+  - position: `wrist` on every wrist recording (20, 26, 28 Dec, 28 Dec mirrored and 1 Jan);
   - short lengths: the 28 Dec wrist small-pool part cut from 1640, 1665 and 1690 s to 1850 s
     (cuts made in a temp dir, seeded like 28 Dec) settles `wrist` whatever the 10 s block grid;
   - touches: a labelled touch is found when a final wrist turn or rest has it in
@@ -24,9 +25,17 @@ What blocks (wrist only, freestyle only for now; both rates):
     starting within 3 s of the push, ending within 3 s of the next touch, with cycles within 2 of
     swim.py's firm peaks between them;
   - stroke: every labelled freestyle push -> touch on 26 and 28 Dec is `freestyle` in the wrist
-    length that overlaps it most.
+    length that overlaps it most;
+  - 1 Jan (two swimmers, 50 m pool; the labels' `swimmer` column): touches found as above, at least
+    7 of the man's 8; at least 4 of his 5 labelled full lengths have a full wrist length starting
+    within 3 s of the push and ending within 3 s of his next touch (cycles printed, not checked).
+    No full wrist length ends at any of his 4 labelled stops, or starts at his 3 resumes after
+    one (within 3 s).
+    The woman's touches (6 of 7) and full lengths (5 of 5) are printed only, for now. 1 Jan labels
+    never enter the 26/28 Dec counts.
 Printed only: the head board (position, touches >= 20 of 22, stops 3 of 3, its lengths, stroke
-type), wrist backstroke, the set numbers, and how long after the next push a turn became final.
+type), wrist backstroke, the 1 Jan stops and
+stroke types, the 1 Jan head board, the set numbers, and how long after the next push a turn became final.
 
 Needs numpy and scipy (swim.py).
 """
@@ -55,6 +64,13 @@ MIRROR_TOL_S = 0.1
 RATES = (104, 52)
 SMALL_POOL_CUTS = (1640.0, 1665.0, 1690.0)  # 28 Dec wrist, small pool: start offsets (CSV t_s)
 SMALL_POOL_END = 1850.0
+JAN1 = "01012027"
+# swimmer: (found at least, labelled, blocks). The woman is printed only (Ryan, 2027-01-01): her
+# wall rests with arm movement and weak first strokes need more swims before tuning, not one fit.
+JAN1_TOUCHES = {"man": (7, 8, True), "woman": (6, 7, False)}
+# swimmer: (full at least, labelled, blocks). Man 4 of 5: his 937.2 length ends on the turn's arm
+# movement 3.7 s after his last stroke (tolerance 3 s), the library's usual end for his lengths.
+JAN1_FULL = {"man": (4, 5, True), "woman": (5, 5, False)}
 
 
 def default_records():
@@ -195,8 +211,10 @@ def recordings(root):
         ("26 Dec wrist", board_csv("26_dec_video", "wrist"), "wrist", "26_dec_video", False, "20 Dec wrist"),
         ("28 Dec wrist", board_csv("28_dec", "wrist"), "wrist", "28_dec", False, "26 Dec wrist"),
         ("28 Dec wrist mirrored", board_csv("28_dec", "wrist"), "wrist", "28_dec", True, "26 Dec wrist"),
+        ("1 Jan wrist", board_csv(JAN1, "wrist"), "wrist", JAN1, False, "28 Dec wrist"),
         ("26 Dec head", board_csv("26_dec_video", "head"), "head", "26_dec_video", False, None),
         ("28 Dec head", board_csv("28_dec", "head"), "head", "28_dec", False, "26 Dec head"),
+        ("1 Jan head", board_csv(JAN1, "head"), "head", JAN1, False, "28 Dec head"),
     ]
 
 
@@ -299,6 +317,64 @@ def evaluate(res, recs, folders):
                    f"{len(latency)} turns" if latency else "no turns")
             notes.append(f"latency (final_at - next labelled push, wrist turns): {lat}")
 
+    # 1 Jan: two swimmers, checked per swimmer
+    _, boards, hoff, labels = folders[JAN1]
+    lab = sorted(labels, key=lambda l: float(l["wrist_s"]))
+    w = boards["wrist"]["data"]
+    firm = w[swim.firm_peaks(swim.lowpass(np.linalg.norm(w[:, 4:7], axis=1), 1.0)), 0]
+    for role in ("wrist", "head"):
+        blocks = role == "wrist"
+        r = res[f"1 Jan {role}"]
+        ev, ln = shift(r, hoff if role == "head" else 0.0)
+        ev = [e for e in ev if e["method"] == role]
+        ln = [l for l in ln if l["method"] == role]
+        for who, (need, n_lab, who_blocks) in JAN1_TOUCHES.items():
+            touches = [float(l["wrist_s"]) for l in lab if l["swimmer"] == who and l["event"] == "touch"]
+            found = [t for t in touches if covered(t, ev, ("turn", "rest"))]
+            notes += [f"{role} 1 Jan: {who} touch at {t:.1f} not found" for t in touches if t not in found]
+            check(f"{role} 1 Jan touches ({who})", len(found) >= need and len(touches) == n_lab,
+                  f"{len(found)}/{len(touches)} (>= {need})", blocks and who_blocks)
+        for l in lab:
+            if l["event"] == "stop":
+                t = float(l["wrist_s"])
+                hit = covered(t, ev, ("stop", "rest"))
+                got = f"{hit[0]['event']} {hit[0]['end']:.1f}->{hit[0]['next']:.1f}" if hit else "not found"
+                notes.append(f"{role} 1 Jan: {l['swimmer']} stop at {t:.1f}: {got}")
+        len_ok = {who: [] for who in JAN1_FULL}
+        for i, p in enumerate(lab):
+            if not (p["event"] == "push" and "big pool" in p["note"] and "(full" in p["note"]):
+                continue
+            push = float(p["wrist_s"])
+            nxt = [float(q["wrist_s"]) for q in lab[i + 1:] if q["swimmer"] == p["swimmer"]
+                   and q["event"] == "touch"]
+            touch = nxt[0] if nxt else float("inf")
+            want = int(((firm >= push - 0.5) & (firm <= touch + 0.5)).sum())
+            good = [x for x in ln if x["full"] and abs(x["start"] - push) <= LEN_TOL_S
+                    and abs(x["end"] - touch) <= LEN_TOL_S]
+            len_ok[p["swimmer"]].append(bool(good))
+            x = (good or [best_length(ln, push, touch)])[0]
+            got = "-" if x is None else (f"{x['start']:.1f}->{x['end']:.1f} {x['cycles']} cyc "
+                                         f"{'full' if x['full'] else 'part'} {x['stroke']}")
+            notes.append(f"{role} 1 Jan full length ({p['swimmer']}, {STROKE.get(p['stroke'], p['stroke'])}) "
+                         f"{push:7.1f}->{touch:7.1f} {want:2d} firm cyc | {got}{'' if good else '  MISS'}")
+        for who, (need, n_lab, who_blocks) in JAN1_FULL.items():
+            ok = len_ok[who]
+            check(f"{role} 1 Jan full lengths ({who})", sum(ok) >= need and len(ok) == n_lab,
+                  f"{sum(ok)}/{len(ok)} (>= {need})", blocks and who_blocks)
+        # No full length may end at a labelled stop of the man's, or start where he resumes after
+        # one: a mid-pool or side-wall stop is never a wall. A stop inside a full length (he stood,
+        # then swam on to the wall) is fine. The real-data pin on false fulls for the blocking swimmer.
+        man = [l for l in lab if l["swimmer"] == "man"]
+        stops = [float(l["wrist_s"]) for l in man if l["event"] == "stop"]
+        resumes = [float(man[i + 1]["wrist_s"]) for i, l in enumerate(man[:-1])
+                   if l["event"] == "stop" and man[i + 1]["event"] == "push"]
+        fulls = [x for x in ln if x["full"]]
+        bad = [f"end {t:.1f}" for t in stops if any(abs(x["end"] - t) <= LEN_TOL_S for x in fulls)]
+        bad += [f"start {t:.1f}" for t in resumes if any(abs(x["start"] - t) <= LEN_TOL_S for x in fulls)]
+        notes += [f"{role} 1 Jan: a full length at the man's stop ({b})" for b in bad]
+        check(f"{role} 1 Jan no full at stops (man)", not bad and len(stops) == 4 and len(resumes) == 3,
+              f"{len(stops) + len(resumes) - len(bad)}/{len(stops) + len(resumes)} clear", blocks)
+
     # mirror
     a = [e for e in res["28 Dec wrist"]["events"] if e["method"] == "wrist"]
     b = [e for e in res["28 Dec wrist mirrored"]["events"] if e["method"] == "wrist"]
@@ -333,7 +409,7 @@ def main():
         except (OSError, IndexError) as e:
             print(f"CONTRACT FAIL: recordings not found under {args.records}: {e}")
             return 1
-        folders = {f: swim.load_folder(os.path.join(args.records, f)) for f in ("26_dec_video", "28_dec")}
+        folders = {f: swim.load_folder(os.path.join(args.records, f)) for f in ("26_dec_video", "28_dec", JAN1)}
         wrist28 = next(r[1] for r in recs if r[0] == "28 Dec wrist")
         cuts = {a: cut_csv(wrist28, a, SMALL_POOL_END, tmp) for a in SMALL_POOL_CUTS}
         results = {rate: run_rate(exe, recs, rate, cuts) for rate in RATES}

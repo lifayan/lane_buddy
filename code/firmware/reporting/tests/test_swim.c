@@ -409,7 +409,9 @@ static void spikes_are_counted_per_second(void)
  * segment peaking at .turn rad/s; GENTLE: the head's slow roll whatever the board (a wrist board
  * fidgeting before the swim); BREATHE: the head's roll plus a breath every cycle, a full 5 rad/s
  * sine about y over 0.5 s (no net turn) */
-enum seg_kind { SEG_STILL, SEG_SWIM, SEG_TURN, SEG_WEAK, SEG_HUMP, SEG_GENTLE, SEG_BREATHE };
+/* FLIP (no duration): turns the board over from here on, as flip_board does (a stroke change
+ * between freestyle and backstroke) */
+enum seg_kind { SEG_STILL, SEG_SWIM, SEG_TURN, SEG_WEAK, SEG_HUMP, SEG_GENTLE, SEG_BREATHE, SEG_FLIP };
 struct seg {
 	enum seg_kind kind;
 	float dur;  /* s; swim segments of whole 0.7 Hz cycles (30 s = 21 cycles) */
@@ -485,6 +487,7 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 	float q[4] = {1, 0, 0, 0};
 	const float up[3] = {0, 0, 9.8f};
 	const float dt = 1 / rate;
+	const int flip0 = flip_board;
 
 	if (via_swim) {
 		const struct swim_cfg cfg = {rate, {0, 0, 0}, count_length, model_turn_rest_s};
@@ -498,6 +501,9 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 	}
 	for (int k = 0; k < nseg; k++) {
 		int n = (int)lrintf(segs[k].dur * rate);
+
+		if (segs[k].kind == SEG_FLIP)
+			flip_board = !flip_board;
 
 		for (int i = 0; i < n; i++) {
 			float tau = fmodf((float)i / rate, 1 / 0.7f);
@@ -562,6 +568,7 @@ static void run_model(float rate, int head, int mirror, const struct seg *segs, 
 		swim_stream_finish();
 		swim_events_finish();
 	}
+	flip_board = flip0;
 }
 
 /* still, swim, turn over 4 s, swim, stand 7 s, swim, rest 70 s, swim, still. The turn is 175
@@ -856,6 +863,203 @@ static void lengths_match_python_reference(void)
 		CHECK(L[1].start == 110.0f);
 
 	CHECK(swim_build_lengths(ev, 2, firm, 0, L, 8, &tr) == 0); /* test_no_strokes */
+}
+
+/* Cycles every 1.4 s to 300 s with pauses at 50-53, 100-130 and 180-183 s; events: a turn at
+ * the first pause, one of kind/yaw at the second, a turn at the third (end and next the cycles
+ * either side). */
+static int wall_rest_case(float *cyc, struct swim_event *ev, uint8_t kind, int16_t yaw)
+{
+	static const float lo[3] = {50, 100, 180}, hi[3] = {53, 130, 183};
+	static const uint8_t kinds[3] = {SWIM_TURN, 0, SWIM_TURN};
+	int n = 0;
+
+	for (int k = 0; k * 1.4f < 300; k++) {
+		float t = k * 1.4f;
+
+		if ((t < lo[0] || t > hi[0]) && (t < lo[1] || t > hi[1]) && (t < lo[2] || t > hi[2]))
+			cyc[n++] = t;
+	}
+	for (int p = 0; p < 3; p++) {
+		int i = 0;
+
+		while (cyc[i] < lo[p])
+			i++;
+		ev[p] = (struct swim_event){cyc[i - 1], cyc[i], p == 1 ? kind : kinds[p],
+					    p == 1 ? yaw : 175, 0};
+	}
+	return n;
+}
+
+/* turn, length, a rest where the swimmer turned around (yaw 175), length, turn: both lengths
+ * between them are full */
+static void test_length_full_after_wall_rest(void)
+{
+	float cyc[256];
+	struct swim_event ev[3];
+	struct swim_length L[8];
+	bool tr;
+	int nc = wall_rest_case(cyc, ev, SWIM_REST, 175);
+	int n = swim_build_lengths(ev, 3, cyc, nc, L, 8, &tr);
+
+	CHECK(n == 4 && !tr);
+	if (n == 4) {
+		CHECK(!L[0].full && L[1].full && L[2].full && !L[3].full);
+		CHECK(L[1].set == 1 && L[2].set == 2); /* a rest is still a new set */
+	}
+	ev[1].yaw = -175;
+	CHECK(swim_build_lengths(ev, 3, cyc, nc, L, 8, &tr) == 4 && L[1].full && L[2].full);
+}
+
+/* the same with a mid-pool rest (yaw -6, as Ryan's at the side wall on 1 Jan) or a stop: the
+ * lengths either side of it are partial */
+static void test_length_partial_next_to_midpool_rest(void)
+{
+	float cyc[256];
+	struct swim_event ev[3];
+	struct swim_length L[8];
+	bool tr;
+	int nc = wall_rest_case(cyc, ev, SWIM_REST, -6);
+	int n = swim_build_lengths(ev, 3, cyc, nc, L, 8, &tr);
+
+	CHECK(n == 4 && !tr);
+	if (n == 4)
+		CHECK(!L[0].full && !L[1].full && !L[2].full && !L[3].full);
+	ev[1].yaw = 100; /* not over 100 */
+	CHECK(swim_build_lengths(ev, 3, cyc, nc, L, 8, &tr) == 4 && !L[1].full && !L[2].full);
+	/* a long gap between cycles with no event carries no heading: mid-pool */
+	n = swim_build_lengths(ev, 0, cyc, nc, L, 8, &tr);
+	CHECK(n == 2 && !L[0].full && !L[1].full);
+	/* a stop is no turn-around, even with a heading change; inside the long gap it becomes
+	 * part of that rest, which stays mid-pool */
+	ev[1].kind = SWIM_STOP;
+	ev[1].yaw = 175;
+	n = swim_build_lengths(ev, 3, cyc, nc, L, 8, &tr);
+	CHECK(n == 4 && !L[1].full && !L[2].full);
+}
+
+/* 28 Dec 2026: a stop a few strokes after a wall turn, turning back (a rest of yaw 175). The
+ * short length to that rest is partial: it holds less than half the cycles of the newest full
+ * length. The length after the rest, to the next turn, is long enough to be full. */
+static void test_short_length_to_turned_rest_is_partial(void)
+{
+	static const float lo[4] = {50, 100, 110, 180}, hi[4] = {53, 103, 140, 183};
+	static const uint8_t kind[4] = {SWIM_TURN, SWIM_TURN, SWIM_REST, SWIM_TURN};
+	float cyc[256];
+	struct swim_event ev[4];
+	struct swim_length L[8];
+	bool tr;
+	int nc = 0;
+
+	for (int k = 0; k * 1.4f < 300; k++) {
+		float t = k * 1.4f;
+		bool in = false;
+
+		for (int p = 0; p < 4; p++)
+			in |= t >= lo[p] && t <= hi[p];
+		if (!in)
+			cyc[nc++] = t;
+	}
+	for (int p = 0; p < 4; p++) {
+		int i = 0;
+
+		while (cyc[i] < lo[p])
+			i++;
+		ev[p] = (struct swim_event){cyc[i - 1], cyc[i], kind[p], 175, 0};
+	}
+	int n = swim_build_lengths(ev, 4, cyc, nc, L, 8, &tr);
+
+	CHECK(n == 5 && !tr);
+	if (n == 5) {
+		CHECK(L[1].full && L[1].cycles >= 30);
+		CHECK(!L[2].full && L[2].cycles <= 6);
+		CHECK(L[3].full && !L[4].full);
+	}
+}
+
+/* A rest-bounded length with enough cycles but more than twice the reference full length's
+ * time is no length (28 Dec 2026 small pool: 7 cycles over 52 s after 12 s lengths). Cycles
+ * every 1.4 s, turns at 50 and 100 s (a 47 s full length), then after a turn at 150 s cycles
+ * every 4.5 s to a turned-around rest at 260-290 s, then a normal length to a turn at 340 s. */
+static void test_slow_length_to_turned_rest_is_partial(void)
+{
+	float cyc[256];
+	struct swim_event ev[5];
+	struct swim_length L[8];
+	bool tr;
+	int nc = 0, ne = 0;
+
+	for (float t = 0; t < 50; t += 1.4f)
+		cyc[nc++] = t;
+	for (float t = 53; t < 100; t += 1.4f)
+		cyc[nc++] = t;
+	for (float t = 103; t < 150; t += 1.4f)
+		cyc[nc++] = t;
+	for (float t = 153; t < 260; t += 4.5f) /* 24 cycles in 107 s */
+		cyc[nc++] = t;
+	for (float t = 290; t < 340; t += 1.4f)
+		cyc[nc++] = t;
+	for (float t = 343; t < 380; t += 1.4f)
+		cyc[nc++] = t;
+	static const float lo[5] = {50, 100, 150, 260, 340};
+	for (int p = 0; p < 5; p++) {
+		int i = 0;
+
+		while (cyc[i] < lo[p])
+			i++;
+		ev[ne++] = (struct swim_event){cyc[i - 1], cyc[i], p == 3 ? SWIM_REST : SWIM_TURN,
+					       175, 0};
+	}
+	int n = swim_build_lengths(ev, ne, cyc, nc, L, 8, &tr);
+
+	CHECK(n == 6 && !tr);
+	if (n == 6) {
+		CHECK(L[1].full && L[2].full);
+		CHECK(L[3].cycles >= 20 && L[3].end - L[3].start > 100 && !L[3].full);
+		CHECK(L[4].full && !L[5].full);
+	}
+}
+
+/* The reference is the median of the last 3 full lengths: one odd short full length (two
+ * turns 10 cycles apart) does not make a short length next to a rest count. */
+static void test_reference_is_median_of_three(void)
+{
+	static const float lo[6] = {50, 100, 150, 168, 183, 230};
+	static const uint8_t kind[6] = {SWIM_TURN, SWIM_TURN, SWIM_TURN, SWIM_TURN, SWIM_REST,
+					SWIM_TURN};
+	float cyc[256];
+	struct swim_event ev[6];
+	struct swim_length L[10];
+	bool tr;
+	int nc = 0;
+
+	for (int k = 0; k * 1.4f < 300; k++) {
+		float t = k * 1.4f;
+		bool in = false;
+
+		for (int p = 0; p < 6; p++)
+			in |= t >= lo[p] && t <= lo[p] + (kind[p] == SWIM_REST ? 20 : 3);
+		if (!in)
+			cyc[nc++] = t;
+	}
+	for (int p = 0; p < 6; p++) {
+		int i = 0;
+
+		while (cyc[i] < lo[p])
+			i++;
+		ev[p] = (struct swim_event){cyc[i - 1], cyc[i], kind[p], 175, 0};
+	}
+	/* lengths: start, 53-100 full, 103-150 full, 154-168 full (10 cycles, turn to turn), 171-183
+	 * (8 cycles) to the rest, 203-230 to a turn, the end */
+	int n = swim_build_lengths(ev, 6, cyc, nc, L, 10, &tr);
+
+	CHECK(n == 7 && !tr);
+	if (n == 7) {
+		CHECK(L[1].full && L[2].full && L[3].full && L[3].cycles <= 10);
+		CHECK(L[4].cycles >= 5 && 2 * L[4].cycles >= L[3].cycles);
+		CHECK(!L[4].full); /* the newest full alone would pass it; the median (34) does not */
+		CHECK(L[5].full);  /* 19 cycles, 27 s */
+	}
 }
 
 /* More boundary items than one build takes (62 of 48): 15 swims of 60 s, each with turns (no strokes) at 20-24 s and 40-44 s, a stop 3 s after the second turn,
@@ -1318,6 +1522,129 @@ static void rest_absorbing_a_stop_reaches_back(void)
 	}
 }
 
+/* Her case on 1 Jan: freestyle, a wall rest, then backstroke. The wrist orientation at the firm
+ * cycles either side of the rest is no heading across the stroke change (the board is turned
+ * over; here it reads no turn), so the stroke change marks the wall: the lengths either side of
+ * the rest are full. Without the change (freestyle on) the same rest is mid-pool. */
+static void test_rest_wall_across_stroke_change_at(float rate)
+{
+	const struct seg segs[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175}, {SEG_SWIM, 30, 0},
+		{SEG_STILL, 40, 0}, {SEG_FLIP, 0, 0},  {SEG_SWIM, 30, 0},  {SEG_TURN, 4, 175},
+		{SEG_SWIM, 30, 0},  {SEG_STILL, 25, 0},
+	};
+	const struct seg same[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175}, {SEG_SWIM, 30, 0},
+		{SEG_STILL, 40, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175}, {SEG_SWIM, 30, 0},
+		{SEG_STILL, 25, 0},
+	};
+	const struct swim_length *l;
+	const struct swim_event *ev;
+	int n, ne;
+
+	via_swim = 1;
+	run_model(rate, 0, 0, segs, NSEG(segs));
+	ev = swim_final_events(SWIM_POS_WRIST, &ne);
+	CHECK(ne == 3);
+	if (ne == 3) /* the rest reads as no turn */
+		CHECK(ev[1].kind == SWIM_REST && abs(ev[1].yaw) <= 100);
+	n = swim_lengths(SWIM_POS_WRIST, &l);
+	CHECK(n == 4);
+	if (n == 4) {
+		CHECK(l[1].stroke == SWIM_STROKE_FREE && l[2].stroke == SWIM_STROKE_BACK);
+		CHECK(!l[0].full && l[1].full && l[2].full && !l[3].full);
+	}
+	run_model(rate, 0, 0, same, NSEG(same));
+	via_swim = 0;
+	n = swim_lengths(SWIM_POS_WRIST, &l);
+	CHECK(n == 4);
+	if (n == 4)
+		CHECK(!l[0].full && !l[1].full && !l[2].full && !l[3].full);
+}
+
+/* A mid-pool stop a few strokes after a wall, then a rest, then backstroke: the stroke change
+ * makes the rest a wall sign, but a rest-bounded length is full only if it looks like a length.
+ * The 7 cycles to the rest (a third of the 21-cycle lengths) stay partial. The backstroke
+ * length after the rest, to the next turn, comes out full: not the intent, an accepted cost
+ * (the rest looks like a wall, and the board cannot tell how far along the pool it was). */
+static void test_midpool_stop_then_stroke_change_at(float rate)
+{
+	const struct seg segs[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0}, {SEG_TURN, 4, 175}, {SEG_SWIM, 30, 0},
+		{SEG_TURN, 4, 175}, {SEG_SWIM, 10, 0}, {SEG_STILL, 40, 0}, {SEG_FLIP, 0, 0},
+		{SEG_SWIM, 30, 0},  {SEG_TURN, 4, 175}, {SEG_SWIM, 30, 0}, {SEG_STILL, 25, 0},
+	};
+	const struct swim_length *l;
+	int n;
+
+	via_swim = 1;
+	run_model(rate, 0, 0, segs, NSEG(segs));
+	via_swim = 0;
+	n = swim_lengths(SWIM_POS_WRIST, &l);
+	CHECK(n == 5);
+	if (n == 5) {
+		CHECK(!l[0].full && l[1].full);
+		CHECK(l[2].cycles <= 8 && !l[2].full);
+		CHECK(l[3].stroke == SWIM_STROKE_BACK && l[3].full && !l[4].full);
+	}
+}
+
+/* Her rest at the wall on 1 Jan (wrist 2036-2092): one arm movement alone in the middle of a
+ * rest, 20 s after the last stroke and 15 s before the next. A lone movement, with no other arm
+ * cycle within 4 s either side, is no stroke: it is not a firm cycle, so the rest is one pause
+ * (a rest event from the last stroke to the first), and the swims either side are two lengths.
+ * Counted as a stroke, it hid the rest: no 10 s of swimming follows it, and it split the firm
+ * gap into two gaps of under 25 s. */
+static void test_lone_arm_movement_in_rest_at(float rate)
+{
+	const struct seg segs[] = {
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0},	{SEG_STILL, 20, 0}, {SEG_SWIM, 1 / 0.7f, 0},
+		{SEG_STILL, 15, 0}, {SEG_SWIM, 30, 0},	{SEG_TURN, 4, 175}, {SEG_SWIM, 30, 0},
+		{SEG_STILL, 25, 0},
+	};
+	const float lone = 15 + 30 + 20 + 0.2f; /* its peak */
+	const struct swim_length *l;
+	const struct swim_event *ev;
+	int n, ne, inside = 0, loose_near = 0;
+
+	via_swim = 1;
+	run_model(rate, 0, 0, segs, NSEG(segs));
+	via_swim = 0;
+	/* the movement is a loose peak (an arm cycle), but no firm one */
+	const struct swim_peaks *lp = swim_wrist_loose();
+
+	for (int j = 0; j < lp->n; j++)
+		loose_near += fabsf(lp->t[(lp->first + j) % SWIM_MAX_PEAKS] - lone) < 0.5f;
+	CHECK(loose_near == 1);
+	for (int j = 0; j < n_seen[0]; j++)
+		inside += seen_cyc[0][j] > 46 && seen_cyc[0][j] < 80;
+	CHECK(inside == 0);
+	ev = swim_final_events(SWIM_POS_WRIST, &ne);
+	CHECK(ne == 2);
+	if (ne == 2) {
+		CHECK(ev[0].kind == SWIM_REST && ev[0].end < 45 && ev[0].next > 80);
+		CHECK(ev[1].kind == SWIM_TURN);
+	}
+	n = swim_lengths(SWIM_POS_WRIST, &l);
+	CHECK(n == 3);
+	if (n == 3)
+		CHECK(l[0].end < 45 && l[1].start > 80 && l[1].cycles == 21 && l[2].cycles == 21);
+}
+
+static void test_lone_arm_movement_in_rest(void)
+{
+	test_lone_arm_movement_in_rest_at(FS);
+	test_lone_arm_movement_in_rest_at(52.0f);
+}
+
+static void test_rest_wall_across_stroke_change(void)
+{
+	test_rest_wall_across_stroke_change_at(FS);
+	test_rest_wall_across_stroke_change_at(52.0f);
+	test_midpool_stop_then_stroke_change_at(FS);
+	test_midpool_stop_then_stroke_change_at(52.0f);
+}
+
 /* The lengths streamed through swim_feed equal swim_build_lengths on the same final events and
  * cycles, both methods. The swim holds turns, a stand (stop), a turn 10 s before a rest, and
  * after the rest a stop that is one firm gap (weak strokes, loose peaks only) followed by weak
@@ -1542,6 +1869,11 @@ int main(void)
 	turn_rest_threshold_is_configurable();
 	wrist_feature_at_firm_peaks();
 	lengths_match_python_reference();
+	test_length_full_after_wall_rest();
+	test_length_partial_next_to_midpool_rest();
+	test_short_length_to_turned_rest_is_partial();
+	test_slow_length_to_turned_rest_is_partial();
+	test_reference_is_median_of_three();
 	lengths_past_the_build_limits();
 	rest_absorbing_a_stop_reaches_back();
 	long_chains_past_the_item_cap();
@@ -1553,6 +1885,8 @@ int main(void)
 	position_wrist_in_a_short_pool();
 	truncates_at_max_lengths();
 	streaming_equals_one_shot();
+	test_rest_wall_across_stroke_change();
+	test_lone_arm_movement_in_rest();
 	if (failures) {
 		printf("%d swim test failures\n", failures);
 		return 1;

@@ -28,6 +28,10 @@
 
 enum swim_event_kind { SWIM_TURN = 1, SWIM_STOP, SWIM_REST };
 
+/* A pause is a turn-around when the heading changes by more than this, degrees: a turn, or a rest
+ * at a wall (swim_lengths). */
+#define SWIM_TURN_DEG 100.0f
+
 /* end: the last cycle before the pause; next: the first cycle after it (equal for a head turn
  * found by the heading scan alone); yaw: degrees turned; final_at: the time of the newest
  * sample fed when the event became final (0 for an event that is not final). */

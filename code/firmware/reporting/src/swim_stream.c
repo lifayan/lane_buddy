@@ -1,6 +1,7 @@
 #include "swim_stream.h"
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -22,6 +23,12 @@
 #define GYR_SCALE 1000.0f
 #define PI_F 3.14159265358979f
 #define NONE (-0x40000000) /* a sample index far before any */
+/* A firm peak with no other loose peak less than LONE_S away (swim.py's swimming(): cycles this far
+ * apart are no swimming) on either side is one arm movement, at the wall or in a rest, not a
+ * stroke: it never enters the firm list. A loose peak less than TWIN_S from it is its own. */
+#define LONE_S 4.0f
+#define TWIN_S 0.5f
+#define HELD_MAX 8 /* firm peaks waiting for that: peaks are 0.9 s apart, held up to LONE_S + 1 s */
 
 /* the window's channels, filtered one at a time into win */
 enum chan { CH_ACC_X, CH_ACC_Y, CH_ACC_Z, CH_GYR_X, CH_GYR_Y, CH_GYR_Z, CH_GYR_MAG };
@@ -31,12 +38,19 @@ struct list {
 	int32_t last; /* sample index of the newest settled peak */
 };
 
+/* A firm peak settled but not yet in the list: it is lone until a loose neighbour shows. */
+struct held {
+	int32_t i;
+	float q[4], z;
+};
+
 static struct {
 	float rate;
 	int cap;      /* ring samples: SWIM_BUF_S of them */
 	int step_n;   /* samples between settle steps */
 	int settle_n; /* samples kept unsettled */
 	int dist09, dist15, wlen;
+	int lone_n; /* LONE_S in samples */
 	struct swim_biquad lp1, lp3, lp03, band[2];
 
 	int16_t ring[RING_MAX][6]; /* acc x 100, gyr x 1000, at sample index % cap */
@@ -62,9 +76,8 @@ static struct {
 	struct list loose, firm, roll, breaths;
 	float firm_q[SWIM_MAX_PEAKS][4]; /* aligned with firm.p's ring */
 	float firm_z[SWIM_MAX_PEAKS];    /* likewise: gz / |g| of the 0.3 Hz low-passed accel */
-	int pend_n; /* firm peaks of this chunk waiting for their q */
-	int32_t pend_i[CAND_MAX];
-	int pend_slot[CAND_MAX];
+	struct held held[HELD_MAX]; /* oldest first; q and z filled as walk passes them */
+	int held_n;
 } s;
 
 /* Filter scratch: the window, the filtfilt work area, and (sharing it, used only after the
@@ -127,6 +140,7 @@ void swim_stream_reset(float rate_hz, const float bias[3])
 	s.dist09 = (int)(0.9f * s.rate); /* swim.py: int(0.9 * FS) */
 	s.dist15 = (int)(1.5f * s.rate);
 	s.wlen = (int)(WLEN_S * s.rate);
+	s.lone_n = round_n(LONE_S);
 	swim_butter_low(&s.lp1, 1.0f, s.rate);
 	swim_butter_low(&s.lp3, 3.0f, s.rate);
 	swim_butter_low(&s.lp03, 0.3f, s.rate);
@@ -233,6 +247,63 @@ static void count_lp(int32_t i, float v)
 	s.lp_above[sec % LP_SECS] += v > SWIM_LP_RAD_S;
 }
 
+/* Whether a loose peak lies between TWIN_S and LONE_S from sample index i. */
+static bool has_neighbour(int32_t i)
+{
+	const struct swim_peaks *p = &s.loose.p;
+	float t = (float)i / s.rate;
+
+	for (int j = p->n - 1; j >= 0; j--) {
+		float d = fabsf(p->t[(p->first + j) % SWIM_MAX_PEAKS] - t);
+
+		if (d >= TWIN_S && d < LONE_S) {
+			return true;
+		}
+		if (p->t[(p->first + j) % SWIM_MAX_PEAKS] <= t - LONE_S) {
+			break;
+		}
+	}
+	return false;
+}
+
+/* Takes the oldest held firm peak off the queue, into the firm list when keep. */
+static void release(bool keep)
+{
+	if (keep) {
+		struct swim_peaks *p = &s.firm.p;
+		int slot;
+
+		if (p->n < SWIM_MAX_PEAKS) {
+			slot = (p->first + p->n) % SWIM_MAX_PEAKS;
+			p->n++;
+		} else {
+			slot = p->first;
+			p->first = (p->first + 1) % SWIM_MAX_PEAKS;
+		}
+		p->t[slot] = (float)s.held[0].i / s.rate;
+		memcpy(s.firm_q[slot], s.held[0].q, sizeof(s.held[0].q));
+		s.firm_z[slot] = s.held[0].z;
+	}
+	s.held_n--;
+	memmove(&s.held[0], &s.held[1], (size_t)s.held_n * sizeof(s.held[0]));
+}
+
+/* Moves the held firm peaks that are decided, oldest first, the loose peaks being settled up to
+ * sample index end (every one when all): kept with a neighbour, dropped once LONE_S after one has
+ * settled without (or at the end). */
+static void decide_held(int32_t end, bool all)
+{
+	while (s.held_n > 0) {
+		if (has_neighbour(s.held[0].i)) {
+			release(true);
+		} else if (all || end - s.held[0].i >= s.lone_n) {
+			release(false);
+		} else {
+			break;
+		}
+	}
+}
+
 /* The peaks settled in window indices [lo, hi) of the n-sample window at w0. */
 static void chunk_peaks(int32_t w0, int n, int lo, int hi)
 {
@@ -246,16 +317,17 @@ static void chunk_peaks(int32_t w0, int n, int lo, int hi)
 	m = span_peaks(n, 2.0f, 0.8f, s.dist09, lo, hi, cand);
 	commit_all(&s.loose, cand, m, w0, s.dist09);
 	m = span_peaks(n, 4.0f, 2.0f, s.dist09, lo, hi, cand);
-	s.pend_n = 0;
 	for (int j = 0; j < m; j++) {
-		int slot = commit(&s.firm, w0 + cand[j], s.dist09);
+		int32_t i = w0 + cand[j];
 
-		if (slot >= 0) {
-			memset(s.firm_q[slot], 0, sizeof(s.firm_q[slot]));
-			s.firm_z[slot] = NAN;
-			s.pend_i[s.pend_n] = w0 + cand[j];
-			s.pend_slot[s.pend_n++] = slot;
+		if (i - s.firm.last < s.dist09) {
+			continue;
 		}
+		if (s.held_n == HELD_MAX) { /* cannot happen: peaks are 0.9 s apart */
+			release(true);
+		}
+		s.held[s.held_n++] = (struct held){i, {0, 0, 0, 0}, NAN};
+		s.firm.last = i;
 	}
 
 	load(CH_GYR_MAG, w0, n);
@@ -330,10 +402,10 @@ static void walk(int32_t i0, int len)
 		float gx = grav[0][j], gy = grav[1][j], gz = grav[2][j];
 		float n = sqrtf(gx * gx + gy * gy + gz * gz);
 
-		for (int p = 0; p < s.pend_n; p++) {
-			if (s.pend_i[p] == i) {
-				memcpy(s.firm_q[s.pend_slot[p]], s.q, sizeof(s.q));
-				s.firm_z[s.pend_slot[p]] = n > 0 ? gz / n : NAN;
+		for (int p = 0; p < s.held_n; p++) {
+			if (s.held[p].i == i) {
+				memcpy(s.held[p].q, s.q, sizeof(s.q));
+				s.held[p].z = n > 0 ? gz / n : NAN;
 			}
 		}
 
@@ -372,8 +444,8 @@ static void settle_chunk(int32_t end)
 		memcpy(grav[k], &win[lo], (size_t)(hi - lo) * sizeof(float));
 	}
 	walk(s.settled, hi - lo);
-	s.pend_n = 0;
 	s.settled = end;
+	decide_held(end, false);
 }
 
 static void settle_to(int32_t end)
@@ -405,11 +477,17 @@ bool swim_stream_push(const float acc[3], const float gyr[3])
 void swim_stream_finish(void)
 {
 	settle_to(s.total);
+	decide_held(s.total, true);
 }
 
 float swim_stream_settled_s(void)
 {
 	return (float)s.settled / s.rate;
+}
+
+float swim_wrist_firm_settled_s(void)
+{
+	return s.held_n > 0 ? (float)s.held[0].i / s.rate : swim_stream_settled_s();
 }
 
 const struct swim_peaks *swim_wrist_loose(void)

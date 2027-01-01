@@ -38,8 +38,14 @@ float swim_stream_settled_s(void);
 
 /* |gyro| low-passed at 1 Hz: height 2, prominence 0.8, 0.9 s apart. */
 const struct swim_peaks *swim_wrist_loose(void);
-/* The same signal: height 4, prominence 2, 0.9 s apart. */
+/* The same signal: height 4, prominence 2, 0.9 s apart; without a lone peak (no loose peak from
+ * 0.5 to 4 s away on either side: one arm movement, not a stroke). A peak enters once a loose
+ * neighbour has settled, or leaves once 4 s after it have settled without one (at finish, at
+ * once), so the list is settled only up to swim_wrist_firm_settled_s. */
 const struct swim_peaks *swim_wrist_firm(void);
+/* The time up to which the firm list is settled: the oldest firm peak still waiting for a
+ * neighbour, else the settle line. */
+float swim_wrist_firm_settled_s(void);
 /* The Madgwick orientation (w, x, y, z) at each wrist firm peak, index-aligned with
  * swim_wrist_firm()'s ring: q[i] belongs to t[i]. Only the firm list has quaternions. */
 const float (*swim_wrist_firm_q(void))[4];
