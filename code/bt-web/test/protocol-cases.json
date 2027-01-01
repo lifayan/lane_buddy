@@ -152,6 +152,21 @@
     {"line": "label: left wrist", "want": null},
     {"line": "rec: error, not recording", "want": null}
   ],
+  "version": [
+    {"line": "version 0.0.1", "want": {"major": 0, "minor": 0, "patch": 1}},
+    {"line": "version 1.0.0", "want": {"major": 1, "minor": 0, "patch": 0}},
+    {"line": "version 2.13.7", "want": {"major": 2, "minor": 13, "patch": 7}},
+    {"line": "version: command not found", "want": null},
+    {"line": "version 1.0", "want": null}
+  ],
+  "versionText": [
+    {"line": "version 0.0.1", "want": "Firmware 0.0.1"},
+    {"line": "version 1.0.0", "want": "Firmware 1.0.0"},
+    {"line": "version 2.13.7", "want": "Firmware 2.13.7"},
+    {"line": "version: command not found", "want": "Firmware older than 0.0.1"},
+    {"line": "$ version", "want": null},
+    {"line": "version 1.0", "want": null}
+  ],
   "labelCommand": [
     {"text": "left wrist", "want": "label set \"left wrist\""},
     {"text": "  head ", "want": "label set \"head\""},

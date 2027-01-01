@@ -183,6 +183,26 @@ class ProtocolTest {
     }
 
     @Test
+    fun version() {
+        for (c in section("version")) {
+            val line = c.getString("line")
+            val want = if (c.isNull("want")) {
+                null
+            } else {
+                c.getJSONObject("want").let { Version(it.getInt("major"), it.getInt("minor"), it.getInt("patch")) }
+            }
+            assertEquals(line, want, Protocol.parseVersion(line))
+        }
+    }
+
+    @Test
+    fun versionText() {
+        for (c in section("versionText")) {
+            assertEquals(c.getString("line"), c.optNullable("want"), Protocol.firmwareText(c.getString("line")))
+        }
+    }
+
+    @Test
     fun labelCommand() {
         for (c in section("labelCommand")) {
             assertEquals(c.getString("text"), c.optNullable("want"), Protocol.labelCommand(c.getString("text")))

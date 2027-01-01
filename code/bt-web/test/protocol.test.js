@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { crc32, parseDataLine, parseStatus, parseError, parseLiveLine, decodeSamples, parseBattery, parseSwimLine, parseSwimRest, parseLabel, parseLabelError, labelCommand, parseClockLine, parseTempLine, parseReportListLine, parseReportTempLine, parseReportReply, parseSwimSaving, parseRecListLine } from '../js/protocol.js';
+import { crc32, parseDataLine, parseStatus, parseError, parseLiveLine, decodeSamples, parseBattery, parseSwimLine, parseSwimRest, parseLabel, parseLabelError, labelCommand, parseClockLine, parseTempLine, parseReportListLine, parseReportTempLine, parseReportReply, parseSwimSaving, parseRecListLine, parseVersion, firmwareText } from '../js/protocol.js';
 import { cleanLine } from '../js/ble.js';
 
 const cases = JSON.parse(readFileSync(new URL('./protocol-cases.json', import.meta.url), 'utf8'));
@@ -80,6 +80,14 @@ for (const c of cases.labelError) {
 
 for (const c of cases.labelCommand) {
   test(`labelCommand: ${JSON.stringify(c.text)}`, () => assert.equal(labelCommand(c.text), c.want));
+}
+
+for (const c of cases.version) {
+  test(`version: ${c.line}`, () => assert.deepEqual(parseVersion(c.line), c.want));
+}
+
+for (const c of cases.versionText) {
+  test(`versionText: ${c.line}`, () => assert.equal(firmwareText(c.line), c.want));
 }
 
 for (const c of cases.clean) {

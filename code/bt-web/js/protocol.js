@@ -184,6 +184,22 @@ export function parseSwimLine(line) {
   return null;
 }
 
+/* The board's `version` command (firmware/recording/bringup/src/version_shell.c). */
+
+/** {major, minor, patch} for a `version <major>.<minor>.<patch>` line, null for any other line,
+ *  including the reply of firmware without the command. */
+export function parseVersion(line) {
+  const m = /^version (\d+)\.(\d+)\.(\d+)$/.exec(line);
+  return m ? { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) } : null;
+}
+
+/** What a board's details say for a reply line to `version`; null for a line that is not one. */
+export function firmwareText(line) {
+  if (line === 'version: command not found') return 'Firmware older than 0.0.1';
+  const v = parseVersion(line);
+  return v && `Firmware ${v.major}.${v.minor}.${v.patch}`;
+}
+
 /* The board's `label` command (firmware/recording/bringup/src/label.c). */
 export const LABEL_MAX_BYTES = 40;
 

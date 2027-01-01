@@ -51,6 +51,9 @@ class LiveChunk(val first: Int, val count: Int, val samples: FloatArray)
 /** The battery check's reading; [volts] null when the board could not measure. */
 data class Battery(val volts: Double?, val ok: Boolean, val note: String)
 
+/** A `version` reply. */
+data class Version(val major: Int, val minor: Int, val patch: Int)
+
 /** A `label:` reply; [label] is null for `label: none`. */
 data class LabelReply(val label: String?)
 
@@ -195,6 +198,23 @@ object Protocol {
 
     /** `rec: error, <reason>` → reason, else null. */
     fun parseError(line: String): String? = ERROR.find(line.trim())?.groupValues?.get(1)
+
+    /* The board's `version` command (firmware/recording/bringup/src/version_shell.c). */
+    private val VERSION = Regex("^version (\\d+)\\.(\\d+)\\.(\\d+)$")
+
+    /** A `version <major>.<minor>.<patch>` line; null for any other line, including the reply of
+     *  firmware without the command. */
+    fun parseVersion(line: String): Version? {
+        val m = VERSION.find(line) ?: return null
+        val (major, minor, patch) = m.destructured
+        return Version(major.toIntOrNull() ?: return null, minor.toIntOrNull() ?: return null, patch.toIntOrNull() ?: return null)
+    }
+
+    /** What a board's details say for a reply line to `version`; null for a line that is not one. */
+    fun firmwareText(line: String): String? {
+        if (line == "version: command not found") return "Firmware older than 0.0.1"
+        return parseVersion(line)?.let { "Firmware ${it.major}.${it.minor}.${it.patch}" }
+    }
 
     /* The board's `label` command (firmware/recording/bringup/src/label.c). */
     private const val LABEL_MAX_BYTES = 40

@@ -3,7 +3,7 @@
 // as a card built from <template id="board-card">; its saved reports are on the Reports tab. The
 // page (app.js) holds one BoardSession per board.
 import { BoardLink } from './ble.js';
-import { parseStatus, parseError, parseLiveLine, parseBattery, parseTempLine, parseLabel, parseLabelError, labelCommand, decodeSamples, parseRecListLine, SAMPLE_SIZE } from './protocol.js';
+import { parseStatus, parseError, parseLiveLine, parseBattery, parseTempLine, parseLabel, parseLabelError, labelCommand, firmwareText, decodeSamples, parseRecListLine, SAMPLE_SIZE } from './protocol.js';
 import { LiveStore, LivePanel } from './chart.js';
 import { downloadAll } from './download.js';
 import { toCsv, fileName } from './csv.js';
@@ -19,6 +19,7 @@ const BATTERY_EVERY_MS = 30000;
 const TEMP_EVERY_MS = 5000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isLiveDone = (line) => /rec live \d+ /.test(line) || parseError(line) !== null;
+const isVersionDone = (line) => firmwareText(line) !== null;
 const LABEL_FAILED = 'Could not set the label';
 const isUnknownLabel = (line) => line === 'label: command not found'; // firmware without it
 const isLabelDone = (line) => parseLabel(line) !== null || parseLabelError(line) !== null || isUnknownLabel(line);
@@ -110,7 +111,7 @@ export class BoardSession {
     const q = (sel) => card.querySelector(sel);
     this.card = card;
     this.ui = {
-      name: q('.card-name'), label: q('.card-label'), link: q('.card-link'),
+      name: q('.card-name'), label: q('.card-label'), link: q('.card-link'), firmware: q('.card-firmware'),
       connect: q('.card-connect'), remove: q('.card-remove'), off: q('.card-off'),
       battery: q('.battery'), batteryFill: q('.battery-fill'), batteryText: q('.battery-text'),
       batteryCheck: q('.battery-check'),
@@ -372,6 +373,7 @@ export class BoardSession {
     }
     this.startBattery();
     this.readLabel();
+    this.readVersion();
     this.readPool();
     this.readRest();
     this.saved.load();
@@ -384,6 +386,7 @@ export class BoardSession {
     this.status = null;
     this.recList = undefined; // the next connect may find other firmware
     this.linkText = '';
+    this.ui.firmware.hidden = true;
     this.syncPoll();
     this.update();
   }
@@ -567,6 +570,19 @@ export class BoardSession {
     localStorage.removeItem(labelKey(this.name));
     this.showLabel();
     this.update();
+  }
+
+  /** Asks for the board's firmware version and shows it in the card's details. */
+  async readVersion() {
+    try {
+      const lines = await this.link.command('version', isVersionDone);
+      const text = lines.map(firmwareText).find(Boolean);
+      if (!text || !this.connected) return;
+      this.ui.firmware.textContent = text;
+      this.ui.firmware.hidden = false;
+    } catch {
+      // a slow reply or a lost link: the card shows no version
+    }
   }
 
   /** Reads the board's label. A board without one gets the label this browser holds, once. */

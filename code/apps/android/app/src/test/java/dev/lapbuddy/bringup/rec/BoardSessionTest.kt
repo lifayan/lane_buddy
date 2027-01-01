@@ -24,6 +24,7 @@ class BoardSessionTest {
     private fun board(replies: MutableMap<String, List<String>>) = FakeTransport(connected = false).apply {
         replies.putIfAbsent("test battery", listOf("[PASS] battery  3.90 V"))
         replies.putIfAbsent("label", listOf("label: none"))
+        replies.putIfAbsent("version", listOf("version 0.0.1"))
         replies.putIfAbsent("swim pool", listOf("swim pool unset"))
         replies.putIfAbsent("swim rest", listOf("swim rest 15 s"))
         replies.putIfAbsent("clock set 1767000000", listOf("clock 1767000000"))
@@ -270,6 +271,36 @@ class BoardSessionTest {
         }
     }
 
+    @Test
+    fun connect_reads_the_firmware_version() {
+        val t = board(mutableMapOf("rec info" to listOf(idle)))
+        withSession(t) { s ->
+            assertEquals("Firmware 0.0.1", s.card.value.firmware)
+            s.close()
+            assertNull(s.card.value.firmware) // the next connect may find other firmware
+        }
+    }
+
+    @Test
+    fun firmware_without_a_version_command_is_older_than_0_0_1() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "version" to listOf("version: command not found")))
+        withSession(t) { s ->
+            assertEquals("Firmware older than 0.0.1", s.card.value.firmware)
+            assertNull(s.card.value.error)
+        }
+    }
+
+    @Test
+    fun an_unanswered_version_shows_nothing() {
+        val t = board(mutableMapOf("rec info" to listOf(idle), "version" to emptyList()))
+        withSession(t) { s ->
+            delay(3_300) // past the wait for the reply
+            assertTrue("test battery" in t.sent()) // the connect sequence went on
+            assertNull(s.card.value.firmware)
+            assertNull(s.card.value.error)
+        }
+    }
+
     private val length1 = "swim len 1: set 1, 180.7 s, 65.7 s, 74 strokes, full, stops 0, stroke freestyle, 50 m"
     private val report = listOf("swim position wrist", "swim pool 50 m", length1, "swim end 1 lengths, 1 full, 50 m, dropped 0")
 
@@ -401,7 +432,7 @@ class BoardSessionTest {
     }
 
     private val connectCommands =
-        listOf("clock set 1767000000", "rec info", "rec list", "label", "test battery", "test", "swim pool", "swim rest", "report list")
+        listOf("clock set 1767000000", "rec info", "rec list", "label", "version", "test battery", "test", "swim pool", "swim rest", "report list")
 
     private val row7 = "report 7: 2026-12-29T09:31:00Z, complete, 1 lengths, 50 m"
     private val going = "report 7: 2026-12-29T09:31:00Z, in progress, 1 lengths, 50 m"

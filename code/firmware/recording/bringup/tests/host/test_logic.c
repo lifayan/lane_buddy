@@ -16,6 +16,7 @@
 #include "report_lines.h"
 #include "shake_check.h"
 #include "wake_fmt.h"
+#include "version_fmt.h"
 
 static int failures;
 
@@ -2390,6 +2391,18 @@ static void still_detector(void)
 	EXPECT_TRUE(!rec_still_feed(&s, flat, rest, 0, 1));
 }
 
+static void test_version_line(void)
+{
+	char buf[32];
+	char small[10];
+
+	EXPECT_TRUE(version_line(buf, sizeof(buf), 0, 0, 1) == 13);
+	EXPECT_STR(buf, "version 0.0.1");
+	EXPECT_TRUE(version_line(buf, sizeof(buf), 2, 13, 7) == 14);
+	EXPECT_STR(buf, "version 2.13.7");
+	EXPECT_TRUE(version_line(small, sizeof(small), 0, 0, 1) == -ENOSPC);
+}
+
 int main(void)
 {
 	label_is_trimmed_and_kept_byte_for_byte();
@@ -2478,6 +2491,7 @@ int main(void)
 	rec_list_lines();
 	status_line_with_free();
 	still_detector();
+	test_version_line();
 
 	if (failures) {
 		printf("%d logic test failure(s)\n", failures);

@@ -148,6 +148,9 @@ fun BoardCard(hub: BoardHub, s: BoardSession, asker: Asker) {
                 if (on) rssi?.let { Text("${signalBars(it)} $it dBm", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
             }
             if (on) card.battery?.let { Text(batteryText(it), style = MaterialTheme.typography.bodySmall) }
+            if (on) card.firmware?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             val list = (card.recList as? ListState.Shown)?.list
             if (on) {
                 when {

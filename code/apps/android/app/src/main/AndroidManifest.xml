@@ -13,7 +13,7 @@
     <application
         android:name=".LapbuddyApp"
         android:icon="@mipmap/ic_launcher"
-        android:label="lapbuddy test"
+        android:label="LaneBuddy Dev"
         android:theme="@style/Theme.Lanebuddy">
         <activity
             android:name=".MainActivity"

@@ -26,6 +26,8 @@ data class CardState(
     val conn: ConnState = ConnState.DISCONNECTED,
     val status: RecStatus? = null,
     val battery: Battery? = null,
+    /** "Firmware 0.0.1" while connected, once the board has answered `version`. */
+    val firmware: String? = null,
     /** The label the board last gave ("" for none), null until it has; [BoardSession.label] shows it. */
     val boardLabel: String? = null,
     /** Bumps when the phone's copy of the label changes, so the card redraws. */
@@ -144,7 +146,7 @@ class BoardSession(
     fun close() {
         closeLink()
         _card.update {
-            it.copy(conn = ConnState.DISCONNECTED, status = null, linkText = null, busy = false, temps = null, recList = ListState.Unknown)
+            it.copy(conn = ConnState.DISCONNECTED, status = null, linkText = null, busy = false, temps = null, firmware = null, recList = ListState.Unknown)
         }
     }
 
@@ -172,6 +174,7 @@ class BoardSession(
                 showError(e.message)
             }
             readLabel()
+            readVersion(l)
             readBattery()
             l.send("test") // the reply's check list fills the Console tab's chips
             swimCard.readPool(swimShell(l))
@@ -203,7 +206,7 @@ class BoardSession(
 
     private fun onDisconnected() {
         // the next connect may find other firmware
-        _card.update { it.copy(status = null, linkText = null, busy = false, recList = ListState.Unknown) }
+        _card.update { it.copy(status = null, linkText = null, busy = false, firmware = null, recList = ListState.Unknown) }
         syncPoll()
     }
 
@@ -377,6 +380,18 @@ class BoardSession(
             // a slow reply or a lost link: the next reading tries again
         } finally {
             filter.batteryBusy = false
+        }
+    }
+
+    /** Reads the board's firmware version into the card. */
+    private suspend fun readVersion(l: BoardLink) {
+        try {
+            val lines = l.command("version", { Protocol.firmwareText(it) != null }, VERSION_QUIET_MS)
+            lines.firstNotNullOfOrNull(Protocol::firmwareText)?.let { text -> _card.update { it.copy(firmware = text) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // a slow reply or a lost link: the card shows no version
         }
     }
 
@@ -580,6 +595,7 @@ class BoardSession(
         const val LIVE_QUIET_MS = 3_000L
         const val BATTERY_QUIET_MS = 3_000L
         const val LABEL_QUIET_MS = 3_000L
+        const val VERSION_QUIET_MS = 3_000L
         const val LABEL_FAILED = "Could not set the label"
         const val UNKNOWN_LABEL = "label: command not found"
         val LIVE_LINE = Regex("rec live \\d+ ")
